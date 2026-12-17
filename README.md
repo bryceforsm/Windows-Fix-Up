@@ -9,17 +9,26 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 
 No PowerShell knowledge needed.
 
-1.  **Download:** [**Windows-Fix-Up.zip**](https://github.com/brycefors/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip)
-2.  **Extract:** Right-click the zip and choose **Extract All...**
-3.  **Run:** Double-click **`Windows-Fix-Up-GUI.bat`** and click **Yes** on the permission prompt.
-4.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
+1.  **Download:** [**Windows-Fix-Up.bat**](https://github.com/brycefors/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.bat). This one file contains everything, and nothing else is downloaded.
+2.  **Run:** Double-click **`Windows-Fix-Up.bat`** and click **Yes** on the permission prompt.
+3.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
 
-The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time.
+The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
 > [!TIP]
-> `Windows-Fix-Up-GUI.bat` also works on its own: if the `.ps1` files aren't next to it, it downloads them from this repository.
+> If your browser blocks the `.bat` download, get [**Windows-Fix-Up.zip**](https://github.com/brycefors/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip) instead, then right-click it, choose **Extract All...**, and run the `.bat` inside.
 >
 > If Windows shows a security warning when you open the file (because it came from the internet), click **Run** / **More info → Run anyway**.
+
+### For Developers: Building the All-in-One File
+
+`Windows-Fix-Up.bat` is generated, not edited by hand. It's a small launcher with `Windows-Fix-Up-GUI.ps1` and `Windows-Fix-Up.ps1` embedded as plain text, so anyone can read exactly what it runs. When double-clicked, it unpacks them to `%LOCALAPPDATA%\Windows-Fix-Up` and opens the GUI. To rebuild it after changing either script:
+
+```powershell
+.\tools\Build-SingleFile.ps1   # writes dist\Windows-Fix-Up.bat
+```
+
+Pushing a `v*` tag builds it automatically and attaches it to a GitHub Release. If you've cloned the repo, you can also double-click `Windows-Fix-Up-GUI.bat`, which runs the `.ps1` files from the same folder (and downloads any that are missing).
 
 ## How to Run This Script (Command Line)
 

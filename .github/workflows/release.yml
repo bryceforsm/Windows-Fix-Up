@@ -1,7 +1,6 @@
-# Builds Windows-Fix-Up.zip and attaches it to a GitHub Release.
+# Builds the all-in-one Windows-Fix-Up.bat and attaches it to a GitHub Release.
 # Push a tag like v1.0.0 (git tag v1.0.0 && git push origin v1.0.0) to publish.
-# The README links to releases/latest/download/Windows-Fix-Up.zip, which always
-# points at the newest release.
+# The README links to releases/latest/download/..., which always points at the newest release.
 name: Release package
 
 on:
@@ -13,22 +12,24 @@ permissions:
 
 jobs:
   package:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
 
+      - name: Build all-in-one batch file
+        run: ./tools/Build-SingleFile.ps1
+
       - name: Build zip
-        run: |
-          mkdir -p dist/pkg
-          cp Windows-Fix-Up-GUI.bat Windows-Fix-Up-GUI.ps1 Windows-Fix-Up.ps1 Run-Windows-Fix-Up.bat README.md LICENSE dist/pkg/
-          # Windows tools expect CRLF line endings
-          sed -i 's/\r\?$/\r/' dist/pkg/*.bat dist/pkg/*.ps1
-          cd dist/pkg && zip -9 ../Windows-Fix-Up.zip *
+        # Some browsers block downloading a .bat directly; the zip is the fallback.
+        run: Compress-Archive -Path dist/Windows-Fix-Up.bat, README.md, LICENSE -DestinationPath dist/Windows-Fix-Up.zip
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/Windows-Fix-Up.zip \
-            --title "Windows Fix-Up $GITHUB_REF_NAME" \
-            --notes "Download **Windows-Fix-Up.zip**, extract it, and double-click **Windows-Fix-Up-GUI.bat**."
+          gh release create $env:GITHUB_REF_NAME dist/Windows-Fix-Up.bat dist/Windows-Fix-Up.zip `
+            --title "Windows Fix-Up $env:GITHUB_REF_NAME" `
+            --notes "Download **Windows-Fix-Up.bat** and double-click it. Everything is inside that one file. If your browser blocks the download, use **Windows-Fix-Up.zip** instead."
