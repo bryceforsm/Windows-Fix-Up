@@ -24,8 +24,8 @@ for %%F in (Windows-Fix-Up-GUI.ps1 Windows-Fix-Up.ps1) do (
 if not exist "%HERE%Windows-Fix-Up-GUI.ps1" (
     echo.
     echo Could not find or download Windows-Fix-Up-GUI.ps1.
-    echo Check your internet connection, or download the full package from:
-    echo https://github.com/bryceforsm/Windows-Fix-Up/releases/latest
+    echo Check your internet connection, or download the full package ^(Code ^> Download ZIP^) from:
+    echo https://github.com/bryceforsm/Windows-Fix-Up
     pause
     exit /b 1
 )

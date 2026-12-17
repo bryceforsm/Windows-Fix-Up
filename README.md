@@ -9,15 +9,14 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 
 No PowerShell knowledge needed.
 
-1.  **Download:** [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.bat). This one file contains everything, and nothing else is downloaded.
-2.  **Run:** Double-click **`Windows-Fix-Up.bat`** and click **Yes** on the permission prompt.
-3.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
+1.  **Download:** [**Windows-Fix-Up-main.zip**](https://github.com/bryceforsm/Windows-Fix-Up/archive/refs/heads/main.zip)
+2.  **Extract:** Right-click the zip and choose **Extract All...**
+3.  **Run:** In the extracted folder, double-click **`Windows-Fix-Up-GUI.bat`** and click **Yes** on the permission prompt.
+4.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
 
-The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
+The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in the same folder as the scripts.
 
 > [!TIP]
-> If your browser blocks the `.bat` download, get [**Windows-Fix-Up.zip**](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip) instead, then right-click it, choose **Extract All...**, and run the `.bat` inside.
->
 > If Windows shows a security warning when you open the file (because it came from the internet), click **Run** / **More info → Run anyway**.
 
 ### For Developers: Building the All-in-One File
@@ -28,7 +27,7 @@ The window shows live progress and the full log as the repairs run, keeps the co
 .\tools\Build-SingleFile.ps1   # writes dist\Windows-Fix-Up.bat
 ```
 
-Pushing a `v*` tag builds it automatically and attaches it to a GitHub Release. If you've cloned the repo, you can also double-click `Windows-Fix-Up-GUI.bat`, which runs the `.ps1` files from the same folder (and downloads any that are missing).
+Pushing a `v*` tag builds it automatically and attaches it to a GitHub Release. Log files from the all-in-one file are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
 ## How to Run This Script (Command Line)
 
