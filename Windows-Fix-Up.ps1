@@ -718,8 +718,8 @@ Invoke-Task -Description 'Clearing Windows Search Index...' -ScriptBlock {
 if ($CleanupNetworking) {
     Invoke-Task -Description 'Cleaning up networking devices...' -ScriptBlock {
         netcfg.exe /d
-        $AutoReboot = $true
-
+        # Script scope: this block runs in a child scope via Invoke-Task
+        $script:AutoReboot = $true
     }
 }
 

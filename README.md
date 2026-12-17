@@ -5,11 +5,27 @@
 
 This PowerShell script automates a sequence of common Windows repair and maintenance tasks. It is designed to be a comprehensive "fix-it" tool for resolving system instability, update failures, application problems, and file system corruption.
 
-## How to Run This Script
+## Quick Start (Easiest: the GUI)
 
-The easiest and recommended way to run this script is by using the `Run-Windows-Fix-Up.bat` file. It automatically handles administrator elevation and PowerShell execution policies.
+No PowerShell knowledge needed.
 
-### Recommended Method: Using the Batch File
+1.  **Download:** [**Windows-Fix-Up.zip**](https://github.com/brycefors/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip)
+2.  **Extract:** Right-click the zip and choose **Extract All...**
+3.  **Run:** Double-click **`Windows-Fix-Up-GUI.bat`** and click **Yes** on the permission prompt.
+4.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
+
+The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time.
+
+> [!TIP]
+> `Windows-Fix-Up-GUI.bat` also works on its own: if the `.ps1` files aren't next to it, it downloads them from this repository.
+>
+> If Windows shows a security warning when you open the file (because it came from the internet), click **Run** / **More info → Run anyway**.
+
+## How to Run This Script (Command Line)
+
+You can also run the script without the GUI by using the `Run-Windows-Fix-Up.bat` file. It automatically handles administrator elevation and PowerShell execution policies, and shows a text menu for choosing options.
+
+### Using the Batch File
 
 1.  **Download Files:** Make sure both `Run-Windows-Fix-Up.bat` and `Windows-Fix-Up.ps1` are saved in the **same folder**.
 2.  **Run the Batch File:** Double-click the `Run-Windows-Fix-Up.bat` file.
@@ -236,3 +252,7 @@ Error 0x800f081f: "The source files could not be found."
 * Cause 1: You pointed to the wrong Index. (e.g., You have Windows Pro installed, but you pointed DISM to the Index for Windows Home).
 * Cause 2: The ISO version is too old. If your installed Windows has recent updates (e.g., Build 19045) but your ISO is old (e.g., Build 19041), the repair will fail because the ISO doesn't have the newer files your system expects.
 * Fix: Ensure you download the absolute latest ISO using the Media Creation Tool, which will include the latest major updates.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
