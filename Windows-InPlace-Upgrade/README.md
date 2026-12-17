@@ -70,7 +70,7 @@ To run the tool without cloning the repo (handy for a quick fix on someone else'
 
 ```powershell
 # Fetch Windows-InPlace-Upgrade.ps1 to the temp folder and run an in-place upgrade to Windows 11
-$Url  = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-InPlace-Upgrade.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -80,7 +80,7 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -DownloadPath 'C:\ISO'
 Fully unattended (no prompts, Setup runs silently). **This will restart the machine on its own** — only use it when that is acceptable:
 
 ```powershell
-$Url  = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-InPlace-Upgrade.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -90,14 +90,14 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -Unattended -DownloadPath 'C:
 Compact one-liner (handy for RMM command fields):
 
 ```powershell
-$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Unattended -DownloadPath 'C:\ISO'
+$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Unattended -DownloadPath 'C:\ISO'
 ```
 
 Download the ISO now, upgrade later (e.g. stage the ISO overnight, then run the upgrade during a maintenance window):
 
 ```powershell
 # Step 1 - just download the ISO
-$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";irm 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -DownloadOnly -DownloadPath 'C:\ISO'
+$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -DownloadOnly -DownloadPath 'C:\ISO'
 
 # Step 2 - run the upgrade later using the already-downloaded ISO (no re-download)
 powershell -ExecutionPolicy Bypass -File $d -DownloadPath 'C:\ISO'

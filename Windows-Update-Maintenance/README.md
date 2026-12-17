@@ -36,19 +36,19 @@ Open **Terminal (Admin)** and paste one of these. Nothing has to be downloaded b
 **No parameters (defaults):**
 
 ```powershell
-irm https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1 | iex
+irm https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1 | iex
 ```
 
 **With parameters** (`iex` cannot take arguments, so wrap the download in a script block):
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1))) -ReportOnly
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1))) -ReportOnly
 ```
 
 **Download then run** — preferred for scheduled tasks, Intune, and RMM, because the file persists for re-runs and the exit code is returned to the caller:
 
 ```powershell
-$Url  = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1'
 $Path = "$env:ProgramData\UpdateStaging\Windows-Update-Maintenance.ps1"
 New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
 Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
@@ -58,7 +58,7 @@ Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
 **Single-line command for an RMM / Intune platform script:**
 
 ```shell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol='Tls12'; & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1'))) -AutoReboot; exit $LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol='Tls12'; & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Maintenance/Windows-Update-Maintenance.ps1'))) -AutoReboot; exit $LASTEXITCODE"
 ```
 
 > [!NOTE]

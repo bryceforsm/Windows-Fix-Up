@@ -40,7 +40,7 @@ To run the tool on a machine without cloning the repo (handy for RMM tools, remo
 
 ```powershell
 # Fetch Windows-Clean-Up.ps1 to the temp folder and run it in adaptive remediation mode
-$Url  = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-Clean-Up.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -50,7 +50,7 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -Remediate
 Compact one-liner (handy for RMM command fields):
 
 ```powershell
-$d="$env:TEMP\Windows-Clean-Up.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Remediate
+$d="$env:TEMP\Windows-Clean-Up.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Remediate
 ```
 
 > [!NOTE]
@@ -65,7 +65,7 @@ $Computers = 'PC01', 'PC02', 'PC03'
 $Cred = Get-Credential   # an admin account on the targets
 
 Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-    $Url  = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
+    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
     $Dest = Join-Path $env:TEMP 'Windows-Clean-Up.ps1'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -80,7 +80,7 @@ Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
   ```powershell
   $Flags = @('-Audit', '-Remediate', '-Unattended')
   Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-      $Url  = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
+      $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
       $Dest = Join-Path $env:TEMP 'Windows-Clean-Up.ps1'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing

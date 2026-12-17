@@ -9,14 +9,14 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 
 No PowerShell knowledge needed.
 
-1.  **Download:** [**Windows-Fix-Up.bat**](https://github.com/brycefors/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.bat). This one file contains everything, and nothing else is downloaded.
+1.  **Download:** [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.bat). This one file contains everything, and nothing else is downloaded.
 2.  **Run:** Double-click **`Windows-Fix-Up.bat`** and click **Yes** on the permission prompt.
 3.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
 
 The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
 > [!TIP]
-> If your browser blocks the `.bat` download, get [**Windows-Fix-Up.zip**](https://github.com/brycefors/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip) instead, then right-click it, choose **Extract All...**, and run the `.bat` inside.
+> If your browser blocks the `.bat` download, get [**Windows-Fix-Up.zip**](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip) instead, then right-click it, choose **Extract All...**, and run the `.bat` inside.
 >
 > If Windows shows a security warning when you open the file (because it came from the internet), click **Run** / **More info → Run anyway**.
 
@@ -158,7 +158,7 @@ This repository includes several specialized companion scripts for jobs the main
 | [Windows Clean-Up](Windows-Clean-Up/README.md) | Reclaims disk space on the system drive using escalating cleanup levels, with optional adaptive scaling based on how little free space remains. |
 | [Windows Update Fix](Windows-Update-Fix/README.md) | Repairs a Windows Update experience broken by leftover or misconfigured Local Group Policy, with an adaptive remediation mode. |
 | [Windows In-Place Upgrade](Windows-InPlace-Upgrade/README.md) | Performs an in-place upgrade (repair install) that re-lays the OS while keeping apps and files — the most reliable fix for deep servicing-stack corruption. |
-| [Windows ISO Updater](https://github.com/brycefors/Windows-ISO-Updater) | **Now in its own repository.** Downloads the latest official Windows ISO, slipstreams the latest cumulative update into it, and recompiles a fresh, fully-patched bootable ISO. |
+| [Windows ISO Updater](https://github.com/bryceforsm/Windows-ISO-Updater) | **Now in its own repository.** Downloads the latest official Windows ISO, slipstreams the latest cumulative update into it, and recompiles a fresh, fully-patched bootable ISO. |
 | [Windows Update Maintenance](Windows-Update-Maintenance/README.md) | Unattended engine that pulls the latest applicable cumulative update straight from the Microsoft Update Catalog, installs it silently, diagnoses failures, and cleans up its staging files and logs. |
 
 ## Additional Information

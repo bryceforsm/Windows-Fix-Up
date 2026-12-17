@@ -10,7 +10,7 @@
 setlocal
 
 set "HERE=%~dp0"
-set "RAW_BASE=https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main"
+set "RAW_BASE=https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main"
 
 for %%F in (Windows-Fix-Up-GUI.ps1 Windows-Fix-Up.ps1) do (
     if not exist "%HERE%%%F" (
@@ -25,7 +25,7 @@ if not exist "%HERE%Windows-Fix-Up-GUI.ps1" (
     echo.
     echo Could not find or download Windows-Fix-Up-GUI.ps1.
     echo Check your internet connection, or download the full package from:
-    echo https://github.com/brycefors/Windows-Fix-Up/releases/latest
+    echo https://github.com/bryceforsm/Windows-Fix-Up/releases/latest
     pause
     exit /b 1
 )

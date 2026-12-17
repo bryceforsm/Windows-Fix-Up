@@ -17,7 +17,7 @@
 [CmdletBinding()]
 param()
 
-$RepoRawBase = 'https://raw.githubusercontent.com/brycefors/Windows-Fix-Up/refs/heads/main'
+$RepoRawBase = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main'
 $WinPowerShell = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -78,7 +78,7 @@ if (-not (Test-Path -LiteralPath $MainScript)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -UseBasicParsing -Uri "$RepoRawBase/Windows-Fix-Up.ps1" -OutFile $MainScript -ErrorAction Stop
     } catch {
-        Show-Message "Windows-Fix-Up.ps1 was not found next to this program and could not be downloaded.`n`n$($_.Exception.Message)`n`nDownload it from github.com/brycefors/Windows-Fix-Up and put it in:`n$ScriptRoot" -Icon Error | Out-Null
+        Show-Message "Windows-Fix-Up.ps1 was not found next to this program and could not be downloaded.`n`n$($_.Exception.Message)`n`nDownload it from github.com/bryceforsm/Windows-Fix-Up and put it in:`n$ScriptRoot" -Icon Error | Out-Null
         exit 1
     }
 }
