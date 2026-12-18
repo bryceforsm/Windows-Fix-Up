@@ -1,3 +1,6 @@
 # The all-in-one file is downloaded straight from the repository, so store it byte-for-byte:
 # cmd.exe needs its CRLF line endings, and Git must not convert them.
 Windows-Fix-Up.bat -text
+
+# Git hooks are shell scripts: keep LF line endings so "#!/bin/sh" works on every clone.
+.githooks/* text eol=lf
