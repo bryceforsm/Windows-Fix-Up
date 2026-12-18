@@ -13,7 +13,15 @@ No PowerShell knowledge needed.
 2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder and click **Yes** on the permission prompt.
 3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
 
-The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
+<p align="center">
+  <img src="docs/screenshots/setup.png" alt="The Windows Fix-Up window: computer details, a list of optional fixes with on/off switches, and the Start Fix-Up button" width="760">
+</p>
+
+While it runs, the window shows which step it's on, a checklist of the steps that are done and still to come, overall progress, and the full log. It keeps the computer awake and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
+
+<p align="center">
+  <img src="docs/screenshots/running.png" alt="Windows Fix-Up during a run: the current step and its progress at the top, a checklist of finished and remaining steps on the left, and the live log on the right" width="760">
+</p>
 
 Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if it's installed and otherwise uses **Windows PowerShell 5.1**, which comes with Windows; the window shows which one it is using. The one step that only works reliably in 5.1 (re-registering built-in apps) always runs in 5.1 behind the scenes. To force 5.1 for everything, run `Windows-Fix-Up.bat -UseWindowsPowerShell`.
 
