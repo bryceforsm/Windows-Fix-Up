@@ -7,13 +7,18 @@
     Run with no parameters for the GUI. Any parameter runs it in the console.
 
     "Last used" does NOT come from Win32_UserProfile.LastUseTime: backups, antivirus scans and Windows
-    updates touch the profile's files and move that date. Instead it uses, newest first:
-      1. Windows' own record of when the profile was last loaded and unloaded (signed in and out), kept in
+    updates touch the profile's files and move that date. Instead it uses the newest of these records,
+    which only change when someone really signs in or out:
+      1. Windows' own record of when the profile was last loaded and unloaded, kept in
          HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID> (LocalProfileLoadTime and
-         LocalProfileUnloadTime). Only the profile service writes these.
-      2. For local accounts, the account's last sign-in from the local account database.
-      3. Only if neither exists: when the user's own settings file (UsrClass.dat) was last saved, marked as
-         an estimate. Profiles with no date at all are never selected automatically.
+         LocalProfileUnloadTime; ProfileLoadTime on older Windows). Only the profile service writes these.
+      2. The User Profile Service event log: its sign-in and sign-out events, per user.
+      3. For local accounts, the account's last sign-in from the local account database.
+    Only if none of those exist, an estimate (marked as such): when the user last opened a file (their Recent
+    folder), or else when their settings files (NTUSER.DAT, UsrClass.dat) last changed. Windows updates
+    change the settings files of every profile at once: when several profiles' settings files changed
+    within minutes of each other, that date is not used and the date shows as unknown. Profiles with no
+    date are never selected automatically.
 
     Profiles are removed the way Windows does it (System Properties > User Profiles > Delete), which removes
     both the folder and its registry entry. User accounts themselves are not deleted.
@@ -192,6 +197,15 @@ function Get-ProfileList {
     $Cim = @{}
     Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue | ForEach-Object { $Cim[$_.SID] = $_ }
 
+    # Sign-ins (1) and sign-outs (3) the User Profile Service logged, newest per user. Windows updates don't
+    # write these. The log is small, so it reaches back weeks to months.
+    $Logged = @{}
+    try {
+        Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-User Profile Service/Operational'; Id = 1, 3 } -ErrorAction Stop |
+            ForEach-Object { $Who = "$($_.UserId)"; if ($Who -and -not $Logged.ContainsKey($Who)) { $Logged[$Who] = $_.TimeCreated } }
+    } catch { }
+    $Found = New-Object System.Collections.Generic.List[object]
+
     foreach ($Key in @(Get-ChildItem -LiteralPath $ProfileListKey -ErrorAction Stop)) {
         $Sid = $Key.PSChildName
         # Real people only: local and domain accounts (S-1-5-21) and Microsoft Entra accounts (S-1-12-1).
@@ -213,8 +227,11 @@ function Get-ProfileList {
         $Evidence = @()
         $Load = ConvertFrom-FileTimeParts $Key.GetValue('LocalProfileLoadTimeHigh') $Key.GetValue('LocalProfileLoadTimeLow')
         $Unload = ConvertFrom-FileTimeParts $Key.GetValue('LocalProfileUnloadTimeHigh') $Key.GetValue('LocalProfileUnloadTimeLow')
+        $OldLoad = ConvertFrom-FileTimeParts $Key.GetValue('ProfileLoadTimeHigh') $Key.GetValue('ProfileLoadTimeLow')
         if ($Load) { $Evidence += [PSCustomObject]@{ Time = $Load; Source = 'Windows sign-in record' } }
         if ($Unload) { $Evidence += [PSCustomObject]@{ Time = $Unload; Source = 'Windows sign-out record' } }
+        if ($OldLoad) { $Evidence += [PSCustomObject]@{ Time = $OldLoad; Source = 'Windows sign-in record' } }
+        if ($Logged.ContainsKey($Sid)) { $Evidence += [PSCustomObject]@{ Time = $Logged[$Sid]; Source = 'Windows sign-in history (event log)' } }
         if ($Type -eq 'Local' -and $LocalAccounts.ContainsKey($Sid)) {
             try {
                 $Adsi = [ADSI]"WinNT://$env:COMPUTERNAME/$($LocalAccounts[$Sid]),user"
@@ -223,10 +240,21 @@ function Get-ProfileList {
             } catch { }
         }
         $Best = $Evidence | Where-Object { $_.Time -le $Now.AddDays(1) } | Sort-Object Time -Descending | Select-Object -First 1
+        $HiveTime = $null
         if (-not $Best -and $FolderExists) {
-            $Hive = Join-Path $Folder 'AppData\Local\Microsoft\Windows\UsrClass.dat'
-            if (Test-Path -LiteralPath $Hive) {
-                $Best = [PSCustomObject]@{ Time = (Get-Item -LiteralPath $Hive -Force).LastWriteTime; Source = 'estimate: user settings last saved' }
+            # Estimates. First, when the user last opened a file: updates don't write there.
+            $Recent = Join-Path $Folder 'AppData\Roaming\Microsoft\Windows\Recent'
+            $Opened = @(Get-Item -LiteralPath $Recent -Force -ErrorAction SilentlyContinue) +
+                @(Get-ChildItem -LiteralPath $Recent -Force -ErrorAction SilentlyContinue) +
+                @(Get-ChildItem -LiteralPath (Join-Path $Recent 'AutomaticDestinations') -Force -ErrorAction SilentlyContinue) |
+                Where-Object { $_ -and $_.LastWriteTime -le $Now.AddDays(1) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($Opened) { $Best = [PSCustomObject]@{ Time = $Opened.LastWriteTime; Source = 'estimate: last file opened' } }
+            else {
+                # Last resort: the settings files (checked below for "changed in every profile at once").
+                $HiveTime = @('NTUSER.DAT', 'AppData\Local\Microsoft\Windows\UsrClass.dat') |
+                    ForEach-Object { Get-Item -LiteralPath (Join-Path $Folder $_) -Force -ErrorAction SilentlyContinue } |
+                    Where-Object { $_ } | ForEach-Object LastWriteTime | Sort-Object -Descending | Select-Object -First 1
+                if ($HiveTime) { $Best = [PSCustomObject]@{ Time = $HiveTime; Source = 'estimate: user settings last saved' } }
             }
         }
 
@@ -244,7 +272,7 @@ function Get-ProfileList {
         }
         if (-not $FolderExists) { $Notes += 'Folder is missing' }
 
-        [PSCustomObject]@{
+        $Found.Add([PSCustomObject]@{
             UserName       = if ($Account) { $Account } else { "(unknown) $Leaf" }
             AccountType    = $Type
             LastUsed       = if ($Best) { $Best.Time } else { $null }
@@ -258,7 +286,25 @@ function Get-ProfileList {
             Loaded         = $Loaded
             Sid            = $Sid
             Kind           = 'Profile'
+            HiveTime       = $HiveTime
+        })
+    }
+
+    # Settings files that changed within minutes of each other in 3 or more profiles were changed by Windows
+    # (usually an update), not by the users: that date says nothing, so it is shown as unknown.
+    $Hives = @($Found | Where-Object HiveTime | Sort-Object HiveTime)
+    $Bulk = New-Object 'System.Collections.Generic.HashSet[string]'
+    for ($i = 0; $i -lt $Hives.Count; $i++) {
+        $Near = @($Hives | Where-Object { [Math]::Abs(($_.HiveTime - $Hives[$i].HiveTime).TotalMinutes) -le 30 })
+        if ($Near.Count -ge 3) { $Near | ForEach-Object { [void]$Bulk.Add($_.Sid) } }
+    }
+    foreach ($P in $Found) {
+        if ($Bulk.Contains($P.Sid)) {
+            $P.Notes = (@("Date unknown: settings of all profiles changed together on $($P.HiveTime.ToString('yyyy-MM-dd HH:mm')) (an update)") + @($P.Notes | Where-Object { $_ })) -join '; '
+            $P.LastUsed = $null; $P.DaysUnused = $null; $P.LastUsedSource = 'unknown'
         }
+        $P.PSObject.Properties.Remove('HiveTime')
+        $P
     }
     Get-OrphanedFolder
 }
@@ -357,8 +403,39 @@ function Remove-OrphanedFolder([string]$Path) {
     }
     & cmd.exe /d /c "rd /s /q `"$Path`"" 2>&1 | Out-Null
     if (Test-Path -LiteralPath $Path) {
-        & icacls.exe $Path /setowner '*S-1-5-32-544' /t /c /q 2>&1 | Out-Null
-        & icacls.exe $Path /grant '*S-1-5-32-544:(OI)(CI)F' /t /c /q 2>&1 | Out-Null
+        # Some of it refused: take ownership and try again. Not with "takeown /r" or "icacls /t": both follow
+        # links (junctions) and would change folders outside, even Windows' own. So, one folder at a time:
+        # make Administrators its owner and give them full control of that folder only (enough to delete the
+        # files in it), then:
+        #   links: ownership and control of the link itself (icacls /L), then remove the link only;
+        #   read-only files: control of the file, then clear read-only (deleting doesn't override it);
+        #   folders: the same, one level deeper.
+        $Admins = '*S-1-5-32-544'
+        $Stack = New-Object System.Collections.Stack
+        $Stack.Push($Path)
+        while ($Stack.Count) {
+            $Dir = $Stack.Pop()
+            & takeown.exe /f $Dir /a 2>&1 | Out-Null
+            & icacls.exe $Dir /grant "${Admins}:F" /c /q 2>&1 | Out-Null
+            try { $Children = @([IO.Directory]::EnumerateFileSystemEntries($Dir)) } catch { continue }
+            foreach ($Child in $Children) {
+                $Attributes = try { [IO.File]::GetAttributes($Child) } catch { continue }
+                if ($Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    & icacls.exe $Child /setowner $Admins /L /c /q 2>&1 | Out-Null
+                    & icacls.exe $Child /grant "${Admins}:F" /L /c /q 2>&1 | Out-Null
+                    if ($Attributes -band [IO.FileAttributes]::Directory) { & cmd.exe /d /c "rd `"$Child`"" 2>&1 | Out-Null }
+                    else { try { [IO.File]::Delete($Child) } catch { } }
+                } elseif ($Attributes -band [IO.FileAttributes]::Directory) {
+                    $Stack.Push($Child)
+                } elseif ($Attributes -band [IO.FileAttributes]::ReadOnly) {
+                    try { [IO.File]::SetAttributes($Child, 'Normal') } catch {
+                        & takeown.exe /f $Child /a 2>&1 | Out-Null
+                        & icacls.exe $Child /grant "${Admins}:F" /c /q 2>&1 | Out-Null
+                        try { [IO.File]::SetAttributes($Child, 'Normal') } catch { }
+                    }
+                }
+            }
+        }
         & cmd.exe /d /c "rd /s /q `"$Path`"" 2>&1 | Out-Null
     }
     if (Test-Path -LiteralPath $Path) {

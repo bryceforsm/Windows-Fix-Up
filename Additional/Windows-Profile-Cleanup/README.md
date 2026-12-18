@@ -20,13 +20,18 @@ The window opens in PowerShell 7 if it is installed (also if you open the `.ps1`
 
 ## How "Last Used" Is Worked Out
 
-The obvious source, the `LastUseTime` of `Win32_UserProfile`, is **not used**: backups, antivirus scans and Windows updates touch the profile's files and move that date, so old profiles look recently used. Instead the tool uses, newest first:
+The obvious source, the `LastUseTime` of `Win32_UserProfile`, is **not used**: backups, antivirus scans and Windows updates touch the profile's files and move that date, so old profiles look recently used. Instead the tool uses the newest of these records, which only change when someone really signs in or out:
 
-1.  **Windows' own sign-in and sign-out record** for the profile (`LocalProfileLoadTime` and `LocalProfileUnloadTime` under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`). Only the profile service writes these, when someone signs in or out.
-2.  **For local accounts:** also the account's own last sign-in from the local account database.
-3.  **Only if neither exists:** when the user's own settings file (`UsrClass.dat`) was last saved. This is shown as an estimate.
+1.  **Windows' own sign-in and sign-out record** for the profile (`LocalProfileLoadTime` and `LocalProfileUnloadTime` under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`, or `ProfileLoadTime` on older Windows). Only the profile service writes these.
+2.  **Windows' sign-in history:** the sign-in and sign-out events in the User Profile Service event log. It is small, so it reaches back weeks to months.
+3.  **For local accounts:** the account's own last sign-in from the local account database.
 
-The **How it is known** column shows which source each date came from. Profiles with no date at all are never selected automatically.
+**Only if none of those exist**, an estimate:
+
+4.  **When the user last opened a file** (their *Recent* folder). Windows updates don't write there.
+5.  **When their settings files last changed** (`NTUSER.DAT`, `UsrClass.dat`). Windows updates change these in **every** profile at once. So when three or more profiles' settings files changed within minutes of each other, that date is not used: the date shows as unknown, with a note saying so.
+
+The **How it is known** column shows which source each date came from. Profiles with no date are never selected automatically.
 
 ## What Is Never Removed
 
@@ -41,7 +46,9 @@ Profiles are removed the way Windows does it (**System Properties > User Profile
 
 Folders directly inside the profiles folder (usually `C:\Users`) that no profile points to. Typical examples are leftovers from failed removals, `user.DOMAIN.000`-style copies and `defaultuser0`. They are always listed, but because their date can only be estimated (when the folder last changed), **Select old profiles** only picks them when **Also select orphaned folders** is ticked (`-IncludeOrphanedFolders` on the command line). You can always tick one yourself.
 
-Before deleting, the tool checks again that the folder is still orphaned. Links inside the folder are removed without following them, so nothing outside the folder is touched. If the Administrators group cannot delete some files, the tool takes ownership of them first and tries again.
+Before deleting, the tool checks again that the folder is still orphaned. Links inside the folder are removed without following them, so nothing outside the folder is touched.
+
+If some of it can't be deleted (it belonged to an account that no longer exists, or has its own permissions), the tool **takes ownership** and tries again. It goes one folder at a time: the Administrators group becomes the owner and gets full control of that folder, read-only files are made writable, and links are taken over and removed as links. It does **not** use `takeown /r` or `icacls /t`, because both follow links and would change folders outside the profile (even Windows' own). Files that are still in use stay; the tool says so, and they go after a restart.
 
 ## Disk Space and the Log
 
@@ -58,6 +65,7 @@ Everything is logged to `%ProgramData%\Windows-Fix-Up\Profile-Cleanup`: the prof
 | Signed in at this computer | The person at the screen. Never removed. |
 | Not listed by Windows | Has a registry entry, but Windows does not report it as a profile, so it cannot be removed safely. |
 | Account not found | The account no longer exists, or its domain cannot be reached right now. |
+| Date unknown: settings of all profiles changed together | The only date available was when the settings files changed, and that happened in several profiles at the same moment: a Windows update, not the users. Not selected automatically; check it yourself. |
 | Account deleted | A local account that has been deleted. Its profile is usually safe to remove. |
 | Folder is missing | The registry entry remains but its folder is gone. Removing it cleans up the entry. |
 | Temporary profile / Corrupt | Windows marked the profile this way. |
