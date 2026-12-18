@@ -69,6 +69,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-ResetWindowsUpdate` | Resets the components of Windows Update by stopping services and renaming the `SoftwareDistribution` and `catroot2` folders. |
 | `-InstallWindowsUpdates` | Installs all available updates from Microsoft Update (including other Microsoft products such as Office) using the Windows Update Agent built into Windows. No extra modules are downloaded. |
 | `-UpdateAllWinGet` | Uses the Windows Package Manager (`winget`) to upgrade all installed applications that support it. |
+| `-ResetIconCache` | Rebuilds the icon and thumbnail cache for every user profile. Fixes blank, wrong or blurry icons and thumbnails. **Explorer closes and restarts** (open File Explorer windows close). |
 | `-CleanupNetworking` | Performs a deep cleanup of networking devices (`netcfg -d`). This removes all network adapters and requires a reboot to reinstall them. **Forces a reboot.** |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
 | `-All` | **CAUTION:** Enables all available optional parameters. |
@@ -77,77 +78,105 @@ Giving any of these switches runs the repairs in the console instead of opening 
 
 ## What the Script Does
 
-The script performs the following actions in sequence to repair and optimize your Windows installation.
+The script performs the following actions in sequence to repair and optimize your Windows installation. Along the way it notes what it found, and at the end it lists those findings in plain words (most important first), both in the console and on the GUI's finished screen. **Problems** need something the script can't do for you (such as replacing a failing drive), **warnings** are worth a look, **notes** are things it changed, and the rest are checks that passed.
 
-1.  **WMI Repository Verification and Repair**
+1.  **Pending Restart Check**
+    *   Checks whether Windows is already waiting to restart (component servicing, Windows Update, or pending file changes). SFC, DISM and Windows Update often fail or give misleading results until that restart happens. In the console menu you can restart right away; otherwise it carries on and notes it in the summary. The GUI shows the same warning before you start.
+
+2.  **WMI Repository Verification and Repair**
     *   Checks the health of the Windows Management Instrumentation (WMI) repository. If it is found to be inconsistent, the script first attempts to salvage it. If salvaging is unsuccessful or the `-ResetWMI` parameter is used, it proceeds to rebuild the repository to resolve issues with system management tools and services.
 
-2.  **Disable Manufacturer Bloatware (Optional)**
+3.  **Re-enable Core Windows Services**
+    *   "Debloat" and "tweak" tools (and some malware) disable services that Windows needs. If any of these is **Disabled**, it is set back to its normal startup type: Windows Update, BITS, Update Orchestrator, Cryptographic Services, Windows Modules Installer, Windows Installer, Microsoft Store Install Service, AppX Deployment, Client License Service, Microsoft Account Sign-in Assistant, Windows Time, WMI, Event Log, DHCP, DNS Client, Workstation, Base Filtering Engine, Windows Defender Firewall, Windows Audio (and its endpoint builder) and Print Spooler. Services that are set to anything else are left alone.
+
+4.  **Clock Sync**
+    *   Starts the Windows Time service and syncs the clock (`w32tm /resync /force`). A wrong clock breaks Windows Update, the Microsoft Store and secure websites. The summary says how far off it was.
+
+5.  **Internet Check**
+    *   Checks that Microsoft.com can be reached, since DISM, Windows Update and the Store download from it.
+
+6.  **Drive Health Check**
+    *   Reads each internal drive's health status, wear level and unrecoverable read errors, plus the drive's own SMART failure prediction. A failing drive is reported as a problem: back up first, because repairs won't hold on a failing drive.
+
+7.  **Free Space Check**
+    *   If less than 10 GB is free on the Windows drive, clears temp files older than a day straight away, so DISM and Windows Update have room to work, and warns if space is still low.
+
+8.  **Leftover Windows Update Server Setting**
+    *   A Windows Update server (WSUS) setting left behind by a former employer, school or tweak tool makes Windows ask a server it can no longer reach, so updates never arrive. If the computer is not domain-joined and the server does not answer, the setting is removed so Windows Update uses Microsoft again. Computers managed by an organization are never changed.
+
+9.  **Disable Manufacturer Bloatware (Optional)**
     *   If the `-DisableBrandBloat` parameter is used, the script will find, stop, and disable common services from manufacturers like HP, Dell, ASUS, Lenovo, and Acer. This helps reduce unnecessary background processes.
 
-3.  **Network Stack Reset (Optional)**
+10. **Network Stack Reset (Optional)**
     *   If the `-ResetNetwork` parameter is used, this step resets the network configuration to resolve common connectivity issues:
         *   Resets the Winsock Catalog (`netsh winsock reset`).
         *   Resets the TCP/IP stack (`netsh int ip reset`).
         *   Flushes the DNS resolver cache (`ipconfig /flushdns`).
         *   Releases and renews the IP address configuration (`ipconfig /release` & `ipconfig /renew`).
 
-4.  **System File Checker (SFC) - First Pass**
+11. **System File Checker (SFC) - First Pass**
     *   Runs `sfc /scannow` to scan for and repair corrupted or missing Windows system files.
 
-5.  **DISM Component Store Cleanup & Repair**
+12. **DISM Component Store Cleanup & Repair**
     *   **Cleanup (`/StartComponentCleanup /ResetBase`):** Cleans up and compresses the component store (WinSxS folder) to save disk space.
     *   **Health Check (`/CheckHealth` & `/ScanHealth`):** Scans the Windows component store for corruption.
     *   **Restore Health (`/RestoreHealth`):** Performs repair operations automatically, using Windows Update if necessary, to fix any detected corruption.
 
-6.  **System File Checker (SFC) - Second Pass**
+13. **System File Checker (SFC) - Second Pass**
     *   Runs `sfc /scannow` again to address any issues that may have been uncovered or made fixable by the DISM repairs.
+    *   The result of both passes is read from the CBS log. If DISM fails, or SFC finds files it can't repair, the summary points to the [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) tool, which reinstalls Windows while keeping your files and apps.
 
-7.  **Disk Cleanup (Optional)**
+14. **Disk Cleanup (Optional)**
     *   If the `-RunDiskCleanup` parameter is used, this step automates the Windows Disk Cleanup utility (`cleanmgr.exe`) to remove temporary files, system logs, old update files, and other unnecessary data. **The Downloads folder is explicitly excluded.**
     *   The script includes a monitor to prevent the Disk Cleanup process from getting stuck, which can happen. If it detects no activity for 30 seconds, it will forcefully close the process.
     *   After `cleanmgr` finishes, the script performs additional manual cleanup that `cleanmgr` typically misses: system and per-user `Temp` folders, Windows Error Reporting archives (`WER\ReportArchive` / `ReportQueue`) for all user profiles, CBS/DISM log files (`C:\Windows\Logs\CBS`), Windows setup logs (`C:\Windows\Panther`), crash dump files (`Minidump` and `MEMORY.DMP`), and the Delivery Optimization peer cache.
 
-7b. **Upgrade Folder Cleanup (Optional)**
+15. **Upgrade Folder Cleanup (Optional)**
     *   If the `-CleanupUpgradeFolders` parameter is used, the script removes folders left behind by Windows in-place upgrades: `Windows.old`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, and `$GetCurrent`. Because these folders are often protected, the script first takes ownership (`takeown`) and grants Administrators full control (`icacls`) before deleting them. This step can recover 10–30 GB of disk space but should only be run once you are confident the upgrade was successful and you no longer need to roll back.
 
-8.  **Print Spooler Reset** 
+16. **Print Spooler Reset**
     *   Stops the Print Spooler service, clears out any stuck print jobs from the `C:\Windows\System32\spool\PRINTERS` directory, and then restarts the service. This can resolve issues where printers are offline or jobs won't print.
 
-9. **Microsoft Store Reset & Update**
+17. **Microsoft Store Reset & Update**
     *   Clears the Microsoft Store cache non-interactively (`wsreset.exe -i`) to resolve problems with apps not downloading or launching.
     *   Triggers a scan for pending Microsoft Store app updates.
 
-10. **Re-register Windows Apps**
+18. **Re-register Windows Apps**
     *   Attempts to re-register all built-in and installed Microsoft Store (AppX) packages for all users. This can fix issues with modern apps that fail to start or function correctly.
 
-11. **Install Windows Updates**
+19. **Install Windows Updates**
     *   **Windows Update Reset (Optional):** If the `-ResetWindowsUpdate` parameter is used, the script stops the Windows Update services, clears the BITS download queue, renames the `SoftwareDistribution` and `catroot2` folders (to `*.old_<timestamp>`, removing backups from earlier resets), re-enables any update service that was disabled, and starts the services again. This resolves many common update failures.
     *   **Update Installation (Optional):** If the `-InstallWindowsUpdates` parameter is used, the script talks to the Windows Update Agent built into Windows (no extra modules). It searches Microsoft Update, including updates for other Microsoft products, then downloads and installs the updates one at a time so a single failure doesn't stop the rest. It searches again (up to three passes) for updates that were waiting on others, and stops early if a restart is needed. Updates that need someone at the screen are skipped.
 
-12. **Upgrade Applications with Winget (Optional)**
+20. **Upgrade Applications with Winget (Optional)**
     *   If the `-UpdateAllWinGet` parameter is used, the Windows Package Manager (`winget`) is available, and the script is not running as the SYSTEM account, it will attempt to upgrade all installed applications silently. It runs twice to handle dependencies or failed initial attempts.
 
-13. **Disable Hibernation (Optional)**
+21. **Disable Hibernation (Optional)**
     *   If the `-DisableHibernation` parameter is used, this step will turn off hibernation, delete the `hiberfil.sys` file, and disable Windows Fast Startup.
 
-14. **Disk Check (CHKDSK)**
-    *   Schedules a comprehensive disk check (`chkdsk /f /r /x`) to run on the system drive during the next system restart. This finds and repairs file system errors and scans for bad sectors.
+22. **Disk Check (CHKDSK)**
+    *   Schedules a disk check to run on the system drive during the next restart: a file system check (`chkdsk /f /x`) on an SSD, or a full check including a bad-sector scan (`chkdsk /f /r /x`) on a hard drive.
 
-15. **Disk Optimization (Optional)**
+23. **Disk Optimization (Optional)**
     *   This step only runs if the `-RunDiskOptimization` parameter is used.
     *   Checks the media type of the system drive.
     *   If it's an SSD, it performs a re-trim operation (`Optimize-Volume -ReTrim`).
     *   If it's an HDD, it performs a defragmentation (`Optimize-Volume -Defrag`).
 
-16. **Windows Search Index Reset**
+24. **Windows Search Index Reset**
     *   Stops and temporarily disables the Windows Search service, deletes the index database files (`Windows.db`) to clear out corruption, and then re-enables and restarts the service to allow it to rebuild the index from scratch in the background.
 
-17. **Cleanup Networking Devices (Optional)**
+25. **Recent Crashes and Device Problems**
+    *   Asks Windows to rescan for devices (`pnputil /scan-devices`), then reports blue screens in the last 30 days (with their stop codes), repeated unexpected shutdowns, and devices with a driver problem. These are things SFC and DISM can't fix, but they tell you where to look next.
+
+26. **Icon and Thumbnail Cache Rebuild (Optional)**
+    *   If the `-ResetIconCache` parameter is used, Explorer is closed, the icon and thumbnail cache files are deleted for every user profile, and Explorer is started again. This fixes blank, wrong or blurry icons and thumbnails.
+
+27. **Cleanup Networking Devices (Optional)**
     *   If the `-CleanupNetworking` parameter is used, this runs `netcfg -d` to perform a hard reset on all networking components. This removes all network adapters (virtual and physical) and their settings. Windows will attempt to reinstall them upon the next reboot. **This forces an automatic reboot.**
 
-18. **Final Restart**
-    *   If you agreed to the automatic restart at the beginning or used the `-AutoReboot` parameter, the script will initiate a 60-second countdown before rebooting. Otherwise, it will remind you to restart manually.
+28. **Summary and Final Restart**
+    *   Lists what the script found. Then, if you agreed to the automatic restart at the beginning or used the `-AutoReboot` parameter, the script will initiate a 60-second countdown before rebooting. Otherwise, it will remind you to restart manually.
 
 ## Companion Scripts
 
@@ -175,6 +204,7 @@ Unlikely. The script is designed to repair Windows components, which involves re
 
 If the script didn't work, try these next steps:
 
+* Read the summary at the end of the run (also in the log file): it points out failing drives, recent blue screens, devices with driver problems and system files that could not be repaired, and what to do about each.
 * Research your specific symptoms online, as your issue may be unique to your environment.
 * Some manufacturers require manual driver or firmware updates that scripts cannot handle.
 * This script addresses software only. If the underlying hardware is failing, troubleshooting will require physical diagnostics.

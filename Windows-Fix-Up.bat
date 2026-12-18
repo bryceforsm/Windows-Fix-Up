@@ -84,6 +84,8 @@ exit /b %errorlevel%
     [switch]$InstallWindowsUpdates,
     [Parameter(HelpMessage = 'Uses WinGet to update any apps that are supported')]
     [switch]$UpdateAllWinGet,
+    [Parameter(HelpMessage = 'Rebuilds the icon and thumbnail cache (fixes blank or wrong icons). Restarts Explorer')]
+    [switch]$ResetIconCache,
     [switch]$All, # CAUTION: Overrides all parameters and enables them
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
@@ -93,6 +95,16 @@ exit /b %errorlevel%
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
 $WinPowerShellExe = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+# Why Windows is waiting to restart, if it is. SFC, DISM and Windows Update often fail or mislead until it does.
+# (Used by both the GUI's start screen and the repairs.)
+function Get-PendingRestartReason {
+    $Reasons = @()
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $Reasons += 'Windows component servicing' }
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $Reasons += 'Windows Update' }
+    if (Test-Path -LiteralPath "$env:windir\WinSxS\pending.xml") { $Reasons += 'pending system file changes' }
+    return $Reasons
+}
 
 # No switches (other than -UseWindowsPowerShell): open the GUI. Any other switch: run the repairs in the console.
 $GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -ne 'UseWindowsPowerShell' }).Count -eq 0
@@ -205,6 +217,9 @@ $OptionInfo = @{
     DisableBrandBloat     = @{ Group = 'Cleanup and performance'; Label = 'Disable manufacturer background services'
                                Detail = 'Stops and disables background services from HP, Dell, ASUS, Lenovo and Acer.'
                                Caution = 'Manufacturer tools (support assistants, hotkey utilities) may stop working.' }
+    ResetIconCache        = @{ Group = 'Cleanup and performance'; Label = 'Rebuild the icon and thumbnail cache'
+                               Detail = 'Fixes blank, wrong or blurry icons and thumbnails in File Explorer, the desktop and the Start menu.'
+                               Caution = 'Open File Explorer windows close and the taskbar disappears for a few seconds.' }
     InstallWindowsUpdates = @{ Group = 'Updates'; Label = 'Install all Windows Updates'
                                Detail = 'Downloads and installs every available update from Microsoft Update.' }
     ResetWindowsUpdate    = @{ Group = 'Updates'; Label = 'Reset Windows Update'
@@ -439,6 +454,12 @@ if (-not $Options) {
             <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,4,0,0"/>
             <TextBlock x:Name="StepNote" TextTrimming="CharacterEllipsis" Foreground="#6B7280" FontSize="12" Margin="0,2,0,0"/>
             <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,10,0,0"/>
+            <StackPanel x:Name="SummaryPanel" Margin="0,14,0,0" Visibility="Collapsed">
+              <TextBlock Text="What Windows Fix-Up found" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
+              <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="SummaryList" Margin="0,0,8,0"/>
+              </ScrollViewer>
+            </StackPanel>
             <TextBlock x:Name="RunHint" TextWrapping="Wrap" Foreground="#6B7280" FontSize="12" Margin="0,10,0,0"
                        Text="This often takes 1-3 hours. Some steps sit at the same percentage for a long time; that is normal. Keep the computer plugged in. It will not go to sleep while this runs."/>
           </StackPanel>
@@ -516,12 +537,18 @@ if (Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Whe
 if ([int]$Os.BuildNumber -lt 10240) {
     $Warnings += 'Windows Fix-Up is designed for Windows 10 and newer and will refuse to run on this version.'
 }
+if (@(Get-PendingRestartReason).Count) {
+    $Warnings += 'Windows is waiting to restart to finish installing something. Restart the computer first, then run Windows Fix-Up, or some repairs may fail.'
+}
+if ($SystemDrive -and $SystemDrive.FreeSpace -lt 10GB) {
+    $Warnings += "Only $FreeText. Repairs and updates need about 10 GB: switch on 'Clean up junk files' (and 'Remove old Windows upgrade folders' if you can)."
+}
 if ($Warnings) {
     $Ui.WarningsText.Text = ($Warnings -join "`n")
     $Ui.WarningsPanel.Visibility = 'Visible'
 }
 
-$Ui.AlwaysRunsText.Text = 'Every run checks and repairs WMI, scans system files (SFC, twice), repairs the Windows image (DISM), resets the print spooler, clears the Microsoft Store cache, re-registers built-in apps, rebuilds the search index, and schedules a disk check (CHKDSK) for the next restart.'
+$Ui.AlwaysRunsText.Text = 'Every run checks and repairs WMI, re-enables core Windows services, syncs the clock, checks drive health and free space, scans system files (SFC, twice), repairs the Windows image (DISM), resets the print spooler, clears the Microsoft Store cache, re-registers built-in apps, rebuilds the search index, looks for recent crashes and device problems, and schedules a disk check (CHKDSK) for the next restart. At the end it lists what it found.'
 
 # --- Option checkboxes ---
 $CheckBoxes = @()
@@ -620,8 +647,11 @@ $script:WantRestart = $false
 $script:LogFile = $null
 $script:Finished = $false
 $script:RestartSecondsLeft = 0
+$script:SummaryItems = New-Object System.Collections.ArrayList
+$script:FinishedTitle = 'Windows Fix-Up finished.'
 
-$StepPattern = '^\[\d{2}/\d{2}/\d{4}\|\d{2}:\d{2}:\d{2}\]\s+(.+)$'
+$SummaryPattern = '^\[Summary\] (OK|Note|Warning|Problem): (.+)$'
+$StepPattern ='^\[\d{2}/\d{2}/\d{4}\|\d{2}:\d{2}:\d{2}\]\s+(.+)$'
 $DismProgressPattern = '^\s*\[[=\s]*(\d{1,3}(?:\.\d+)?)%[=\s]*\]\s*$'
 $SfcProgressPattern = 'Verification\s+(\d{1,3})%\s+complete'
 $DividerPattern = '^-{20,}$'
@@ -842,6 +872,9 @@ function Convert-OutputLine([string]$Line) {
         Set-StepProgress ([double]$Matches[1])
         return $null
     }
+    if ($Clean -match $SummaryPattern) {
+        [void]$script:SummaryItems.Add([PSCustomObject]@{ Level = $Matches[1]; Text = $Matches[2] })
+    }
     if ($Clean -match $StepPattern) {
         $Message = $Matches[1]
         if ($Message -like 'Windows Fix Up completed!*') {
@@ -941,6 +974,39 @@ function Start-FixUp {
     $PollTimer.Start()
 }
 
+# The findings the repairs print at the end ("[Summary] Warning: ..."), most important first.
+$SummaryLook = [ordered]@{
+    Problem = @{ Glyph = [char]0xE783; Color = '#B42318' }
+    Warning = @{ Glyph = [char]0xE7BA; Color = '#B54708' }
+    Note    = @{ Glyph = [char]0xE946; Color = '#0067C0' }
+    OK      = @{ Glyph = [char]0xE73E; Color = '#107C10' }
+}
+function Show-Summary {
+    if ($script:SummaryItems.Count -eq 0) { return }
+    $Ui.SummaryList.Children.Clear()
+    foreach ($Level in $SummaryLook.Keys) {
+        foreach ($Item in @($script:SummaryItems | Where-Object { $_.Level -eq $Level })) {
+            $Row = New-Object System.Windows.Controls.DockPanel
+            $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+            $Icon = New-Object System.Windows.Controls.TextBlock
+            $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
+            $Icon.Text = $SummaryLook[$Level].Glyph
+            $Icon.Foreground = New-Brush $SummaryLook[$Level].Color
+            $Icon.Width = 22
+            $Icon.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+            $Icon.VerticalAlignment = 'Top'
+            [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
+            $Text = New-Object System.Windows.Controls.TextBlock
+            $Text.Text = $Item.Text
+            $Text.TextWrapping = 'Wrap'
+            [void]$Row.Children.Add($Icon)
+            [void]$Row.Children.Add($Text)
+            [void]$Ui.SummaryList.Children.Add($Row)
+        }
+    }
+    $Ui.SummaryPanel.Visibility = 'Visible'
+}
+
 function Set-StatusLook {
     param([string]$Glyph, [string]$Color, [string]$Background, [string]$Card)
     $Ui.StatusIcon.Text = $Glyph
@@ -978,9 +1044,17 @@ function Complete-FixUp {
         $Ui.StepsCount.Text = "$Finished of $($script:Steps.Count) done"
     }
 
+    Show-Summary
     if ($script:SawCompleted) {
-        Set-StatusLook -Glyph ([char]0xE73E) -Color '#107C10' -Background '#E7F4E7' -Card '#F3FAF3'
-        $Ui.StatusTitle.Text = 'Windows Fix-Up finished.'
+        $NeedsAttention = @($script:SummaryItems | Where-Object { $_.Level -eq 'Problem' -or $_.Level -eq 'Warning' }).Count
+        if ($NeedsAttention) {
+            Set-StatusLook -Glyph ([char]0xE7BA) -Color '#B54708' -Background '#FEF0C7' -Card '#FFFCF5'
+            $script:FinishedTitle = 'Windows Fix-Up finished. Some things need your attention.'
+        } else {
+            Set-StatusLook -Glyph ([char]0xE73E) -Color '#107C10' -Background '#E7F4E7' -Card '#F3FAF3'
+            $script:FinishedTitle = 'Windows Fix-Up finished.'
+        }
+        $Ui.StatusTitle.Text = $script:FinishedTitle
         $Ui.StatusDetail.Text = 'Restart the computer to finish the repairs (the disk check runs during the restart).'
         $Ui.RestartNowButton.Visibility = 'Visible'
         $Window.Title = 'Windows Fix-Up - Finished'
@@ -1008,7 +1082,7 @@ function Start-RestartCountdown {
 function Stop-RestartCountdown {
     $RestartTimer.Stop()
     $Ui.CancelRestartButton.Visibility = 'Collapsed'
-    $Ui.StatusTitle.Text = 'Windows Fix-Up finished.'
+    $Ui.StatusTitle.Text = $script:FinishedTitle
 }
 
 function Invoke-Restart {
@@ -1207,6 +1281,49 @@ function Invoke-Task {
     Write-Host $LineBreak
 }
 
+# --- Findings: what the repairs found, listed in plain words at the end (and on the GUI's finished screen) ---
+# Problem = needs action the tool cannot take; Warning = worth attention; Note = something it changed or noticed;
+# OK = a check that passed.
+$script:Findings = New-Object System.Collections.ArrayList
+$FindingColors = [ordered]@{ Problem = 'Red'; Warning = 'Yellow'; Note = 'Cyan'; OK = 'Green' }
+function Add-Finding {
+    param(
+        [ValidateSet('Problem', 'Warning', 'Note', 'OK')][string]$Level,
+        [string]$Text
+    )
+    [void]$script:Findings.Add([PSCustomObject]@{ Level = $Level; Text = $Text })
+    Write-HostTimestamp "${Level}: $Text" -ForegroundColor $FindingColors[$Level]
+}
+$InPlaceUpgradeHint = 'Run the Windows In-Place Upgrade tool (github.com/bryceforsm/Windows-Fix-Up, Additional folder): it reinstalls Windows and keeps your files and apps.'
+
+# Reads what SFC did from the CBS log ("[SR]" lines written since $Since): Clean, Repaired, Unrepaired or Unknown.
+function Get-SfcOutcome([datetime]$Since) {
+    $Log = "$env:windir\Logs\CBS\CBS.log"
+    if (-not (Test-Path -LiteralPath $Log)) { return 'Unknown' }
+    $Repaired = $false; $Unrepaired = $false; $Verified = $false
+    $Reader = $null
+    try {
+        $Reader = New-Object System.IO.StreamReader((New-Object System.IO.FileStream($Log, 'Open', 'Read', 'ReadWrite')))
+        while ($null -ne ($Line = $Reader.ReadLine())) {
+            if ($Line.Length -lt 19 -or $Line.IndexOf('[SR]') -lt 0) { continue }
+            $Stamp = [datetime]::MinValue
+            if (-not [datetime]::TryParseExact($Line.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$Stamp)) { continue }
+            if ($Stamp -lt $Since) { continue }
+            if ($Line -match 'Cannot repair member file') { $Unrepaired = $true }
+            elseif ($Line -match 'Repairing corrupted file|Repaired file') { $Repaired = $true }
+            if ($Line -match 'Verify complete') { $Verified = $true }
+        }
+    } catch {
+        return 'Unknown'
+    } finally {
+        if ($Reader) { $Reader.Dispose() }
+    }
+    if ($Unrepaired) { return 'Unrepaired' }
+    if ($Repaired) { return 'Repaired' }
+    if ($Verified) { return 'Clean' }
+    return 'Unknown'
+}
+
 # Start of the Fix Up Script
 if (-not $Unattended -and -not $SkipInteractive) {
     $Options = @()
@@ -1315,6 +1432,25 @@ if (-not (Test-Path $WindowsDriveLetter)) {
     Start-Sleep -Seconds 10; exit 1
 }
 
+# A restart that Windows is already waiting for makes SFC, DISM and Windows Update fail or mislead.
+Invoke-Task -Description 'Checking for a pending restart...' -ScriptBlock {
+    $Reasons = @(Get-PendingRestartReason)
+    if (-not $Reasons) {
+        Write-HostTimestamp 'No restart is pending.'
+        return
+    }
+    Write-HostTimestamp "Windows is waiting to restart ($($Reasons -join ', ')). Repairs and updates may fail until it does." -ForegroundColor Yellow
+    if (-not $Unattended) {
+        $Answer = Read-Host 'Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
+        if ($Answer -match '^\s*r') {
+            Stop-Transcript | Out-Null
+            shutdown.exe /r /t 5 /c 'Restarting before Windows Fix-Up. Run it again afterwards.'
+            exit
+        }
+    }
+    Add-Finding Warning "Windows was already waiting to restart when Windows Fix-Up started ($($Reasons -join ', ')). If problems remain after restarting, run Windows Fix-Up again."
+}
+
 # Verify and Salvage WMI Repository
 Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptBlock {
     try {
@@ -1378,6 +1514,78 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
     }
 }
 
+# Put core services back to their normal startup type if something (a "debloat" tool, malware) disabled them.
+# Only services that are Disabled are touched; anything else is left as it is.
+Invoke-Task -Description 'Re-enabling core Windows services that were turned off...' -ScriptBlock {
+    # Service = Windows' normal startup type (sc.exe values: auto, delayed-auto, demand = Manual)
+    $Defaults = [ordered]@{
+        wuauserv = 'demand'; BITS = 'demand'; UsoSvc = 'delayed-auto'; CryptSvc = 'auto'; TrustedInstaller = 'demand'
+        msiserver = 'demand'; InstallService = 'demand'; AppXSvc = 'demand'; ClipSVC = 'demand'; wlidsvc = 'demand'
+        W32Time = 'demand'; Winmgmt = 'auto'; EventLog = 'auto'; Dhcp = 'auto'; Dnscache = 'auto'; LanmanWorkstation = 'auto'
+        BFE = 'auto'; mpssvc = 'auto'; Audiosrv = 'auto'; AudioEndpointBuilder = 'auto'; Spooler = 'auto'
+    }
+    $RegistryStart = @{ auto = 2; 'delayed-auto' = 2; demand = 3 }
+    $Restored = @()
+    foreach ($Name in $Defaults.Keys) {
+        $Service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if (-not $Service -or "$($Service.StartType)" -ne 'Disabled') { continue }
+        $StartType = $Defaults[$Name]
+        & sc.exe config $Name start= $StartType 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            # Some services refuse sc.exe; their registry entry usually still works.
+            try {
+                $Key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+                Set-ItemProperty -LiteralPath $Key -Name Start -Value $RegistryStart[$StartType] -Type DWord -ErrorAction Stop
+                if ($StartType -eq 'delayed-auto') { Set-ItemProperty -LiteralPath $Key -Name DelayedAutostart -Value 1 -Type DWord -ErrorAction SilentlyContinue }
+            } catch {
+                Write-Host "- Could not re-enable $($Service.DisplayName): $($_.Exception.Message)" -ForegroundColor Yellow
+                continue
+            }
+        }
+        Write-Host "- $($Service.DisplayName) was disabled; set back to its normal startup type."
+        $Restored += $Service.DisplayName
+    }
+    if ($Restored) {
+        Add-Finding Note "Re-enabled Windows services that had been turned off: $($Restored -join ', ')."
+    } else {
+        Write-HostTimestamp 'All core Windows services are enabled.'
+    }
+}
+
+# A wrong clock breaks Windows Update, the Microsoft Store and secure websites (errors such as 0x80072F8F).
+Invoke-Task -Description 'Synchronizing the system clock...' -ScriptBlock {
+    $TimeService = Get-Service -Name W32Time -ErrorAction SilentlyContinue
+    if (-not $TimeService) {
+        Add-Finding Warning 'The Windows Time service is missing, so the clock could not be synced. Check the date and time in Settings.'
+        return
+    }
+    if ("$($TimeService.StartType)" -eq 'Disabled') { & sc.exe config W32Time start= demand 2>&1 | Out-Null }
+    if ($TimeService.Status -ne 'Running') {
+        Start-Service -Name W32Time -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+    # How far off is the clock? (Needs to reach time.windows.com; skipped quietly if it cannot.)
+    $OffsetSeconds = $null
+    $Sample = & w32tm.exe /stripchart /computer:time.windows.com /dataonly /samples:1 2>&1 | Out-String
+    if ($Sample -match ',\s*([+-]?\d+(?:\.\d+)?)s') { $OffsetSeconds = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+
+    & w32tm.exe /resync /force 2>&1 | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) {
+        # Often the service just has no time source configured yet.
+        & w32tm.exe /config /update 2>&1 | Out-Null
+        & w32tm.exe /resync /force 2>&1 | ForEach-Object { Write-Host $_ }
+    }
+    if ($LASTEXITCODE -eq 0) {
+        if ($null -ne $OffsetSeconds -and [Math]::Abs($OffsetSeconds) -ge 120) {
+            Add-Finding Note ('The clock was off by {0:N0} minutes. It has been corrected.' -f ([Math]::Abs($OffsetSeconds) / 60))
+        } else {
+            Write-HostTimestamp 'The clock is in sync.'
+        }
+    } else {
+        Add-Finding Warning 'Could not sync the clock with the time server. If the date or time is wrong, Windows Update, the Microsoft Store and websites can fail: check them in Settings > Time & language.'
+    }
+}
+
 # Check if we can connect to Microsoft.com
 Invoke-Task -Description 'Checking if we can connect to Microsoft.com...' -ScriptBlock {
     try {
@@ -1391,7 +1599,117 @@ Invoke-Task -Description 'Checking if we can connect to Microsoft.com...' -Scrip
     } else {
         Write-HostTimestamp "Unable to successfully to connect to Microsoft.com. Some parts of this script may fail to run." -ForegroundColor Red
         Write-Host "If you believe this is an error with the network, re-run with `"-ResetNetwork`" flag enabled."
+        Add-Finding Warning "Could not reach Microsoft.com, so repairs that download files (DISM, Windows Update, the Store) may have failed. Check the internet connection, or run again with 'Reset network settings' switched on."
     }
+}
+
+# A failing drive causes corruption that no repair can keep up with: back up first.
+Invoke-Task -Description 'Checking drive health...' -ScriptBlock {
+    $Disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { "$($_.BusType)" -notin @('USB', 'SD', 'MMC', 'Virtual', 'File Backed Virtual') })
+    if (-not $Disks) {
+        Write-HostTimestamp 'Could not read drive information. Skipping the drive health check.' -ForegroundColor Yellow
+        return
+    }
+    # SMART "predict failure" flags, by PNP device instance (older drives report health only through this).
+    $SmartFailing = @(Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction SilentlyContinue |
+        Where-Object { $_.PredictFailure } | ForEach-Object { $_.InstanceName })
+    $AllHealthy = $true
+    foreach ($Disk in $Disks) {
+        $Name = "$($Disk.FriendlyName) ($($Disk.MediaType), {0:N0} GB)" -f ($Disk.Size / 1GB)
+        $Health = "$($Disk.HealthStatus)"
+        $Counters = $Disk | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+        $Details = @()
+        if ($Counters) {
+            if ($null -ne $Counters.Wear) { $Details += "wear $($Counters.Wear)%" }
+            if ($Counters.ReadErrorsUncorrected) { $Details += "$($Counters.ReadErrorsUncorrected) unrecoverable read errors" }
+            if ($null -ne $Counters.Temperature -and $Counters.Temperature -gt 0) { $Details += "$($Counters.Temperature) C" }
+        }
+        Write-Host "- ${Name}: $Health$(if ($Details) { ', ' + ($Details -join ', ') })"
+        if ($Health -eq 'Unhealthy') {
+            Add-Finding Problem "The drive $Name is failing. Back up your files now and replace the drive: repairs will not hold on a failing drive."
+            $AllHealthy = $false
+        } elseif ($Health -eq 'Warning' -or ($Counters -and ($Counters.Wear -ge 90 -or $Counters.ReadErrorsUncorrected -gt 0))) {
+            Add-Finding Warning "The drive $Name is showing signs of wear or errors$(if ($Details) { ' (' + ($Details -join ', ') + ')' }). Keep a current backup and plan to replace it."
+            $AllHealthy = $false
+        }
+    }
+    if ($SmartFailing -and $AllHealthy) {
+        # SMART instance names do not say which drive is which, so name it only when there is one.
+        $Which = if ($Disks.Count -eq 1) { "The drive $($Disks[0].FriendlyName)" } else { 'One of the drives' }
+        Add-Finding Problem "$Which reports that it is about to fail (SMART). Back up your files now and replace the drive: repairs will not hold on a failing drive."
+        $AllHealthy = $false
+    }
+    if ($AllHealthy) { Add-Finding OK 'The drives report healthy.' }
+}
+
+# Repairs, updates and the component store all need room to work.
+Invoke-Task -Description "Checking free space on $WindowsDriveLetter..." -ScriptBlock {
+    $LowSpace = 10GB
+    $Volume = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$WindowsDriveLetter'" -ErrorAction SilentlyContinue
+    if (-not $Volume) {
+        Write-HostTimestamp "Could not read the free space on $WindowsDriveLetter." -ForegroundColor Yellow
+        return
+    }
+    $Before = [double]$Volume.FreeSpace
+    Write-HostTimestamp ('{0:N1} GB free on {1}.' -f ($Before / 1GB), $WindowsDriveLetter)
+    if ($Before -ge $LowSpace) { return }
+
+    # Make some room before DISM and Windows Update run: clear temp files older than a day (newer ones may be in use).
+    Write-HostTimestamp 'Low on space. Clearing temporary files first...' -ForegroundColor Yellow
+    $Cutoff = (Get-Date).AddDays(-1)
+    $TempFolders = @("$env:windir\Temp") + @(Get-ChildItem -LiteralPath (Split-Path $env:PUBLIC) -Directory -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'AppData\Local\Temp' } | Where-Object { Test-Path -LiteralPath $_ })
+    foreach ($Folder in $TempFolders) {
+        Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $Cutoff } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $After = [double](Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$WindowsDriveLetter'").FreeSpace
+    Write-HostTimestamp ('Freed {0:N1} GB. Now {1:N1} GB free.' -f ([Math]::Max(0.0, $After - $Before) / 1GB), ($After / 1GB))
+    if ($After -lt $LowSpace) {
+        $Tip = if ($RunDiskCleanup) { 'Junk-file cleanup runs later in this run; if space is still low, move photos and videos to another drive and uninstall apps you do not use.' }
+               else { "Run again with 'Clean up junk files' switched on, move photos and videos to another drive, and uninstall apps you do not use." }
+        Add-Finding Warning ('Only {0:N1} GB is free on {1}. Windows needs about 10 GB for updates and repairs. {2}' -f ($After / 1GB), $WindowsDriveLetter, $Tip)
+    }
+}
+
+# A Windows Update server setting left behind (by a former employer, school or a "tweak" tool) makes this computer
+# ask a server it can no longer reach, so updates never arrive.
+Invoke-Task -Description 'Checking for a leftover Windows Update server setting...' -ScriptBlock {
+    $PolicyKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    $Policy = Get-ItemProperty -LiteralPath $PolicyKey -ErrorAction SilentlyContinue
+    $UseServer = (Get-ItemProperty -LiteralPath "$PolicyKey\AU" -ErrorAction SilentlyContinue).UseWUServer
+    if (-not $Policy -or -not $Policy.WUServer -or $UseServer -ne 1) {
+        Write-HostTimestamp 'Windows Update gets updates straight from Microsoft.'
+        return
+    }
+    Write-HostTimestamp "Windows Update is set to use the server $($Policy.WUServer)."
+    if ((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) {
+        Write-HostTimestamp 'This computer is managed by an organization, so the setting is left alone.'
+        return
+    }
+    # Can the server still be reached?
+    $Reachable = $false
+    try {
+        $Uri = [uri]$Policy.WUServer
+        $Port = if ($Uri.IsDefaultPort -or $Uri.Port -le 0) { if ($Uri.Scheme -eq 'https') { 443 } else { 80 } } else { $Uri.Port }
+        $Client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $Attempt = $Client.BeginConnect($Uri.Host, $Port, $null, $null)
+            if ($Attempt.AsyncWaitHandle.WaitOne(5000) -and $Client.Connected) { $Reachable = $true }
+        } finally { $Client.Close() }
+    } catch { }
+    if ($Reachable) {
+        Write-HostTimestamp 'The server can be reached, so the setting is left alone.'
+        Add-Finding Note "Windows Update gets updates from the server $($Policy.WUServer) instead of Microsoft. If this is not your organization's computer, that may be why updates are missing."
+        return
+    }
+    Write-HostTimestamp 'The server cannot be reached. Removing the leftover setting so Windows Update uses Microsoft again...' -ForegroundColor Yellow
+    foreach ($Value in @('WUServer', 'WUStatusServer', 'UpdateServiceUrlAlternate', 'DoNotConnectToWindowsUpdateInternetLocations')) {
+        Remove-ItemProperty -LiteralPath $PolicyKey -Name $Value -ErrorAction SilentlyContinue
+    }
+    Remove-ItemProperty -LiteralPath "$PolicyKey\AU" -Name UseWUServer -ErrorAction SilentlyContinue
+    Restart-Service -Name wuauserv -Force -ErrorAction SilentlyContinue
+    Add-Finding Note "Removed a leftover Windows Update server setting ($($Policy.WUServer)) that pointed to a server that no longer answers. Windows Update now gets updates from Microsoft."
 }
 
 if ($DisableBrandBloat) {
@@ -1431,7 +1749,10 @@ if ($ResetNetwork) {
 
 # Windows to run the System File Checker utility - Part 1
 Invoke-Task -Description 'Scanning and repairing system files with SFC...' -ScriptBlock {
+    $SfcStart = (Get-Date).AddSeconds(-5)
     sfc.exe /scannow
+    $script:SfcFirstOutcome = Get-SfcOutcome -Since $SfcStart
+    Write-HostTimestamp "SFC result: $script:SfcFirstOutcome"
 }
 
 # Clean up WinSxS
@@ -1484,13 +1805,29 @@ Invoke-Task -Description 'Repairing the system image with DISM (/RestoreHealth).
     }
     catch {
         Write-HostTimestamp "DISM error: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "Consider downloading an ISO for $((Get-CimInstance Win32_OperatingSystem).Caption) and following the README.md for steps to fix this issue." -ForegroundColor Yellow
+        $script:DismFailed = $true
+        Add-Finding Problem "DISM could not repair the Windows system image ($($_.Exception.Message)). $InPlaceUpgradeHint"
     }
+    if (-not $script:DismFailed) { Add-Finding OK 'The Windows system image is healthy (DISM).' }
 }
 
 # Windows to run the System File Checker utility - Part 2
 Invoke-Task -Description 'Running SFC again to fix any remaining issues...' -ScriptBlock {
+    $SfcStart = (Get-Date).AddSeconds(-5)
     sfc.exe /scannow
+    $Outcome = Get-SfcOutcome -Since $SfcStart
+    Write-HostTimestamp "SFC result: $Outcome"
+    switch ($Outcome) {
+        'Unrepaired' {
+            if (-not $script:DismFailed) { Add-Finding Problem "Some Windows system files are damaged and could not be repaired (SFC). $InPlaceUpgradeHint" }
+        }
+        'Clean' {
+            if ($script:SfcFirstOutcome -in @('Repaired', 'Unrepaired')) { Add-Finding Note 'Damaged Windows system files were found and repaired (SFC).' }
+            else { Add-Finding OK 'Windows system files are intact (SFC).' }
+        }
+        'Repaired' { Add-Finding Note 'Damaged Windows system files were found and repaired (SFC).' }
+        default { Write-HostTimestamp 'Could not read the SFC result from the CBS log.' -ForegroundColor Yellow }
+    }
 }
 
 # Run Disk Cleanup
@@ -1725,6 +2062,7 @@ if ($InstallWindowsUpdates) {
             try { $Session.ClientApplicationID = 'Windows-Fix-Up' } catch { }
         } catch {
             Write-HostTimestamp "The Windows Update Agent is not available: $($_.Exception.Message)" -ForegroundColor Red
+            Add-Finding Problem "Windows Update is not working on this computer (the update agent will not start). Run again with 'Reset Windows Update' switched on."
             return
         }
 
@@ -1772,6 +2110,7 @@ if ($InstallWindowsUpdates) {
                         }
                     } else {
                         Write-HostTimestamp "The search failed ($Code). Try 'Reset Windows Update', or Settings > Windows Update." -ForegroundColor Red
+                        Add-Finding Warning "Windows Update could not check for updates (error $Code). Run again with 'Reset Windows Update' switched on, or try Settings > Windows Update."
                     }
                 }
             }
@@ -1788,7 +2127,10 @@ if ($InstallWindowsUpdates) {
                 $ToInstall += $Update
             }
             if ($ToInstall.Count -eq 0) {
-                if ($Pass -eq 1) { Write-HostTimestamp 'No updates available. Windows is up to date.' -ForegroundColor Green }
+                if ($Pass -eq 1) {
+                    Write-HostTimestamp 'No updates available. Windows is up to date.' -ForegroundColor Green
+                    Add-Finding OK 'Windows is up to date.'
+                }
                 break
             }
 
@@ -1856,6 +2198,11 @@ if ($InstallWindowsUpdates) {
         if ($InstalledCount -or $FailedCount) {
             $Color = if ($FailedCount) { 'Yellow' } else { 'Green' }
             Write-HostTimestamp "Windows Update: $InstalledCount installed, $FailedCount failed." -ForegroundColor $Color
+            if ($InstalledCount) { Add-Finding Note "Installed $InstalledCount Windows update(s)." }
+            if ($FailedCount) {
+                $Tip = if ($ResetWindowsUpdate) { 'Restart and run Windows Fix-Up again.' } else { "Restart, then run again with 'Reset Windows Update' switched on." }
+                Add-Finding Warning "$FailedCount Windows update(s) failed to install. $Tip"
+            }
         }
         if ($RebootNeeded) {
             Write-HostTimestamp 'Some updates need a restart to finish. Windows may offer more updates after the restart.' -ForegroundColor Yellow
@@ -1903,6 +2250,7 @@ Invoke-Task -Description 'Scheduling a disk check (CHKDSK) for the next restart.
         Write-HostTimestamp "Could not determine media type. Defaulting to full scan." -ForegroundColor Yellow
         'y' | CHKDSK.exe $WindowsDriveLetter /F /R /X
     }
+    Add-Finding Note 'A disk check (CHKDSK) will run during the next restart. Let it finish: on a hard drive it can take an hour or more.'
 }
 
 # Optimize Windows disk
@@ -1979,6 +2327,90 @@ Invoke-Task -Description 'Clearing Windows Search Index...' -ScriptBlock {
     }
 }
 
+# Blue screens, sudden power losses and devices with driver problems: things worth knowing about that SFC and DISM do not fix.
+Invoke-Task -Description 'Looking for recent crashes and device problems...' -ScriptBlock {
+    # Let Windows find devices whose drivers did not load and try them again.
+    if (Get-Command pnputil.exe -ErrorAction SilentlyContinue) {
+        & pnputil.exe /scan-devices 2>&1 | Out-Null
+    }
+    $Since = (Get-Date).AddDays(-30)
+
+    # Blue screens ("The computer has rebooted from a bugcheck. The bugcheck was: 0x...")
+    $Bugchecks = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since } -ErrorAction SilentlyContinue)
+    if ($Bugchecks) {
+        $Codes = @($Bugchecks | ForEach-Object { if ($_.Message -match 'bugcheck was:\s*(0x[0-9a-fA-F]+)') { $Matches[1] } } | Select-Object -Unique)
+        $CodeText = if ($Codes) { " (stop code $($Codes -join ', '))" } else { '' }
+        Add-Finding Warning "Windows crashed with a blue screen $($Bugchecks.Count) time(s) in the last 30 days$CodeText. If it keeps happening, update the drivers from the computer maker's website; search the stop code to see what it usually means."
+    }
+
+    # Restarts without a clean shutdown (power loss, freezes, holding the power button)
+    $PowerLosses = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Since } -ErrorAction SilentlyContinue)
+    if ($PowerLosses.Count -ge 3) {
+        Add-Finding Warning "Windows shut down unexpectedly $($PowerLosses.Count) times in the last 30 days (power loss, a freeze, or the power button held down). Frequent ones can point to overheating, a failing power supply or battery, or a driver problem."
+    }
+
+    # Devices with a problem (22 = disabled on purpose, 45 = not plugged in: both are fine)
+    $BadDevices = @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue |
+        Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin @(22, 45) })
+    foreach ($Device in $BadDevices) {
+        Write-Host "- Device problem (code $($Device.ConfigManagerErrorCode)): $($Device.Name)"
+    }
+    if ($BadDevices) {
+        $Names = @($BadDevices | ForEach-Object { if ($_.Name) { $_.Name } else { $_.PNPDeviceID } } | Select-Object -Unique -First 5)
+        $More = if ($BadDevices.Count -gt $Names.Count) { " and $($BadDevices.Count - $Names.Count) more" } else { '' }
+        Add-Finding Warning "$($BadDevices.Count) device(s) have a driver problem: $($Names -join '; ')$More. Install the drivers from the computer maker's website, or check Device Manager."
+    }
+
+    if (-not $Bugchecks -and $PowerLosses.Count -lt 3 -and -not $BadDevices) {
+        Add-Finding OK 'No recent crashes or device problems found.'
+    }
+}
+
+# Rebuild the icon and thumbnail cache
+if ($ResetIconCache) {
+    Invoke-Task -Description 'Rebuilding the icon and thumbnail cache (Explorer restarts)...' -ScriptBlock {
+        $ShellUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        # Explorer can restart by itself and lock the files again, so stop it once more if it did.
+        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+
+        $Removed = 0
+        $ProfileRoot = Split-Path $env:PUBLIC
+        foreach ($UserProfile in @(Get-ChildItem -LiteralPath $ProfileRoot -Directory -Force -ErrorAction SilentlyContinue)) {
+            $Local = Join-Path $UserProfile.FullName 'AppData\Local'
+            $Files = @(Get-Item -LiteralPath (Join-Path $Local 'IconCache.db') -Force -ErrorAction SilentlyContinue) +
+                     @(Get-ChildItem -Path (Join-Path $Local 'Microsoft\Windows\Explorer') -Include 'iconcache_*.db', 'thumbcache_*.db' -Recurse -Force -ErrorAction SilentlyContinue)
+            foreach ($File in $Files) {
+                Remove-Item -LiteralPath $File.FullName -Force -ErrorAction SilentlyContinue
+                if (-not (Test-Path -LiteralPath $File.FullName)) { $Removed++ }
+            }
+        }
+        Write-HostTimestamp "Removed $Removed cache file(s)."
+        & "$env:windir\System32\ie4uinit.exe" -show 2>&1 | Out-Null
+
+        # Bring Explorer back. Windows usually restarts it; if not, start it as the signed-in user (not as admin).
+        Start-Sleep -Seconds 5
+        if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
+            $Started = $false
+            if ($ShellUser) {
+                try {
+                    $TaskName = 'Windows-Fix-Up-Restart-Explorer'
+                    $Action = New-ScheduledTaskAction -Execute "$env:windir\explorer.exe"
+                    $Principal = New-ScheduledTaskPrincipal -UserId $ShellUser -LogonType Interactive
+                    Register-ScheduledTask -TaskName $TaskName -Action $Action -Principal $Principal -Force -ErrorAction Stop | Out-Null
+                    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+                    Start-Sleep -Seconds 3
+                    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+                    $Started = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+                } catch { }
+            }
+            if (-not $Started) { Start-Process -FilePath "$env:windir\explorer.exe" }
+        }
+        Add-Finding Note 'Rebuilt the icon and thumbnail cache. Icons may look plain for a minute while Windows redraws them.'
+    }
+}
+
 # Cleanup networking devices
 if ($CleanupNetworking) {
     Invoke-Task -Description 'Cleaning up networking devices...' -ScriptBlock {
@@ -1986,6 +2418,18 @@ if ($CleanupNetworking) {
         # Script scope: this block runs in a child scope via Invoke-Task
         $script:AutoReboot = $true
     }
+}
+
+# Summary of what was found, most important first
+if ($script:Findings.Count) {
+    Write-Host ''
+    Write-Host 'What Windows Fix-Up found:'
+    foreach ($Level in $FindingColors.Keys) {
+        foreach ($Finding in @($script:Findings | Where-Object { $_.Level -eq $Level })) {
+            Write-Host "[Summary] $($Finding.Level): $($Finding.Text)" -ForegroundColor $FindingColors[$Level]
+        }
+    }
+    Write-Host ''
 }
 
 # Done, restart when necessary
