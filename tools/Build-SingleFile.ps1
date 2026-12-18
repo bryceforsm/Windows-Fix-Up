@@ -12,7 +12,7 @@
 
 .EXAMPLE
     .\tools\Build-SingleFile.ps1
-    Writes dist\Windows-Fix-Up.bat
+    Writes Windows-Fix-Up.bat in the repository root
 #>
 [CmdletBinding()]
 param(
@@ -21,7 +21,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path $PSScriptRoot -Parent
-if (-not $OutFile) { $OutFile = Join-Path $RepoRoot 'dist\Windows-Fix-Up.bat' } # $PSScriptRoot is empty in param defaults on PS 5.1
+if (-not $OutFile) { $OutFile = Join-Path $RepoRoot 'Windows-Fix-Up.bat' } # $PSScriptRoot is empty in param defaults on PS 5.1
 $Embedded = @('Windows-Fix-Up-GUI.ps1', 'Windows-Fix-Up.ps1')
 
 # The launcher. Keep %, ^ and double quotes out of the PowerShell -Command string: cmd would mangle them.
@@ -50,8 +50,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
+:: Use PowerShell 7 if it is installed, otherwise Windows PowerShell 5.1 (built into Windows).
+set "PS_EXE="
+if exist "%ProgramW6432%\PowerShell\7\pwsh.exe" set "PS_EXE=%ProgramW6432%\PowerShell\7\pwsh.exe"
+if not defined PS_EXE if exist "%ProgramFiles%\PowerShell\7\pwsh.exe" set "PS_EXE=%ProgramFiles%\PowerShell\7\pwsh.exe"
+if not defined PS_EXE for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if not defined PS_EXE set "PS_EXE=%%P"
+if not defined PS_EXE set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+
 :: Start the GUI without a console window. It elevates itself (UAC prompt).
-start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%FIXUP_DIR%\Windows-Fix-Up-GUI.ps1"
+:: Add -UseWindowsPowerShell to always use 5.1.
+start "" "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%FIXUP_DIR%\Windows-Fix-Up-GUI.ps1" %*
 exit /b 0
 
 '@

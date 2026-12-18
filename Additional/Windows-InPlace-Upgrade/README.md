@@ -1,7 +1,7 @@
 # Windows In-Place Upgrade
 
 > [!NOTE]
-> This is a specialized companion to the main [Windows Fix-Up](../README.md) and [Windows Update Fix](../Windows-Update-Fix/README.md) scripts. When the lighter policy/cache/component-store repairs are not enough — updates that simply refuse to install (`0x800f081f`, `0x80073712`, `0x800f0988`, stuck at a percentage), or deep servicing-stack corruption — an **in-place upgrade (repair install)** is the most reliable fix. It re-lays the entire operating system while keeping your apps, settings, and files, and rebuilds the servicing stack from scratch.
+> This is a specialized companion to the main [Windows Fix-Up](../../README.md) and [Windows Update Fix](../Windows-Update-Fix/README.md) scripts. When the lighter policy/cache/component-store repairs are not enough — updates that simply refuse to install (`0x800f081f`, `0x80073712`, `0x800f0988`, stuck at a percentage), or deep servicing-stack corruption — an **in-place upgrade (repair install)** is the most reliable fix. It re-lays the entire operating system while keeping your apps, settings, and files, and rebuilds the servicing stack from scratch.
 
 This PowerShell script automates the whole process: it detects your installed Windows version, **automatically obtains the matching official Microsoft ISO** (via the community [Fido](https://github.com/pbatard/Fido) helper, which queries Microsoft's own download servers), downloads it, mounts it, and launches Windows Setup in in-place-upgrade mode.
 
@@ -33,7 +33,7 @@ This PowerShell script automates the whole process: it detects your installed Wi
 - Requires **PowerShell 5.0+** and **Windows 10 / Server 2016** or newer.
 - Needs an internet connection to download the ISO (unless you supply your own with `-IsoPath`) and roughly **20 GB of free disk space** to stage the upgrade (plus ~8 GB for the ISO).
 - The script downloads and runs the third-party **Fido** helper to resolve the official Microsoft ISO link. If you prefer not to run external code, download an ISO yourself and pass it with `-IsoPath`.
-- After a successful upgrade you can reclaim 10–30 GB by removing the leftover `Windows.old` / `$Windows.~BT` folders — the main [Windows Fix-Up](../README.md) script does this with `-CleanupUpgradeFolders`.
+- After a successful upgrade you can reclaim 10–30 GB by removing the leftover `Windows.old` / `$Windows.~BT` folders — the main [Windows Fix-Up](../../README.md) script does this with `-CleanupUpgradeFolders`.
 
 ## How to Run This Script
 
@@ -70,7 +70,7 @@ To run the tool without cloning the repo (handy for a quick fix on someone else'
 
 ```powershell
 # Fetch Windows-InPlace-Upgrade.ps1 to the temp folder and run an in-place upgrade to Windows 11
-$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-InPlace-Upgrade.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -80,7 +80,7 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -DownloadPath 'C:\ISO'
 Fully unattended (no prompts, Setup runs silently). **This will restart the machine on its own** — only use it when that is acceptable:
 
 ```powershell
-$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-InPlace-Upgrade.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -90,14 +90,14 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -Unattended -DownloadPath 'C:
 Compact one-liner (handy for RMM command fields):
 
 ```powershell
-$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Unattended -DownloadPath 'C:\ISO'
+$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Unattended -DownloadPath 'C:\ISO'
 ```
 
 Download the ISO now, upgrade later (e.g. stage the ISO overnight, then run the upgrade during a maintenance window):
 
 ```powershell
 # Step 1 - just download the ISO
-$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -DownloadOnly -DownloadPath 'C:\ISO'
+$d="$env:TEMP\Windows-InPlace-Upgrade.ps1";irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-InPlace-Upgrade/Windows-InPlace-Upgrade.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -DownloadOnly -DownloadPath 'C:\ISO'
 
 # Step 2 - run the upgrade later using the already-downloaded ISO (no re-download)
 powershell -ExecutionPolicy Bypass -File $d -DownloadPath 'C:\ISO'

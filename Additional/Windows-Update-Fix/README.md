@@ -1,7 +1,7 @@
 # Windows Update Fix
 
 > [!NOTE]
-> This is a specialized companion to the main [Windows Fix-Up](../README.md) script. Where that tool takes the broad "shotgun" approach to Windows repair, this one is focused on a single, very common problem: a **Windows Update experience that is broken by leftover or misconfigured Local Group Policy**. It is still a blunt instrument — it resets policy to "Not Configured" rather than isolating a root cause — so exercise caution in production or enterprise environments where Group Policy is intentionally configured.
+> This is a specialized companion to the main [Windows Fix-Up](../../README.md) script. Where that tool takes the broad "shotgun" approach to Windows repair, this one is focused on a single, very common problem: a **Windows Update experience that is broken by leftover or misconfigured Local Group Policy**. It is still a blunt instrument — it resets policy to "Not Configured" rather than isolating a root cause — so exercise caution in production or enterprise environments where Group Policy is intentionally configured.
 
 This PowerShell script repairs Windows Update by clearing the Local Group Policy store, removing the Windows Update policy registry keys that "tattoo" the system, resetting the update cache, re-registering the update components, and verifying that all required services are healthy. It can also inspect the update history and **automatically decide whether — and how aggressively — to act**.
 
@@ -74,7 +74,7 @@ To run the tool on a machine without cloning the repo (handy for RMM tools, remo
 
 ```powershell
 # Fetch Windows-Update-Fix.ps1 to the temp folder and run it in adaptive remediation mode
-$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Fix/Windows-Update-Fix.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Update-Fix/Windows-Update-Fix.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-Update-Fix.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -84,7 +84,7 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -Remediate
 Compact one-liner (handy for RMM command fields):
 
 ```powershell
-$d="$env:TEMP\Windows-Update-Fix.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Fix/Windows-Update-Fix.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Remediate
+$d="$env:TEMP\Windows-Update-Fix.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Update-Fix/Windows-Update-Fix.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Remediate
 ```
 
 > [!NOTE]
@@ -99,7 +99,7 @@ $Computers = 'PC01', 'PC02', 'PC03'
 $Cred = Get-Credential   # an admin account on the targets
 
 Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Fix/Windows-Update-Fix.ps1'
+    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Update-Fix/Windows-Update-Fix.ps1'
     $Dest = Join-Path $env:TEMP 'Windows-Update-Fix.ps1'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -114,7 +114,7 @@ Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
   ```powershell
   $Flags = @('-ForceRemediate', 'Severe', '-Unattended')
   Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-      $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Fix/Windows-Update-Fix.ps1'
+      $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Update-Fix/Windows-Update-Fix.ps1'
       $Dest = Join-Path $env:TEMP 'Windows-Update-Fix.ps1'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -368,7 +368,7 @@ This happens **automatically** whenever the script detects a remote session, so 
 
 ```powershell
 Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Fix/Windows-Update-Fix.ps1'
+    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Update-Fix/Windows-Update-Fix.ps1'
     $Dest = Join-Path $env:TEMP 'Windows-Update-Fix.ps1'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing

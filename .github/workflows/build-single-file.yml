@@ -1,0 +1,42 @@
+# Keeps the all-in-one Windows-Fix-Up.bat in the repository root in step with the scripts it contains.
+# When a push to main changes either script (or the builder), this rebuilds the file and commits it if it changed.
+# Pushes made with GITHUB_TOKEN do not start workflows, so this cannot loop.
+name: Rebuild Windows-Fix-Up.bat
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Windows-Fix-Up.ps1
+      - Windows-Fix-Up-GUI.ps1
+      - tools/Build-SingleFile.ps1
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-single-file
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build all-in-one batch file
+        run: ./tools/Build-SingleFile.ps1
+
+      - name: Commit if changed
+        run: |
+          git add Windows-Fix-Up.bat
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { Write-Host 'Windows-Fix-Up.bat is already up to date.'; exit 0 }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Rebuild Windows-Fix-Up.bat'
+          git push

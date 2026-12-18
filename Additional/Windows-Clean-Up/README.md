@@ -1,7 +1,7 @@
 # Windows Clean-Up
 
 > [!NOTE]
-> This is a specialized companion to the main [Windows Fix-Up](../README.md) script. Where that tool takes the broad "shotgun" approach to Windows repair, this one is focused on a single job: **reclaiming disk space on the system drive**. It uses four escalating cleanup levels and can automatically scale how aggressively it cleans based on how little free space is left.
+> This is a specialized companion to the main [Windows Fix-Up](../../README.md) script. Where that tool takes the broad "shotgun" approach to Windows repair, this one is focused on a single job: **reclaiming disk space on the system drive**. It uses four escalating cleanup levels and can automatically scale how aggressively it cleans based on how little free space is left.
 
 This PowerShell script frees up disk space by clearing temp folders and caches, running Windows Disk Cleanup, cleaning the component store (WinSxS), removing leftover Windows upgrade folders, and — as a last resort — removing the hibernation file, pruning restore points, and clearing event logs. It can also measure free space and **automatically decide whether — and how aggressively — to clean**.
 
@@ -40,7 +40,7 @@ To run the tool on a machine without cloning the repo (handy for RMM tools, remo
 
 ```powershell
 # Fetch Windows-Clean-Up.ps1 to the temp folder and run it in adaptive remediation mode
-$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
+$Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Clean-Up/Windows-Clean-Up.ps1'
 $Dest = Join-Path $env:TEMP 'Windows-Clean-Up.ps1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -50,7 +50,7 @@ powershell.exe -ExecutionPolicy Bypass -File $Dest -Remediate
 Compact one-liner (handy for RMM command fields):
 
 ```powershell
-$d="$env:TEMP\Windows-Clean-Up.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Remediate
+$d="$env:TEMP\Windows-Clean-Up.ps1";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Clean-Up/Windows-Clean-Up.ps1' -OutFile $d;powershell -ExecutionPolicy Bypass -File $d -Remediate
 ```
 
 > [!NOTE]
@@ -65,7 +65,7 @@ $Computers = 'PC01', 'PC02', 'PC03'
 $Cred = Get-Credential   # an admin account on the targets
 
 Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
+    $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Clean-Up/Windows-Clean-Up.ps1'
     $Dest = Join-Path $env:TEMP 'Windows-Clean-Up.ps1'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
@@ -80,7 +80,7 @@ Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
   ```powershell
   $Flags = @('-Audit', '-Remediate', '-Unattended')
   Invoke-Command -ComputerName $Computers -Credential $Cred -ScriptBlock {
-      $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Clean-Up/Windows-Clean-Up.ps1'
+      $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Clean-Up/Windows-Clean-Up.ps1'
       $Dest = Join-Path $env:TEMP 'Windows-Clean-Up.ps1'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing

@@ -19,7 +19,7 @@ IF %ERRORLEVEL% NEQ 0 (
 :: If we reach here, the script is running with administrative privileges.
 ECHO Running with administrative privileges.
 
-:: This batch file is a simple wrapper to execute the Windows-Update-Fix.ps1 PowerShell script.
+:: This batch file is a simple wrapper to execute the Windows-Clean-Up.ps1 PowerShell script.
 :: It ensures that the script is run with an execution policy that allows it to execute,
 :: and it passes along any arguments provided to this batch file.
 
@@ -27,14 +27,14 @@ ECHO Running with administrative privileges.
 set "SCRIPT_DIR=%~dp0"
 
 :: Construct the full path to the PowerShell script.
-set "PS_SCRIPT=%SCRIPT_DIR%Windows-Update-Fix.ps1"
+set "PS_SCRIPT=%SCRIPT_DIR%Windows-Clean-Up.ps1"
 
 :: Check if the script exists. If not, download it.
 IF NOT EXIST "%PS_SCRIPT%" (
-    ECHO Windows-Update-Fix.ps1 not found. Downloading from GitHub...
-    powershell -Command "Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Windows-Update-Fix/Windows-Update-Fix.ps1' -OutFile '%PS_SCRIPT%'"
+    ECHO Windows-Clean-Up.ps1 not found. Downloading from GitHub...
+    powershell -Command "Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Clean-Up/Windows-Clean-Up.ps1' -OutFile '%PS_SCRIPT%'"
     IF NOT EXIST "%PS_SCRIPT%" (
-        ECHO Failed to download Windows-Update-Fix.ps1.
+        ECHO Failed to download Windows-Clean-Up.ps1.
         PAUSE
         EXIT /B 1
     )

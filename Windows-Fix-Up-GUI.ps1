@@ -6,21 +6,68 @@
     Shows the optional fixes from Windows-Fix-Up.ps1 as checkboxes, then runs the script
     in the background and streams its output into a live log window.
 
-    The easiest way to start this is to double-click "Windows-Fix-Up-GUI.bat".
+    The easiest way to start this is to double-click "Windows-Fix-Up.bat" (the all-in-one file).
     This script elevates itself (UAC prompt) and downloads Windows-Fix-Up.ps1 from GitHub
     if it is not next to this file.
 
     The option list is read from the param() block of Windows-Fix-Up.ps1, so any new
     switch that has a HelpMessage shows up here automatically. Friendly labels for known
     switches live in $OptionInfo below.
+
+    Runs in PowerShell 7 when it is installed and falls back to Windows PowerShell 5.1.
+    The fix-up script runs in the same PowerShell as this window.
+
+.PARAMETER UseWindowsPowerShell
+    Always use Windows PowerShell 5.1, even if PowerShell 7 is installed.
 #>
 [CmdletBinding()]
-param()
+param(
+    [switch]$UseWindowsPowerShell
+)
 
 $RepoRawBase = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main'
 $WinPowerShell = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$CurrentExe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+$IsCore = $PSVersionTable.PSEdition -eq 'Core'
 
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+# Returns the PowerShell to run in: PowerShell 7 or newer if installed, otherwise Windows PowerShell 5.1.
+function Get-PreferredPowerShell {
+    if ($UseWindowsPowerShell) { return $WinPowerShell }
+    $Candidates = @()
+    foreach ($Root in @($env:ProgramFiles, ${env:ProgramW6432})) {
+        if ($Root) { $Candidates += Join-Path $Root 'PowerShell\7\pwsh.exe' }
+    }
+    $OnPath = Get-Command -Name pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($OnPath) { $Candidates += $OnPath.Source }
+    foreach ($Path in $Candidates) {
+        if (-not (Test-Path -LiteralPath $Path)) { continue }
+        # Store installs are app-execution aliases with no version info; the Store only ships 7 and newer.
+        if ($Path -like '*\WindowsApps\*') { return $Path }
+        try { if ((Get-Item -LiteralPath $Path).VersionInfo.FileMajorPart -ge 7) { return $Path } } catch { }
+    }
+    return $WinPowerShell
+}
+
+function Start-Relaunch {
+    param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell)
+    $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
+    $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
+    if ($Elevate) { $StartArgs.Verb = 'RunAs' }
+    Start-Process @StartArgs
+}
+
+$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# --- Load WPF. If a PowerShell 7 install cannot, fall back to Windows PowerShell 5.1 ---
+try {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+} catch {
+    if ($IsCore -and $PSCommandPath -and (Test-Path -LiteralPath $WinPowerShell)) {
+        try { Start-Relaunch -Exe $WinPowerShell -Elevate:(-not $IsAdmin) -ForceWindowsPowerShell } catch { }
+    }
+    exit 1
+}
 
 function Show-Message {
     param(
@@ -31,26 +78,24 @@ function Show-Message {
     return [System.Windows.MessageBox]::Show($Text, 'Windows Fix-Up', $Buttons, $Icon)
 }
 
-# --- Elevation: relaunch as admin, in Windows PowerShell (STA is required for WPF) ---
-$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+# --- Elevation: relaunch as admin (STA is required for WPF) ---
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
-if (-not $IsAdmin -or -not $IsSta -or $PSVersionTable.PSEdition -eq 'Core') {
+$IsSupportedEngine = (-not $IsCore -or $PSVersionTable.PSVersion.Major -ge 7) -and (-not $UseWindowsPowerShell -or -not $IsCore)
+if (-not $IsAdmin -or -not $IsSta -or -not $IsSupportedEngine) {
     if (-not $PSCommandPath) {
         Show-Message 'Please save Windows-Fix-Up-GUI.ps1 to a file and run it from there.' -Icon Warning | Out-Null
         exit 1
     }
-    $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    # Stay in this PowerShell if it is a supported one; otherwise pick the best one installed.
+    $Target = if ($IsSupportedEngine) { $CurrentExe } else { Get-PreferredPowerShell }
     try {
-        if ($IsAdmin) {
-            Start-Process -FilePath $WinPowerShell -ArgumentList $RelaunchArgs -WindowStyle Hidden
-        } else {
-            Start-Process -FilePath $WinPowerShell -ArgumentList $RelaunchArgs -Verb RunAs -WindowStyle Hidden -ErrorAction Stop
-        }
+        Start-Relaunch -Exe $Target -Elevate:(-not $IsAdmin)
     } catch {
         Show-Message "Windows Fix-Up needs administrator rights to repair Windows.`n`nPlease run it again and click 'Yes' on the permission prompt." -Icon Warning | Out-Null
     }
     exit
 }
+$EngineLabel = if ($IsCore) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
 
 # --- Native helpers: hide our own console window, keep the PC awake while fixing ---
 Add-Type -Namespace FixUpGui -Name Native -MemberDefinition @'
@@ -152,12 +197,12 @@ if (-not $Options) {
 [xml]$Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up" Width="780" Height="760" MinWidth="640" MinHeight="580"
-        WindowStartupLocation="CenterScreen" Background="#F3F4F6"
-        FontFamily="Segoe UI" FontSize="13">
+        Title="Windows Fix-Up" Width="820" Height="800" MinWidth="660" MinHeight="600"
+        WindowStartupLocation="CenterScreen" Background="#F1F4F8"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
     <Style TargetType="Button">
-      <Setter Property="Padding" Value="16,7"/>
+      <Setter Property="Padding" Value="16,8"/>
       <Setter Property="Margin" Value="8,0,0,0"/>
       <Setter Property="MinWidth" Value="96"/>
       <Setter Property="Background" Value="White"/>
@@ -168,12 +213,12 @@ if (-not $Options) {
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.85"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.7"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -185,13 +230,46 @@ if (-not $Options) {
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="BorderBrush" Value="#005A9E"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Padding" Value="24,9"/>
     </Style>
     <Style x:Key="Card" TargetType="Border">
       <Setter Property="Background" Value="White"/>
-      <Setter Property="BorderBrush" Value="#E1E4E8"/>
+      <Setter Property="BorderBrush" Value="#E1E5EB"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="6"/>
-      <Setter Property="Padding" Value="16,12"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="18,14"/>
+    </Style>
+    <!-- A checkbox drawn as a row with an on/off switch on the right -->
+    <Style x:Key="Toggle" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="10,8">
+              <DockPanel>
+                <Grid DockPanel.Dock="Right" Width="40" Height="20" Margin="14,1,0,0" VerticalAlignment="Top">
+                  <Border x:Name="Track" CornerRadius="10" Background="White" BorderBrush="#8A9099" BorderThickness="1"/>
+                  <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#5F6670" HorizontalAlignment="Left" Margin="4,0,0,0"/>
+                </Grid>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F3F6FA"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="#0067C0"/>
+                <Setter TargetName="Track" Property="BorderBrush" Value="#0067C0"/>
+                <Setter TargetName="Knob" Property="Fill" Value="White"/>
+                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F1FB"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.6"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
   </Window.Resources>
 
@@ -202,15 +280,32 @@ if (-not $Options) {
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <Border Grid.Row="0" Background="#0067C0" Padding="22,16">
-      <StackPanel>
-        <TextBlock Text="Windows Fix-Up" FontSize="24" FontWeight="SemiBold" Foreground="White"/>
-        <TextBlock Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0"/>
-      </StackPanel>
+    <!-- Header -->
+    <Border Grid.Row="0" Padding="24,18">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+          <GradientStop Color="#0B3A82" Offset="0"/>
+          <GradientStop Color="#0067C0" Offset="0.55"/>
+          <GradientStop Color="#1A9BE8" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.Background>
+      <DockPanel>
+        <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
+          <TextBlock Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <Border DockPanel.Dock="Right" VerticalAlignment="Top" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+          <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
+        </Border>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
+          <TextBlock Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0"/>
+        </StackPanel>
+      </DockPanel>
     </Border>
 
     <!-- Setup view -->
-    <Grid x:Name="SetupView" Grid.Row="1" Margin="16,14,16,0">
+    <Grid x:Name="SetupView" Grid.Row="1" Margin="18,16,18,0">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
@@ -220,61 +315,79 @@ if (-not $Options) {
       <Border Grid.Row="0" Style="{StaticResource Card}">
         <StackPanel>
           <TextBlock x:Name="SystemInfo" TextWrapping="Wrap" FontWeight="SemiBold"/>
-          <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318" Margin="0,6,0,0" Visibility="Collapsed"/>
+          <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6"
+                  Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
+            <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
+          </Border>
           <TextBlock x:Name="AlwaysRunsText" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,8,0,0"/>
         </StackPanel>
       </Border>
 
-      <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,10,0,0" Padding="16,10,4,10">
+      <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="10,12,4,10">
         <DockPanel>
-          <TextBlock DockPanel.Dock="Top" Text="Optional fixes" FontSize="15" FontWeight="SemiBold"/>
-          <TextBlock DockPanel.Dock="Top" Text="Hover over an option to see its command-line switch." Foreground="#6B7280" FontSize="12" Margin="0,0,0,2"/>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="OptionsPanel" Margin="0,0,12,0"/>
+          <DockPanel DockPanel.Dock="Top" Margin="8,0,14,0">
+            <TextBlock x:Name="SelectedCount" DockPanel.Dock="Right" Foreground="#0067C0" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+            <StackPanel>
+              <TextBlock Text="Optional fixes" FontSize="16" FontWeight="SemiBold"/>
+              <TextBlock Text="Switch on anything you want to add. Hover over an option to see its command-line switch." Foreground="#6B7280" FontSize="12" TextWrapping="Wrap"/>
+            </StackPanel>
+          </DockPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
+            <StackPanel x:Name="OptionsPanel" Margin="0,0,10,0"/>
           </ScrollViewer>
         </DockPanel>
       </Border>
 
-      <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,10,0,0">
+      <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="8,6">
         <StackPanel>
-          <CheckBox x:Name="RestartCheck" VerticalContentAlignment="Center">
-            <TextBlock Text="Restart automatically when finished (60-second countdown that you can cancel)" TextWrapping="Wrap"/>
+          <CheckBox x:Name="RestartCheck" Style="{StaticResource Toggle}">
+            <StackPanel>
+              <TextBlock Text="Restart automatically when finished" FontWeight="SemiBold"/>
+              <TextBlock Text="A 60-second countdown that you can cancel." Foreground="#4B5563" TextWrapping="Wrap"/>
+              <TextBlock x:Name="RestartNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"
+                         Text="Required because 'Remove and reinstall all network adapters' is switched on."/>
+            </StackPanel>
           </CheckBox>
-          <TextBlock x:Name="RestartNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Margin="22,4,0,0" Visibility="Collapsed"
-                     Text="A restart is required because 'Remove and reinstall all network adapters' is selected."/>
         </StackPanel>
       </Border>
     </Grid>
 
     <!-- Run view -->
-    <Grid x:Name="RunView" Grid.Row="1" Margin="16,14,16,0" Visibility="Collapsed">
+    <Grid x:Name="RunView" Grid.Row="1" Margin="18,16,18,0" Visibility="Collapsed">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
-      <Border Grid.Row="0" Style="{StaticResource Card}">
-        <StackPanel>
-          <DockPanel>
-            <TextBlock x:Name="ElapsedText" DockPanel.Dock="Right" Foreground="#4B5563" Margin="12,0,0,0"/>
-            <TextBlock x:Name="StatusTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Text="Starting..."/>
-          </DockPanel>
-          <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,4,0,10"/>
-          <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0"/>
-          <TextBlock x:Name="RunHint" TextWrapping="Wrap" Foreground="#6B7280" FontSize="12" Margin="0,10,0,0"
-                     Text="This often takes 1-3 hours. Some steps sit at the same percentage for a long time; that is normal. Keep the computer plugged in. It will not go to sleep while this runs."/>
-        </StackPanel>
+      <Border x:Name="StatusCard" Grid.Row="0" Style="{StaticResource Card}">
+        <DockPanel>
+          <Border x:Name="StatusIconBg" DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="22" Background="#E8F1FB"
+                  Margin="0,0,14,0" VerticalAlignment="Top">
+            <TextBlock x:Name="StatusIcon" Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="#0067C0"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel>
+            <DockPanel>
+              <TextBlock x:Name="ElapsedText" DockPanel.Dock="Right" Foreground="#4B5563" Margin="12,0,0,0" FontFamily="Consolas"/>
+              <TextBlock x:Name="StatusTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Text="Starting..."/>
+            </DockPanel>
+            <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,4,0,10"/>
+            <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0"/>
+            <TextBlock x:Name="RunHint" TextWrapping="Wrap" Foreground="#6B7280" FontSize="12" Margin="0,10,0,0"
+                       Text="This often takes 1-3 hours. Some steps sit at the same percentage for a long time; that is normal. Keep the computer plugged in. It will not go to sleep while this runs."/>
+          </StackPanel>
+        </DockPanel>
       </Border>
-      <Border Grid.Row="1" Margin="0,10,0,0" Background="#1E1E1E" CornerRadius="6" Padding="4">
-        <TextBox x:Name="LogBox" IsReadOnly="True" Background="#1E1E1E" Foreground="#D4D4D4" BorderThickness="0"
+      <Border Grid.Row="1" Margin="0,12,0,0" Background="#16181D" CornerRadius="10" Padding="6">
+        <TextBox x:Name="LogBox" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
                  FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
       </Border>
     </Grid>
 
     <!-- Footer -->
-    <DockPanel Grid.Row="2" Margin="16,12,16,14" LastChildFill="False">
+    <DockPanel Grid.Row="2" Margin="18,14,18,16" LastChildFill="False">
       <StackPanel x:Name="SetupButtons" DockPanel.Dock="Left" Orientation="Horizontal">
-        <Button x:Name="RecommendedButton" Content="Recommended" Margin="0" ToolTip="Select the commonly useful, low-risk options"/>
+        <Button x:Name="RecommendedButton" Content="Recommended" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"/>
         <Button x:Name="SelectAllButton" Content="Select all"/>
         <Button x:Name="ClearButton" Content="Clear"/>
       </StackPanel>
@@ -306,6 +419,8 @@ $Os = Get-CimInstance -ClassName Win32_OperatingSystem
 $SystemDrive = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
 $FreeText = if ($SystemDrive) { '{0:N1} GB free on {1}' -f ($SystemDrive.FreeSpace / 1GB), $env:SystemDrive } else { '' }
 $Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
+$Ui.EngineBadge.Text = "Running on $EngineLabel"
+$Ui.EngineBadge.ToolTip = $CurrentExe
 
 $Warnings = @()
 if ((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState -like 'Fail*') {
@@ -319,7 +434,7 @@ if ([int]$Os.BuildNumber -lt 10240) {
 }
 if ($Warnings) {
     $Ui.WarningsText.Text = ($Warnings -join "`n")
-    $Ui.WarningsText.Visibility = 'Visible'
+    $Ui.WarningsPanel.Visibility = 'Visible'
 }
 
 $Ui.AlwaysRunsText.Text = 'Every run checks and repairs WMI, scans system files (SFC, twice), repairs the Windows image (DISM), resets the print spooler, clears the Microsoft Store cache, re-registers built-in apps, rebuilds the search index, and schedules a disk check (CHKDSK) for the next restart.'
@@ -335,7 +450,7 @@ foreach ($Group in $GroupOrder) {
     $Header.FontSize = 11
     $Header.FontWeight = [System.Windows.FontWeights]::SemiBold
     $Header.Foreground = New-Brush '#0067C0'
-    $Header.Margin = New-Object System.Windows.Thickness(0, 12, 0, 2)
+    $Header.Margin = New-Object System.Windows.Thickness(10, 14, 0, 2)
     [void]$Ui.OptionsPanel.Children.Add($Header)
 
     foreach ($Opt in $GroupOptions) {
@@ -363,9 +478,10 @@ foreach ($Group in $GroupOrder) {
         }
 
         $CheckBox = New-Object System.Windows.Controls.CheckBox
+        $CheckBox.Style = $Window.FindResource('Toggle')
         $CheckBox.Content = $Text
         $CheckBox.Tag = $Opt
-        $CheckBox.Margin = New-Object System.Windows.Thickness(0, 5, 0, 5)
+        $CheckBox.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
         $CheckBox.ToolTip = "-$($Opt.Name)`n$($Opt.Help)"
         $CheckBox.Add_Click({ Update-RestartState })
         [void]$Ui.OptionsPanel.Children.Add($CheckBox)
@@ -378,7 +494,9 @@ function Get-SelectedOptions {
 }
 
 function Update-RestartState {
-    $ForcesRestart = @(Get-SelectedOptions | Where-Object { $_.Name -eq 'CleanupNetworking' }).Count -gt 0
+    $Selected = @(Get-SelectedOptions)
+    $Ui.SelectedCount.Text = "$($Selected.Count) of $($CheckBoxes.Count) on"
+    $ForcesRestart = @($Selected | Where-Object { $_.Name -eq 'CleanupNetworking' }).Count -gt 0
     if ($ForcesRestart) {
         $Ui.RestartCheck.IsChecked = $true
         $Ui.RestartCheck.IsEnabled = $false
@@ -401,6 +519,7 @@ $Ui.ClearButton.Add_Click({
     foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $false }
     Update-RestartState
 })
+Update-RestartState
 
 # --- Running the script ---
 $script:Proc = $null
@@ -446,7 +565,8 @@ function Set-StepProgress([double]$Percent) {
 # Turns one raw output line into log text (or $null to skip it) and updates the status area.
 function Convert-OutputLine([string]$Line) {
     # SFC writes UTF-16 even when redirected, which shows up as NUL characters here.
-    $Clean = ($Line -replace "`0", '').TrimEnd()
+    # PowerShell 7 can add ANSI color codes (e.g. to error messages); strip them for the plain-text log.
+    $Clean = ($Line -replace "`0", '' -replace '\x1B\[[0-9;?]*[A-Za-z]', '').TrimEnd()
 
     if ($Clean -match $DismProgressPattern -or $Clean -match $SfcProgressPattern) {
         Set-StepProgress ([double]$Matches[1])
@@ -503,14 +623,22 @@ function Start-FixUp {
     $ArgList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$MainScript`"", '-Unattended', '-SkipInteractive')
     $ArgList += $Selected | ForEach-Object { "-$($_.Name)" }
 
+    # Run the fix-up script in the same PowerShell as this window (7 if installed, otherwise 5.1).
     $Psi = New-Object System.Diagnostics.ProcessStartInfo
-    $Psi.FileName = $WinPowerShell
+    $Psi.FileName = $CurrentExe
     $Psi.Arguments = $ArgList -join ' '
     $Psi.WorkingDirectory = $ScriptRoot
     $Psi.UseShellExecute = $false
     $Psi.RedirectStandardOutput = $true
     $Psi.RedirectStandardError = $true
     $Psi.CreateNoWindow = $true
+    # Console programs (SFC, DISM, CHKDSK) write in the OEM code page. Windows PowerShell read it that way by
+    # default; PowerShell 7 defaults to UTF-8, so set it explicitly for both.
+    try {
+        $OemEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+        $Psi.StandardOutputEncoding = $OemEncoding
+        $Psi.StandardErrorEncoding = $OemEncoding
+    } catch { }
 
     try {
         $script:Proc = [System.Diagnostics.Process]::Start($Psi)
@@ -533,6 +661,15 @@ function Start-FixUp {
     $PollTimer.Start()
 }
 
+function Set-StatusLook {
+    param([string]$Glyph, [string]$Color, [string]$Background, [string]$Card)
+    $Ui.StatusIcon.Text = $Glyph
+    $Ui.StatusIcon.Foreground = New-Brush $Color
+    $Ui.StatusIconBg.Background = New-Brush $Background
+    $Ui.Progress.Foreground = New-Brush $Color
+    if ($Card) { $Ui.StatusCard.Background = New-Brush $Card }
+}
+
 function Complete-FixUp {
     $PollTimer.Stop()
     $script:Finished = $true
@@ -548,20 +685,21 @@ function Complete-FixUp {
     $Ui.RunHint.Visibility = 'Collapsed'
 
     if ($script:SawCompleted) {
+        Set-StatusLook -Glyph ([char]0xE73E) -Color '#107C10' -Background '#E7F4E7' -Card '#F3FAF3'
         $Ui.StatusTitle.Text = 'Windows Fix-Up finished.'
         $Ui.StatusDetail.Text = 'Restart the computer to finish the repairs (the disk check runs during the restart).'
         $Ui.RestartNowButton.Visibility = 'Visible'
         $Window.Title = 'Windows Fix-Up - Finished'
         if ($script:WantRestart) { Start-RestartCountdown }
     } elseif ($script:UserStopped) {
+        Set-StatusLook -Glyph ([char]0xE71A) -Color '#6B7280' -Background '#F1F2F4'
         $Ui.StatusTitle.Text = 'Stopped.'
         $Ui.StatusDetail.Text = 'Windows Fix-Up was stopped before it finished. You can run it again at any time.'
-        $Ui.Progress.Foreground = New-Brush '#9CA3AF'
         $Window.Title = 'Windows Fix-Up - Stopped'
     } else {
+        Set-StatusLook -Glyph ([char]0xE783) -Color '#B42318' -Background '#FEE4E2' -Card '#FFF8F7'
         $Ui.StatusTitle.Text = 'Windows Fix-Up ended unexpectedly.'
         $Ui.StatusDetail.Text = "Exit code $($script:Proc.ExitCode). Check the log below or open the log file for details."
-        $Ui.Progress.Foreground = New-Brush '#B42318'
         $Window.Title = 'Windows Fix-Up - Ended'
     }
 }

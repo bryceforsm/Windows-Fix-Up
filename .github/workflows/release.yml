@@ -24,12 +24,12 @@ jobs:
 
       - name: Build zip
         # Some browsers block downloading a .bat directly; the zip is the fallback.
-        run: Compress-Archive -Path dist/Windows-Fix-Up.bat, README.md, LICENSE -DestinationPath dist/Windows-Fix-Up.zip
+        run: Compress-Archive -Path Windows-Fix-Up.bat, README.md, LICENSE -DestinationPath Windows-Fix-Up.zip
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/Windows-Fix-Up.bat dist/Windows-Fix-Up.zip `
+          gh release create $env:GITHUB_REF_NAME Windows-Fix-Up.bat Windows-Fix-Up.zip `
             --title "Windows Fix-Up $env:GITHUB_REF_NAME" `
             --notes "Download **Windows-Fix-Up.bat** and double-click it. Everything is inside that one file. If your browser blocks the download, use **Windows-Fix-Up.zip** instead."

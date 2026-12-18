@@ -51,6 +51,12 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
     exit 1
 }
 
+# Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
+$IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
+$WinPowerShellExe = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+# When the output is redirected (e.g. read by the GUI), keep PowerShell 7 from adding ANSI color codes.
+if ($IsPwsh -and $PSStyle -and [Console]::IsOutputRedirected) { $PSStyle.OutputRendering = 'PlainText' }
+
 # Verify you are running on Windows 10 (or Windows Server 2016) or higher
 $OsInfo = Get-CimInstance -Class Win32_OperatingSystem
 if ([int]($OsInfo).BuildNumber -lt 10240) {
@@ -70,25 +76,26 @@ if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdent
             $ArgumentList += "-$Parameter"
         }
 
-        Start-Process -FilePath PowerShell.exe -Verb Runas -ArgumentList $ArgumentList
+        # Relaunch in the same PowerShell (7 or 5.1) that is running now
+        Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Verb Runas -ArgumentList $ArgumentList
         exit
-    } 
+    }
 }
 
-# Add a Window Title
-$Host.UI.RawUI.WindowTitle = "Windows Fix Up - Running as Administrator - $env:COMPUTERNAME"
+# Add a Window Title (there is no window when the GUI runs this script)
+try { $Host.UI.RawUI.WindowTitle = "Windows Fix Up - Running as Administrator - $env:COMPUTERNAME" } catch { }
 
 # --- Start Logging ---
 # Create a log file in the same directory as the script
 $LogFile = Join-Path -Path $PSScriptRoot -ChildPath "Windows-Fix-Up_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
 Start-Transcript -Path $LogFile | Out-Null
+Write-Host "Running on PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
 
 $ProgressPreference = 'SilentlyContinue'
 $LineBreakCharacter = '-'
-$LineBreak = $null
-1..$($Host.UI.RawUI.BufferSize.Width) | ForEach-Object {
-    $LineBreak += $LineBreakCharacter
-}
+$LineBreakWidth = try { [int]$Host.UI.RawUI.BufferSize.Width } catch { 0 }
+if ($LineBreakWidth -lt 20) { $LineBreakWidth = 100 } # No console (e.g. run from the GUI)
+$LineBreak = $LineBreakCharacter * $LineBreakWidth
 
 function Get-TimeStamp {
     return (Get-Date -Format '[MM/dd/yyyy|HH:mm:ss]')
@@ -97,12 +104,42 @@ function Get-TimeStamp {
 function Write-HostTimestamp {
     param (
         [string]$Message,
-        [consolecolor]$ForegroundColor = $(try { ((Get-Host).ui.rawui.ForegroundColor) } catch { 'White' })
+        [Nullable[ConsoleColor]]$ForegroundColor
     )
 
     # Get the current timestamp and combine it with the user's message.
-    # The output is then sent to the console using Write-Host with the specified color.
-    Write-Host "$(Get-TimeStamp) $Message" -ForegroundColor $ForegroundColor
+    # Without -ForegroundColor the console's own color is used. (Reading that color can return -1 in
+    # PowerShell 7 and some terminals, which is not a valid ConsoleColor, so it is never passed explicitly.)
+    if ($null -ne $ForegroundColor) {
+        Write-Host "$(Get-TimeStamp) $Message" -ForegroundColor $ForegroundColor
+    } else {
+        Write-Host "$(Get-TimeStamp) $Message"
+    }
+}
+
+# Runs a script block in Windows PowerShell 5.1. The AppX cmdlets and the PSWindowsUpdate module are not
+# reliable in PowerShell 7, so on 7 those steps run in a 5.1 child process (its output appears here as usual).
+# On 5.1 the block simply runs in place. The block cannot use this script's variables, only its own.
+function Invoke-WindowsPowerShell {
+    param([scriptblock]$ScriptBlock)
+    if (-not $IsPwsh) { & $ScriptBlock; return }
+    if (-not (Test-Path -LiteralPath $WinPowerShellExe)) {
+        Write-HostTimestamp 'Windows PowerShell 5.1 was not found. Running this step in PowerShell 7 instead.' -ForegroundColor Yellow
+        & $ScriptBlock; return
+    }
+    $StepScript = Join-Path ([IO.Path]::GetTempPath()) "Windows-Fix-Up_step_$([guid]::NewGuid().ToString('N')).ps1"
+    $Body = @(
+        "`$ProgressPreference = 'SilentlyContinue'"
+        "function Get-TimeStamp {$(${function:Get-TimeStamp})}"
+        "function Write-HostTimestamp {$(${function:Write-HostTimestamp})}"
+        $ScriptBlock.ToString()
+    ) -join "`r`n"
+    try {
+        [IO.File]::WriteAllText($StepScript, $Body, (New-Object Text.UTF8Encoding $true))
+        & $WinPowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $StepScript 2>&1 | ForEach-Object { "$_" } | Out-Host
+    } finally {
+        Remove-Item -LiteralPath $StepScript -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Invoke-Task {
@@ -522,8 +559,9 @@ Invoke-Task -Description 'Running fixes on the Print Spooler...' -ScriptBlock {
 
 # Install Windows Update Module
 if ($ResetWindowsUpdate -or $InstallWindowsUpdates) {
-    Invoke-Task -Description "Installing the 'PSWindowsUpdate' PowerShell module..." -ScriptBlock {
-        if (Get-PackageProvider -Name NuGet -ErrorAction SilentlyContinue) {
+    Invoke-Task -Description "Installing the 'PSWindowsUpdate' PowerShell module..." -ScriptBlock { Invoke-WindowsPowerShell {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue) {
             Write-HostTimestamp 'NuGet package provider is installed...'
         }
         else {
@@ -538,19 +576,20 @@ if ($ResetWindowsUpdate -or $InstallWindowsUpdates) {
             Install-Module -Name PSWindowsUpdate -Force -Confirm:$false
         }
         Import-Module -Name PSWindowsUpdate -Force
-    }
+    } }
 }
 
 # Reset Windows Update Services
 if ($ResetWindowsUpdate) {
-    Invoke-Task -Description 'Resetting Windows Update components...' -ScriptBlock {
+    Invoke-Task -Description 'Resetting Windows Update components...' -ScriptBlock { Invoke-WindowsPowerShell {
+        Import-Module -Name PSWindowsUpdate -ErrorAction SilentlyContinue
         if (Get-Command Reset-WUComponents -ErrorAction SilentlyContinue) {
             Reset-WUComponents
         }
         else {
             Write-HostTimestamp "Command 'Reset-WUComponents' not found. Skipping Windows Update component reset." -ForegroundColor Yellow
         }
-    }
+    } }
 }
 
 # Reset Windows/Microsoft Store
@@ -569,8 +608,8 @@ else {
 }
 
 # Reinstall AppX packages
-if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
-    Invoke-Task -Description 'Re-registering all Windows AppX packages for all users...' -ScriptBlock {
+Invoke-Task -Description 'Re-registering all Windows AppX packages for all users...' -ScriptBlock { Invoke-WindowsPowerShell {
+    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
         Write-HostTimestamp 'This may take some time...' -ForegroundColor Yellow
         Get-AppxPackage -AllUsers | ForEach-Object {
             try {
@@ -581,21 +620,22 @@ if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
             }
         }
     }
-}
-else {
-    Write-HostTimestamp 'Get-AppxPackage not found. Skipping AppX package re-registration.' -ForegroundColor Yellow
-}
+    else {
+        Write-HostTimestamp 'Get-AppxPackage not found. Skipping AppX package re-registration.' -ForegroundColor Yellow
+    }
+} }
 
 # Install Windows Updates
 if ($InstallWindowsUpdates){
-    Invoke-Task -Description 'Checking for and installing Windows Updates...' -ScriptBlock {
-    if (Get-Command Get-WindowsUpdate -ErrorAction SilentlyContinue) {
-        Get-WindowsUpdate -AcceptAll -Install -IgnoreReboot -MicrosoftUpdate
-    }
-    else {
-        Write-HostTimestamp "Command 'Get-WindowsUpdate' not found. Skipping Windows Update installation." -ForegroundColor Yellow
-    }
-}
+    Invoke-Task -Description 'Checking for and installing Windows Updates...' -ScriptBlock { Invoke-WindowsPowerShell {
+        Import-Module -Name PSWindowsUpdate -ErrorAction SilentlyContinue
+        if (Get-Command Get-WindowsUpdate -ErrorAction SilentlyContinue) {
+            Get-WindowsUpdate -AcceptAll -Install -IgnoreReboot -MicrosoftUpdate
+        }
+        else {
+            Write-HostTimestamp "Command 'Get-WindowsUpdate' not found. Skipping Windows Update installation." -ForegroundColor Yellow
+        }
+    } }
 }
 
 # Install latest version of apps

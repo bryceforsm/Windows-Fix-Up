@@ -9,25 +9,26 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 
 No PowerShell knowledge needed.
 
-1.  **Download:** [**Windows-Fix-Up-main.zip**](https://github.com/bryceforsm/Windows-Fix-Up/archive/refs/heads/main.zip)
-2.  **Extract:** Right-click the zip and choose **Extract All...**
-3.  **Run:** In the extracted folder, double-click **`Windows-Fix-Up-GUI.bat`** and click **Yes** on the permission prompt.
-4.  **Choose and start:** Tick any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
+1.  **Download:** Open [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/blob/main/Windows-Fix-Up.bat) and click the **Download raw file** button (the downward arrow ⤓ at the top right of the file). It's one file with everything inside; you don't need anything else from this page.
+2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder and click **Yes** on the permission prompt.
+3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
 
-The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in the same folder as the scripts.
+The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
+
+Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if it's installed and otherwise uses **Windows PowerShell 5.1**, which comes with Windows; the window shows which one it is using. A few steps that only work reliably in 5.1 (re-registering built-in apps and the Windows Update module) always run in 5.1 behind the scenes. To force 5.1 for everything, run `Windows-Fix-Up.bat -UseWindowsPowerShell`.
 
 > [!TIP]
-> If Windows shows a security warning when you open the file (because it came from the internet), click **Run** / **More info → Run anyway**.
+> Because it came from the internet, your browser or Windows may warn you about the file. In the browser, choose **Keep**. If a blue "Windows protected your PC" box appears, click **More info → Run anyway**. Nothing else is downloaded while it runs.
 
 ### For Developers: Building the All-in-One File
 
-`Windows-Fix-Up.bat` is generated, not edited by hand. It's a small launcher with `Windows-Fix-Up-GUI.ps1` and `Windows-Fix-Up.ps1` embedded as plain text, so anyone can read exactly what it runs. When double-clicked, it unpacks them to `%LOCALAPPDATA%\Windows-Fix-Up` and opens the GUI. To rebuild it after changing either script:
+`Windows-Fix-Up.bat` is generated, not edited by hand. It's a small launcher with `Windows-Fix-Up-GUI.ps1` and `Windows-Fix-Up.ps1` embedded as plain text, so anyone can read exactly what it runs. When double-clicked, it unpacks them to `%LOCALAPPDATA%\Windows-Fix-Up` and opens the GUI. Edit the `.ps1` files, then rebuild:
 
 ```powershell
-.\tools\Build-SingleFile.ps1   # writes dist\Windows-Fix-Up.bat
+.\tools\Build-SingleFile.ps1   # rewrites Windows-Fix-Up.bat in the repository root
 ```
 
-Pushing a `v*` tag builds it automatically and attaches it to a GitHub Release. Log files from the all-in-one file are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
+If you forget, the **Rebuild Windows-Fix-Up.bat** GitHub Action rebuilds and commits it whenever a push to `main` changes either script. Pushing a `v*` tag also attaches it to a GitHub Release. `.gitattributes` keeps the file byte-for-byte (cmd needs its CRLF line endings).
 
 ## How to Run This Script (Command Line)
 
@@ -150,15 +151,16 @@ The script performs the following actions in sequence to repair and optimize you
 
 ## Companion Scripts
 
-This repository includes several specialized companion scripts for jobs the main "shotgun" tool intentionally leaves alone. Each lives in its own folder with its own batch wrapper and README:
+This repository includes several specialized companion scripts for jobs the main "shotgun" tool intentionally leaves alone. Each lives in its own folder under [`Additional/`](Additional/) with its own batch wrapper and README:
 
 | Script | What it does |
 |---|---|
-| [Windows Clean-Up](Windows-Clean-Up/README.md) | Reclaims disk space on the system drive using escalating cleanup levels, with optional adaptive scaling based on how little free space remains. |
-| [Windows Update Fix](Windows-Update-Fix/README.md) | Repairs a Windows Update experience broken by leftover or misconfigured Local Group Policy, with an adaptive remediation mode. |
-| [Windows In-Place Upgrade](Windows-InPlace-Upgrade/README.md) | Performs an in-place upgrade (repair install) that re-lays the OS while keeping apps and files — the most reliable fix for deep servicing-stack corruption. |
+| [Windows Clean-Up](Additional/Windows-Clean-Up/README.md) | Reclaims disk space on the system drive using escalating cleanup levels, with optional adaptive scaling based on how little free space remains. |
+| [Windows Update Fix](Additional/Windows-Update-Fix/README.md) | Repairs a Windows Update experience broken by leftover or misconfigured Local Group Policy, with an adaptive remediation mode. |
+| [Windows Update Error Analysis](Additional/Windows-Update-Error-Analysis/README.md) | Diagnoses Windows Update failures without changing anything: parses the event and CBS logs, decodes the error codes offline, and produces a report plus a remediation script you can review before running. |
+| [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) | Performs an in-place upgrade (repair install) that re-lays the OS while keeping apps and files — the most reliable fix for deep servicing-stack corruption. |
 | [Windows ISO Updater](https://github.com/bryceforsm/Windows-ISO-Updater) | **Now in its own repository.** Downloads the latest official Windows ISO, slipstreams the latest cumulative update into it, and recompiles a fresh, fully-patched bootable ISO. |
-| [Windows Update Maintenance](Windows-Update-Maintenance/README.md) | Unattended engine that pulls the latest applicable cumulative update straight from the Microsoft Update Catalog, installs it silently, diagnoses failures, and cleans up its staging files and logs. |
+| [Windows Update Maintenance](Additional/Windows-Update-Maintenance/README.md) | Unattended engine that pulls the latest applicable cumulative update straight from the Microsoft Update Catalog, installs it silently, diagnoses failures, and cleans up its staging files and logs. |
 
 ## Additional Information
 ### Does This Script Work?
