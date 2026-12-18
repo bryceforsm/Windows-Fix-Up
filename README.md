@@ -205,6 +205,7 @@ This repository includes several specialized companion scripts for jobs the main
 | Script | What it does |
 |---|---|
 | [Windows Clean-Up](Additional/Windows-Clean-Up/README.md) | Reclaims disk space on the system drive using escalating cleanup levels, with optional adaptive scaling based on how little free space remains. |
+| [Windows Profile Cleanup](Additional/Windows-Profile-Cleanup/README.md) | Lists every user profile on the computer with when it was really last used (from Windows' sign-in and sign-out records, not the unreliable "last used" date) and its size, and removes the ones you pick or every one older than a number of days. Also finds orphaned folders in `C:\Users` and reports the disk space freed. GUI and command line. |
 | [Windows Update Fix](Additional/Windows-Update-Fix/README.md) | Repairs a Windows Update experience broken by leftover or misconfigured Local Group Policy, with an adaptive remediation mode. |
 | [Windows Update Error Analysis](Additional/Windows-Update-Error-Analysis/README.md) | Diagnoses Windows Update failures without changing anything: parses the event and CBS logs, decodes the error codes offline, and produces a report plus a remediation script you can review before running. |
 | [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) | Performs an in-place upgrade (repair install) that re-lays the OS while keeping apps and files — the most reliable fix for deep servicing-stack corruption. |
