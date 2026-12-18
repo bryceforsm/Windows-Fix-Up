@@ -41,6 +41,8 @@
     [switch]$UpdateAllWinGet,
     [Parameter(HelpMessage = 'Rebuilds the icon and thumbnail cache (fixes blank or wrong icons). Restarts Explorer')]
     [switch]$ResetIconCache,
+    [Parameter(HelpMessage = 'Resets local Group Policy and its cache, then refreshes policy (a backup is kept)')]
+    [switch]$ResetGroupPolicy,
     [switch]$All, # CAUTION: Overrides all parameters and enables them
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
@@ -193,6 +195,9 @@ $OptionInfo = @{
     ResetWMI              = @{ Group = 'Advanced'; Label = 'Force a WMI rebuild'
                                Detail = 'Rebuilds the WMI repository from scratch instead of only repairing it when it is broken.'
                                Caution = 'Only needed for deep WMI corruption.' }
+    ResetGroupPolicy      = @{ Group = 'Advanced'; Label = 'Reset local Group Policy'
+                               Detail = 'Clears policies set on this computer (often left by "tweak" tools or old jobs and schools) that block updates, the Store or settings, clears the policy cache and refreshes policy. A backup copy is kept.'
+                               Caution = 'Settings made with the Local Group Policy Editor are removed. Work or school computers download their organization''s policies again.' }
 }
 $GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Power', 'Advanced', 'Other')
 $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
@@ -503,7 +508,7 @@ if ($Warnings) {
     $Ui.WarningsPanel.Visibility = 'Visible'
 }
 
-$Ui.AlwaysRunsText.Text = 'Every run checks and repairs WMI, re-enables core Windows services, syncs the clock, checks drive health and free space, scans system files (SFC, twice), repairs the Windows image (DISM), resets the print spooler, clears the Microsoft Store cache, re-registers built-in apps, rebuilds the search index, looks for recent crashes and device problems, and schedules a disk check (CHKDSK) for the next restart. At the end it lists what it found.'
+$Ui.AlwaysRunsText.Text = 'Every run saves an inventory of the computer to a detailed log, checks and repairs WMI, re-enables core Windows services, syncs the clock, checks drive health and free space, scans system files (SFC, twice), repairs the Windows image (DISM), resets the print spooler, clears the Microsoft Store cache, re-registers built-in apps, rebuilds the search index, looks for recent crashes and device problems, and schedules a disk check (CHKDSK) for the next restart. At the end it lists what it found.'
 
 # --- Option checkboxes ---
 $CheckBoxes = @()
@@ -604,6 +609,7 @@ $script:Finished = $false
 $script:RestartSecondsLeft = 0
 $script:SummaryItems = New-Object System.Collections.ArrayList
 $script:FinishedTitle = 'Windows Fix-Up finished.'
+$script:InInventory = $false
 
 $SummaryPattern = '^\[Summary\] (OK|Note|Warning|Problem): (.+)$'
 $StepPattern ='^\[\d{2}/\d{2}/\d{4}\|\d{2}:\d{2}:\d{2}\]\s+(.+)$'
@@ -822,6 +828,17 @@ function Convert-OutputLine([string]$Line) {
     # SFC writes UTF-16 even when redirected, which shows up as NUL characters here.
     # PowerShell 7 can add ANSI color codes (e.g. to error messages); strip them for the plain-text log.
     $Clean = ($Line -replace "`0", '' -replace '\x1B\[[0-9;?]*[A-Za-z]', '').TrimEnd()
+
+    # The verbose detail and the system inventory go to the log file only ("Open log file" shows them).
+    if ($script:InInventory) {
+        if ($Clean -like '*END OF SYSTEM INVENTORY*') { $script:InInventory = $false }
+        return $null
+    }
+    if ($Clean -like '*SYSTEM INVENTORY (before any changes)*') {
+        $script:InInventory = $true
+        return '(System inventory saved to the log file. Use "Open log file" to see it.)'
+    }
+    if ($Clean -match '^(VERBOSE|DEBUG): |^\s*\[detail\]') { return $null }
 
     if ($Clean -match $DismProgressPattern -or $Clean -match $SfcProgressPattern) {
         Set-StepProgress ([double]$Matches[1])
@@ -1174,6 +1191,24 @@ $LogFile = Join-Path -Path $PSScriptRoot -ChildPath "Windows-Fix-Up_$(Get-Date -
 Start-Transcript -Path $LogFile | Out-Null
 Write-Host "Running on PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
 
+# Extremely verbose log: every cmdlet reports what it does (each service stopped, file removed, setting changed),
+# and every step ends with its duration, exit code and the full details of any error, even ones that are ignored.
+# The GUI hides these "VERBOSE:" and "[detail]" lines on screen; the log file keeps all of them.
+$SavedVerbosePreference = $global:VerbosePreference
+$global:VerbosePreference = 'Continue'
+$VerbosePreference = 'Continue'
+# Commands only report the changes they make (each file removed, service stopped, setting changed) when -Verbose
+# is passed to them, so pass it to every command that has it.
+$PSDefaultParameterValues['*:Verbose'] = $true
+$Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+Write-Host "  [detail] Log file: $LogFile"
+Write-Host "  [detail] Script: $PSCommandPath"
+Write-Host "  [detail] Command line: $([Environment]::CommandLine)"
+Write-Host "  [detail] Options: $(if ($PSBoundParameters.Count) { ($PSBoundParameters.Keys | ForEach-Object { '-' + $_ }) -join ' ' } else { '(none)' })"
+Write-Host "  [detail] Running as: $($Identity.Name), administrator: $((New-Object Security.Principal.WindowsPrincipal $Identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+Write-Host "  [detail] Process: $PID, $([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName), $(if ([Environment]::Is64BitProcess) { '64-bit' } else { '32-bit' })"
+Write-Host "  [detail] Culture: $((Get-Culture).Name), console encoding: $([Console]::OutputEncoding.WebName)"
+
 $ProgressPreference = 'SilentlyContinue'
 $LineBreakCharacter = '-'
 $LineBreakWidth = try { [int]$Host.UI.RawUI.BufferSize.Width } catch { 0 }
@@ -1232,8 +1267,40 @@ function Invoke-Task {
     )
 
     Write-HostTimestamp $Description
+    # Start each step with a clean error list and exit code, so what is logged below belongs to this step.
+    $Error.Clear()
+    $global:LASTEXITCODE = 0
+    $Watch = [Diagnostics.Stopwatch]::StartNew()
     & $ScriptBlock
+    $Watch.Stop()
+    $ErrorLimit = if ($MaximumErrorCount) { $MaximumErrorCount } else { 256 } # (fixed at 256 in PowerShell 7)
+    Write-Host ('  [detail] Step "{0}" took {1:hh\:mm\:ss}; last exit code {2}; {3} error(s) recorded{4}.' -f $Description.TrimEnd('.'), $Watch.Elapsed, $LASTEXITCODE, $Error.Count,
+        $(if ($Error.Count -ge $ErrorLimit) { " (only the last $ErrorLimit are kept)" }))
+    Write-StepError
     Write-Host $LineBreak
+}
+
+# Every error recorded during a step, oldest first, including the ones the script deliberately ignores
+# (-ErrorAction SilentlyContinue): the message, what kind of error, what it was about and the line that raised it.
+function Write-StepError {
+    $Records = @($Error)
+    [array]::Reverse($Records)
+    $Number = 0
+    foreach ($Record in $Records) {
+        $Number++
+        if ($Record -is [System.Management.Automation.ErrorRecord]) {
+            $Target = "$($Record.TargetObject)"
+            if ($Target.Length -gt 200) { $Target = $Target.Substring(0, 197) + '...' }
+            Write-Host "  [detail] Error ${Number}: $($Record.Exception.Message -replace '\s*\r?\n\s*', ' ')"
+            Write-Host "  [detail]   Type: $($Record.Exception.GetType().FullName) | Category: $($Record.CategoryInfo.Category) | Id: $($Record.FullyQualifiedErrorId)$(if ($Target) { ' | Target: ' + $Target })"
+            if ($Record.InvocationInfo -and $Record.InvocationInfo.ScriptLineNumber) {
+                Write-Host "  [detail]   At line $($Record.InvocationInfo.ScriptLineNumber): $("$($Record.InvocationInfo.Line)".Trim())"
+            }
+            if ($Record.Exception.HResult) { Write-Host ("  [detail]   HResult: 0x{0:X8}" -f ([int64]$Record.Exception.HResult -band 4294967295)) }
+        } else {
+            Write-Host "  [detail] Error ${Number}: $Record"
+        }
+    }
 }
 
 # --- Findings: what the repairs found, listed in plain words at the end (and on the GUI's finished screen) ---
@@ -1469,6 +1536,378 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
     }
 }
 
+# Inventory of the computer, every running process and everything that starts automatically, written to the log
+# before anything is changed. Nothing here changes the system. (Lines of only dashes are avoided on purpose: the
+# GUI reads those as "step finished".)
+function Write-SystemInventory {
+    $Width = 4096
+    function Write-Section([string]$Title) { Write-Host ''; Write-Host "==== $Title ====" }
+    function Write-Field([string]$Name, $Value) { Write-Host ('  {0,-24} {1}' -f "${Name}:", $Value) }
+    function Invoke-Safely([string]$What, [scriptblock]$Block) {
+        try { & $Block } catch { Write-Host "  (Could not read $What`: $($_.Exception.Message))" }
+    }
+    function Get-Size($Bytes) {
+        if ($null -eq $Bytes) { return '' }
+        $Bytes = [double]$Bytes
+        if ($Bytes -ge 1TB) { return '{0:N1} TB' -f ($Bytes / 1TB) }
+        if ($Bytes -ge 1GB) { return '{0:N1} GB' -f ($Bytes / 1GB) }
+        return '{0:N0} MB' -f ($Bytes / 1MB)
+    }
+    function Get-Short([string]$Text, [int]$Max) { if ($Text.Length -le $Max) { $Text } else { $Text.Substring(0, $Max - 3) + '...' } }
+
+    # Who made a file, and who signed it (cached: many items share the same file).
+    $CompanyCache = @{}; $SignerCache = @{}
+    function Get-FileCompany([string]$Path) {
+        if (-not $Path) { return '' }
+        if (-not $CompanyCache.ContainsKey($Path)) {
+            $CompanyCache[$Path] = try { if (Test-Path -LiteralPath $Path -PathType Leaf) { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($Path).CompanyName)".Trim() } else { '' } } catch { '' }
+        }
+        return $CompanyCache[$Path]
+    }
+    function Get-FileSigner([string]$Path) {
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'file not found' }
+        if (-not $SignerCache.ContainsKey($Path)) {
+            $SignerCache[$Path] = try {
+                $Sig = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+                if ($Sig.Status -eq 'Valid') { ($Sig.SignerCertificate.Subject -replace '^CN="?([^",]+)"?.*$', '$1') }
+                elseif ($Sig.Status -eq 'NotSigned') { 'NOT SIGNED' }
+                else { "signature $($Sig.Status)" }
+            } catch { 'unknown' }
+        }
+        return $SignerCache[$Path]
+    }
+
+    # The program a command line runs: handles quotes, unquoted paths with spaces, %variables%, \SystemRoot\
+    # and bare names such as "rundll32.exe".
+    function Get-CommandPath([string]$Command) {
+        if (-not $Command) { return '' }
+        $Command = [Environment]::ExpandEnvironmentVariables($Command.Trim()) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:windir\"
+        if ($Command.StartsWith('"')) { $Path = $Command.Substring(1).Split('"')[0] }
+        else {
+            $Path = $null
+            $Parts = $Command -split ' '
+            for ($i = 1; $i -le $Parts.Count; $i++) {
+                $Try = ($Parts[0..($i - 1)] -join ' ').TrimEnd(',')
+                if (Test-Path -LiteralPath $Try -PathType Leaf) { $Path = $Try; break }
+                if (Test-Path -LiteralPath "$Try.exe" -PathType Leaf) { $Path = "$Try.exe"; break }
+            }
+            if (-not $Path) { $Path = $Parts[0].TrimEnd(',') }
+        }
+        if ($Path -and -not [IO.Path]::IsPathRooted($Path)) {
+            foreach ($Dir in @("$env:windir\System32", $env:windir)) {
+                foreach ($Name in @($Path, "$Path.exe")) { if (Test-Path -LiteralPath (Join-Path $Dir $Name) -PathType Leaf) { return (Join-Path $Dir $Name) } }
+            }
+        }
+        return $Path
+    }
+
+    # Running processes by program path, to show which startup items are running right now.
+    $AllProcesses = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+    $RunningByPath = @{}
+    foreach ($P in $AllProcesses) {
+        if (-not $P.ExecutablePath) { continue }
+        $Key = $P.ExecutablePath.ToLowerInvariant()
+        if (-not $RunningByPath.ContainsKey($Key)) { $RunningByPath[$Key] = @() }
+        $RunningByPath[$Key] += $P.ProcessId
+    }
+    function Get-RunningText([string]$Path) {
+        if ($Path -and $RunningByPath.ContainsKey($Path.ToLowerInvariant())) { return "yes (PID $($RunningByPath[$Path.ToLowerInvariant()] -join ', '))" }
+        return 'no'
+    }
+    function Write-StartupItem($Name, $Enabled, $Location, $Command, $Path, $Scope) {
+        $State = if ($Enabled) { 'ENABLED ' } else { 'disabled' }
+        Write-Host "  [$State] $Name"
+        Write-Host "      Registered in:  $Location"
+        Write-Host "      Applies to:     $Scope"
+        Write-Host "      Command:        $Command"
+        Write-Host "      Runs from:      $(if ($Path) { $Path } else { '(unknown)' })$(if ($Path -and -not (Test-Path -LiteralPath $Path)) { '   <-- FILE NOT FOUND' })"
+        Write-Host "      Publisher:      $(Get-FileCompany $Path)   |   Signed by: $(Get-FileSigner $Path)"
+        Write-Host "      Running now:    $(Get-RunningText $Path)"
+    }
+
+    # User profiles on this computer (SID, name, folder) and whether their registry is loaded (signed in).
+    $Profiles = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -like 'S-1-5-21-*' } | ForEach-Object {
+            $Sid = $_.PSChildName
+            $User = try { (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch { $Sid }
+            [PSCustomObject]@{
+                Sid = $Sid; User = $User
+                Folder = [Environment]::ExpandEnvironmentVariables("$($_.GetValue('ProfileImagePath'))")
+                Hive = "Registry::HKEY_USERS\$Sid"
+                Loaded = Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid"
+            }
+        })
+
+    Write-Host ''
+    Write-Host '#################### SYSTEM INVENTORY (before any changes) ####################'
+
+    #region Computer
+    Write-Section 'Computer'
+    Invoke-Safely 'computer information' {
+        $Cs = Get-CimInstance -ClassName Win32_ComputerSystem
+        $Os = Get-CimInstance -ClassName Win32_OperatingSystem
+        $Bios = Get-CimInstance -ClassName Win32_BIOS
+        $Board = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction SilentlyContinue
+        $Cur = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $Joined = if ($Cs.PartOfDomain) { "domain $($Cs.Domain)" } else { "workgroup $($Cs.Workgroup)" }
+        $Dsreg = & dsregcmd.exe /status 2>$null | Out-String
+        if ($Dsreg -match 'AzureAdJoined\s*:\s*YES') { $Joined += ', Microsoft Entra joined' }
+        $Uptime = (Get-Date) - $Os.LastBootUpTime
+        Write-Field 'Computer name' $env:COMPUTERNAME
+        Write-Field 'Started by' "$env:USERDOMAIN\$env:USERNAME (signed in: $($Cs.UserName))"
+        Write-Field 'Joined to' $Joined
+        Write-Field 'Make and model' "$($Cs.Manufacturer) $($Cs.Model)"
+        Write-Field 'Serial number' $Bios.SerialNumber
+        Write-Field 'BIOS / UEFI' "$($Bios.Manufacturer) $($Bios.SMBIOSBIOSVersion) ($(if ($Bios.ReleaseDate) { $Bios.ReleaseDate.ToString('yyyy-MM-dd') }))"
+        if ($Board) { Write-Field 'Motherboard' "$($Board.Manufacturer) $($Board.Product)" }
+        Write-Field 'Windows' "$($Os.Caption) $($Cur.DisplayVersion) (build $($Cur.CurrentBuild).$($Cur.UBR), $($Os.OSArchitecture))"
+        Write-Field 'Installed' $Os.InstallDate.ToString('yyyy-MM-dd')
+        Write-Field 'Last restart' ('{0} (up {1}d {2}h {3}m)' -f $Os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm'), $Uptime.Days, $Uptime.Hours, $Uptime.Minutes)
+        Write-Field 'Language / time zone' "$((Get-Culture).Name) / $((Get-TimeZone).Id)"
+        Write-Field 'PowerShell' "$($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
+    }
+
+    Write-Section 'Hardware'
+    Invoke-Safely 'processor' {
+        foreach ($Cpu in @(Get-CimInstance -ClassName Win32_Processor)) {
+            Write-Field 'Processor' "$("$($Cpu.Name)".Trim()) ($($Cpu.NumberOfCores) cores, $($Cpu.NumberOfLogicalProcessors) threads)"
+        }
+    }
+    Invoke-Safely 'memory' {
+        $Modules = @(Get-CimInstance -ClassName Win32_PhysicalMemory)
+        $Total = ($Modules | Measure-Object -Property Capacity -Sum).Sum
+        $Speed = ($Modules | Where-Object { $_.ConfiguredClockSpeed } | Select-Object -First 1).ConfiguredClockSpeed
+        Write-Field 'Memory' ("{0} ({1})$(if ($Speed) { ", $Speed MT/s" })" -f (Get-Size $Total), (($Modules | ForEach-Object { Get-Size $_.Capacity }) -join ' + '))
+    }
+    Invoke-Safely 'graphics' {
+        foreach ($Gpu in @(Get-CimInstance -ClassName Win32_VideoController)) {
+            Write-Field 'Graphics' "$($Gpu.Name) (driver $($Gpu.DriverVersion)$(if ($Gpu.DriverDate) { ', ' + $Gpu.DriverDate.ToString('yyyy-MM-dd') }))"
+        }
+    }
+    Invoke-Safely 'drives' {
+        foreach ($Disk in @(Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId)) {
+            Write-Field "Drive $($Disk.DeviceId)" "$($Disk.FriendlyName) | $($Disk.MediaType) | $($Disk.BusType) | $(Get-Size $Disk.Size) | health: $($Disk.HealthStatus)"
+        }
+    }
+    Invoke-Safely 'volumes' {
+        $Encryption = @{}
+        Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue |
+            ForEach-Object { $Encryption[$_.DriveLetter] = if ($_.ProtectionStatus -eq 1) { 'BitLocker on' } else { 'BitLocker off' } }
+        foreach ($Vol in @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3')) {
+            $Enc = if ($Encryption.ContainsKey($Vol.DeviceID)) { " | $($Encryption[$Vol.DeviceID])" } else { '' }
+            Write-Field "Volume $($Vol.DeviceID)" "$(if ($Vol.VolumeName) { $Vol.VolumeName + ' | ' })$($Vol.FileSystem) | $(Get-Size $Vol.FreeSpace) free of $(Get-Size $Vol.Size)$Enc"
+        }
+    }
+    Invoke-Safely 'battery' {
+        $Static = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue)
+        $Full = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue)
+        for ($i = 0; $i -lt [Math]::Min($Static.Count, $Full.Count); $i++) {
+            if ($Static[$i].DesignedCapacity -gt 0) {
+                Write-Field 'Battery' ('{0:N0}% of its original capacity ({1:N0} of {2:N0} mWh)' -f (100 * $Full[$i].FullChargedCapacity / $Static[$i].DesignedCapacity), $Full[$i].FullChargedCapacity, $Static[$i].DesignedCapacity)
+            }
+        }
+    }
+
+    Write-Section 'Security'
+    Invoke-Safely 'Secure Boot' {
+        $SecureBoot = try { if (Confirm-SecureBootUEFI -ErrorAction Stop) { 'on' } else { 'off' } } catch { 'not supported (legacy BIOS) or unknown' }
+        Write-Field 'Secure Boot' $SecureBoot
+    }
+    Invoke-Safely 'TPM' {
+        $Tpm = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftTpm' -ClassName Win32_Tpm -ErrorAction Stop
+        if ($Tpm) { Write-Field 'TPM' "version $((("$($Tpm.SpecVersion)") -split ',')[0]), enabled: $($Tpm.IsEnabled_InitialValue), activated: $($Tpm.IsActivated_InitialValue)" }
+        else { Write-Field 'TPM' 'none found' }
+    }
+    Invoke-Safely 'antivirus' {
+        $Av = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { $_.displayName })
+        Write-Field 'Antivirus' $(if ($Av) { $Av -join ', ' } else { 'none registered' })
+    }
+    Invoke-Safely 'Microsoft Defender' {
+        $Mp = Get-MpComputerStatus -ErrorAction Stop
+        Write-Field 'Microsoft Defender' "mode: $($Mp.AMRunningMode), real-time protection: $($Mp.RealTimeProtectionEnabled), definitions: $($Mp.AntivirusSignatureLastUpdated)"
+    }
+
+    Write-Section 'Network'
+    Invoke-Safely 'network adapters' {
+        foreach ($Nic in @(Get-NetAdapter -ErrorAction Stop | Sort-Object Status, Name)) {
+            Write-Host "  $($Nic.Name): $($Nic.InterfaceDescription) | $($Nic.Status)$(if ($Nic.Status -eq 'Up') { ' | ' + $Nic.LinkSpeed }) | MAC $($Nic.MacAddress)"
+            if ($Nic.Status -eq 'Up') {
+                $Ip = Get-NetIPConfiguration -InterfaceIndex $Nic.ifIndex -ErrorAction SilentlyContinue
+                if ($Ip) {
+                    Write-Host "      IPv4: $(($Ip.IPv4Address.IPAddress) -join ', ')   Gateway: $(($Ip.IPv4DefaultGateway.NextHop) -join ', ')   DNS: $(($Ip.DNSServer | Where-Object { $_.AddressFamily -eq 2 }).ServerAddresses -join ', ')"
+                }
+            }
+        }
+    }
+    Invoke-Safely 'proxy' {
+        $Proxy = (& netsh.exe winhttp show proxy 2>$null | Out-String)
+        Write-Field 'System proxy (WinHTTP)' $(if ($Proxy -match 'Direct access') { 'none (direct)' } else { ($Proxy -replace '\s+', ' ').Trim() })
+    }
+
+    Write-Section 'Power'
+    Invoke-Safely 'power plan' { Write-Field 'Power plan' ((& powercfg.exe /getactivescheme 2>$null | Out-String).Trim() -replace '^.*?:\s*', '') }
+    Invoke-Safely 'hibernation' { Write-Field 'Fast Startup' $(if ((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop).HiberbootEnabled -eq 1) { 'on' } else { 'off' }) }
+
+    Write-Section 'Most recent updates'
+    Invoke-Safely 'updates' {
+        Get-HotFix -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 10 |
+            ForEach-Object { Write-Host "  $($_.InstalledOn.ToString('yyyy-MM-dd'))  $($_.HotFixID)  $($_.Description)" }
+    }
+    #endregion
+
+    #region Processes
+    Write-Section "Running processes ($($AllProcesses.Count), largest memory use first)"
+    Invoke-Safely 'processes' {
+        $Users = @{}; $Cpu = @{}
+        $Procs = try { @(Get-Process -IncludeUserName -ErrorAction Stop) } catch { @(Get-Process) }
+        foreach ($P in $Procs) { $Users[$P.Id] = $P.UserName; try { $Cpu[$P.Id] = $P.TotalProcessorTime.TotalSeconds } catch { } }
+        Write-Host ('  {0,7} {1,7} {2,9} {3,9}  {4,-28} {5,-30} {6,-24} {7}' -f 'PID', 'Parent', 'Memory', 'CPU sec', 'Name', 'User', 'Publisher', 'Runs from')
+        foreach ($P in @($AllProcesses | Sort-Object WorkingSetSize -Descending)) {
+            Write-Host ('  {0,7} {1,7} {2,9} {3,9}  {4,-28} {5,-30} {6,-24} {7}' -f $P.ProcessId, $P.ParentProcessId, (Get-Size $P.WorkingSetSize),
+                $(if ($Cpu.ContainsKey([int]$P.ProcessId)) { '{0:N0}' -f $Cpu[[int]$P.ProcessId] } else { '' }),
+                (Get-Short $P.Name 28), (Get-Short "$($Users[[int]$P.ProcessId])" 30), (Get-Short (Get-FileCompany $P.ExecutablePath) 24), $P.ExecutablePath)
+        }
+    }
+    #endregion
+
+    #region Startup
+    Write-Section 'Startup items: registry Run keys'
+    Write-Host '  (Per-user entries are listed only for users who are signed in right now; Windows does not load the others.)'
+    Invoke-Safely 'Run keys' {
+        $Locations = @(
+            @{ Key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Approved = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'; Scope = 'all users' }
+            @{ Key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Approved = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32'; Scope = 'all users (32-bit)' }
+            @{ Key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'; Scope = 'all users, next sign-in only' }
+            @{ Key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce'; Scope = 'all users, next sign-in only (32-bit)' }
+        )
+        foreach ($UserProfile in @($Profiles | Where-Object Loaded)) {
+            $Locations += @{ Key = "$($UserProfile.Hive)\Software\Microsoft\Windows\CurrentVersion\Run"; Approved = "$($UserProfile.Hive)\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; Scope = $UserProfile.User; Label = "HKCU (as $($UserProfile.User))\Software\Microsoft\Windows\CurrentVersion\Run" }
+            $Locations += @{ Key = "$($UserProfile.Hive)\Software\Microsoft\Windows\CurrentVersion\RunOnce"; Scope = "$($UserProfile.User), next sign-in only"; Label = "HKCU (as $($UserProfile.User))\Software\Microsoft\Windows\CurrentVersion\RunOnce" }
+        }
+        $Found = 0
+        foreach ($Loc in $Locations) {
+            $Key = Get-Item -LiteralPath $Loc.Key -ErrorAction SilentlyContinue
+            if (-not $Key) { continue }
+            $Approved = if ($Loc.Approved) { Get-Item -LiteralPath $Loc.Approved -ErrorAction SilentlyContinue }
+            foreach ($Name in @($Key.GetValueNames() | Where-Object { $_ })) {
+                $Command = "$($Key.GetValue($Name))"
+                $Flag = if ($Approved) { $Approved.GetValue($Name) }
+                # Task Manager's on/off switch: first byte even = on, odd = off
+                $Enabled = -not ($Flag -is [byte[]] -and $Flag.Count -gt 0 -and ($Flag[0] -band 1))
+                $Label = if ($Loc.Label) { $Loc.Label } else { $Loc.Key -replace '^HKLM:', 'HKLM' }
+                Write-StartupItem $Name $Enabled $Label $Command (Get-CommandPath $Command) $Loc.Scope
+                $Found++
+            }
+        }
+        if (-not $Found) { Write-Host '  (none)' }
+    }
+
+    Write-Section 'Startup items: Startup folders'
+    Invoke-Safely 'Startup folders' {
+        $Shell = New-Object -ComObject WScript.Shell
+        $Folders = @(@{ Path = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"; Scope = 'all users'; Approved = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' })
+        foreach ($UserProfile in $Profiles) {
+            $Folders += @{ Path = "$($UserProfile.Folder)\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"; Scope = $UserProfile.User
+                           Approved = if ($UserProfile.Loaded) { "$($UserProfile.Hive)\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder" } }
+        }
+        $Found = 0
+        foreach ($Folder in $Folders) {
+            $Approved = if ($Folder.Approved) { Get-Item -LiteralPath $Folder.Approved -ErrorAction SilentlyContinue }
+            foreach ($File in @(Get-ChildItem -LiteralPath $Folder.Path -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
+                $Command = $File.FullName; $Path = $File.FullName
+                if ($File.Extension -eq '.lnk') {
+                    $Link = $Shell.CreateShortcut($File.FullName)
+                    $Command = "$($Link.TargetPath) $($Link.Arguments)".Trim()
+                    $Path = $Link.TargetPath
+                }
+                $Flag = if ($Approved) { $Approved.GetValue($File.Name) }
+                $Enabled = -not ($Flag -is [byte[]] -and $Flag.Count -gt 0 -and ($Flag[0] -band 1))
+                Write-StartupItem $File.Name $Enabled $File.FullName $Command $Path $Folder.Scope
+                $Found++
+            }
+        }
+        if (-not $Found) { Write-Host '  (none)' }
+    }
+
+    Write-Section 'Startup items: sign-in programs (Winlogon)'
+    Invoke-Safely 'Winlogon' {
+        $Winlogon = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $ShellNote = if ("$($Winlogon.Shell)".Trim() -ne 'explorer.exe') { '   <-- NOT THE DEFAULT (explorer.exe)' } else { '' }
+        $UserinitNote = if ("$($Winlogon.Userinit)".Trim().TrimEnd(',') -notmatch '^(C:\\Windows\\system32\\)?userinit\.exe$') { '   <-- NOT THE DEFAULT (userinit.exe)' } else { '' }
+        Write-Field 'Shell' "$($Winlogon.Shell)$ShellNote"
+        Write-Field 'Userinit' "$($Winlogon.Userinit)$UserinitNote"
+    }
+
+    Write-Section 'Startup items: scheduled tasks (all except Microsoft''s own)'
+    Invoke-Safely 'scheduled tasks' {
+        $Tasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | Sort-Object TaskPath, TaskName)
+        foreach ($Task in $Tasks) {
+            $When = @($Task.Triggers | ForEach-Object {
+                switch -Wildcard ($_.CimClass.CimClassName) {
+                    '*LogonTrigger' { 'at sign-in' }
+                    '*BootTrigger' { 'at startup' }
+                    '*DailyTrigger' { 'daily' }
+                    '*WeeklyTrigger' { 'weekly' }
+                    '*IdleTrigger' { 'when idle' }
+                    '*EventTrigger' { 'on an event' }
+                    '*SessionStateChangeTrigger' { 'on lock/unlock or connect' }
+                    '*RegistrationTrigger' { 'when created' }
+                    '*TimeTrigger' { if ($_.Repetition.Interval) { "repeating every $($_.Repetition.Interval)" } else { 'once' } }
+                    default { $_.CimClass.CimClassName -replace '^MSFT_Task|Trigger$' }
+                }
+            })
+            $RunAs = if ($Task.Principal.UserId) { $Task.Principal.UserId } else { $Task.Principal.GroupId }
+            $Exec = @($Task.Actions | Where-Object { $_.Execute })
+            $Command = if ($Exec) { (($Exec | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) -join '  &  ') } else { '(COM handler)' }
+            $Path = if ($Exec) { Get-CommandPath ('"' + [Environment]::ExpandEnvironmentVariables($Exec[0].Execute.Trim('"')) + '"') } else { '' }
+            Write-StartupItem $Task.TaskName ($Task.State -ne 'Disabled') "Task Scheduler: $($Task.TaskPath)$($Task.TaskName)" $Command $Path "runs as $RunAs, $(if ($When) { $When -join ', ' } else { 'no trigger (started on demand)' })"
+        }
+        if (-not $Tasks) { Write-Host '  (none)' }
+    }
+
+    Write-Section 'Startup items: automatic services (all except Microsoft''s own)'
+    Invoke-Safely 'services' {
+        $Found = 0
+        foreach ($Svc in @(Get-CimInstance -ClassName Win32_Service -Filter "StartMode='Auto'" -ErrorAction Stop | Sort-Object DisplayName)) {
+            $Path = Get-CommandPath $Svc.PathName
+            if ((Get-FileCompany $Path) -like 'Microsoft*') { continue }
+            $Start = if ($Svc.DelayedAutoStart) { 'automatic (delayed)' } else { 'automatic' }
+            Write-StartupItem "$($Svc.DisplayName) [$($Svc.Name)]" $true "Services: HKLM\SYSTEM\CurrentControlSet\Services\$($Svc.Name)" $Svc.PathName $Path "$Start, runs as $($Svc.StartName), now $($Svc.State)"
+            $Found++
+        }
+        if (-not $Found) { Write-Host '  (none)' }
+    }
+    #endregion
+
+    #region Installed programs
+    Write-Section 'Installed programs'
+    Invoke-Safely 'installed programs' {
+        $Keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') +
+                @($Profiles | Where-Object Loaded | ForEach-Object { "$($_.Hive)\Software\Microsoft\Windows\CurrentVersion\Uninstall" })
+        $Apps = @(foreach ($Key in $Keys) {
+            Get-ChildItem -LiteralPath $Key -ErrorAction SilentlyContinue | ForEach-Object {
+                $Name = $_.GetValue('DisplayName')
+                if ($Name -and $_.GetValue('SystemComponent') -ne 1 -and -not $_.GetValue('ParentKeyName')) {
+                    [PSCustomObject]@{ Name = "$Name".Trim(); Version = $_.GetValue('DisplayVersion'); Publisher = $_.GetValue('Publisher'); Date = $_.GetValue('InstallDate') }
+                }
+            }
+        }) | Sort-Object Name, Version -Unique
+        Write-Host "  $($Apps.Count) programs (installed date as yyyyMMdd)"
+        foreach ($App in $Apps) {
+            Write-Host ('  {0,-60} {1,-22} {2,-34} {3}' -f (Get-Short $App.Name 60), (Get-Short "$($App.Version)" 22), (Get-Short "$($App.Publisher)" 34), $App.Date)
+        }
+    }
+    #endregion
+
+    Write-Host ''
+    Write-Host '#################### END OF SYSTEM INVENTORY ####################'
+}
+
+# Save an inventory of the computer to the log before anything is changed (for troubleshooting later).
+Invoke-Task -Description 'Saving a system inventory to the log (computer, processes, startup items)...' -ScriptBlock {
+    Write-SystemInventory
+}
+
 # Put core services back to their normal startup type if something (a "debloat" tool, malware) disabled them.
 # Only services that are Disabled are touched; anything else is left as it is.
 Invoke-Task -Description 'Re-enabling core Windows services that were turned off...' -ScriptBlock {
@@ -1684,6 +2123,56 @@ Invoke-Task -Description "Checking free space on $WindowsDriveLetter..." -Script
         $Tip = if ($RunDiskCleanup) { 'Junk-file cleanup runs later in this run; if space is still low, move photos and videos to another drive and uninstall apps you do not use.' }
                else { "Run again with 'Clean up junk files' switched on, move photos and videos to another drive, and uninstall apps you do not use." }
         Add-Finding Warning ('Only {0:N1} GB is free on {1}. Windows needs about 10 GB for updates and repairs. {2}' -f ($After / 1GB), $WindowsDriveLetter, $Tip)
+    }
+}
+
+# Reset local Group Policy and its cache. The folders are renamed, not deleted, so the reset can be undone.
+if ($ResetGroupPolicy) {
+    Invoke-Task -Description 'Resetting local Group Policy and its cache...' -ScriptBlock {
+        $Cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($Cs -and $Cs.PartOfDomain) {
+            # Domain policies are downloaded again by the refresh below, so the domain must be reachable;
+            # otherwise the computer would run without its organization's policies until it is.
+            & nltest.exe /dsgetdc:$($Cs.Domain) 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Add-Finding Warning "Group Policy was not reset: this computer belongs to the domain $($Cs.Domain), which cannot be reached right now. Connect to the organization's network (or VPN) and run it again."
+                return
+            }
+            Write-HostTimestamp "The domain $($Cs.Domain) can be reached; its policies will be downloaded again."
+        }
+        $Stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        $Folders = @("$env:windir\System32\GroupPolicy", "$env:windir\System32\GroupPolicyUsers", "$env:ProgramData\Microsoft\Group Policy\History")
+        $Backups = @()
+        foreach ($Folder in $Folders) {
+            # Remove backups from earlier resets, then rename the current folder to a new backup.
+            Get-ChildItem -LiteralPath (Split-Path $Folder) -Directory -Force -Filter "$(Split-Path $Folder -Leaf).old_*" -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $Folder)) { Write-Host "- $Folder does not exist (nothing to reset)."; continue }
+            $Backup = "$Folder.old_$Stamp"
+            try {
+                Rename-Item -LiteralPath $Folder -NewName (Split-Path $Backup -Leaf) -Force -ErrorAction Stop
+                Write-Host "- Moved $Folder to $Backup"
+                $Backups += $Backup
+            } catch {
+                # Something has a file open: copy it as the backup, then empty the folder.
+                Write-Host "- Could not rename $Folder ($($_.Exception.Message)); copying it and clearing it instead." -ForegroundColor Yellow
+                Copy-Item -LiteralPath $Folder -Destination $Backup -Recurse -Force -ErrorAction SilentlyContinue
+                Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                $Backups += $Backup
+            }
+        }
+
+        # Apply the now-empty local policy (this also removes the settings it had applied) and download domain
+        # policy again. Answer "no" if it asks to sign out or restart; the restart at the end covers that.
+        Write-HostTimestamp 'Refreshing Group Policy (gpupdate /force)...'
+        'n', 'n' | & gpupdate.exe /force /wait:300 2>&1 | ForEach-Object { if ("$_".Trim()) { Write-Host "$_" } }
+        $GpExit = $LASTEXITCODE
+        $Where = if ($Backups) { " Backup: $($Backups -join ', ')." } else { '' }
+        if ($GpExit -eq 0) {
+            Add-Finding Note "Reset local Group Policy and its cache.$Where Restart to finish applying the change."
+        } else {
+            Add-Finding Warning "Local Group Policy was reset, but refreshing policy reported a problem (gpupdate exit code $GpExit). It refreshes again on restart.$Where"
+        }
     }
 }
 
@@ -2472,6 +2961,8 @@ else {
 }
 
 # Stop logging
+$global:VerbosePreference = $SavedVerbosePreference
+$PSDefaultParameterValues.Remove('*:Verbose')
 Stop-Transcript
 # --- End Logging ---
 #endregion ============================ Repairs ============================
