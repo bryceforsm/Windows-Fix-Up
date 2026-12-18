@@ -4,7 +4,7 @@ setlocal
 :: Starts Windows-Profile-Cleanup.ps1 from the same folder (downloading it from GitHub if it is missing).
 :: No arguments: opens the GUI. Any arguments: runs in this console, for example:
 ::     Run-Windows-Profile-Cleanup.bat -OlderThanDays 14 -IncludeSize
-:: The script asks for administrator rights itself.
+:: The window asks for administrator rights only when needed (Restart as administrator); the command line asks itself.
 
 set "PS_SCRIPT=%~dp0Windows-Profile-Cleanup.ps1"
 IF NOT EXIST "%PS_SCRIPT%" (

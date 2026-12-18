@@ -63,6 +63,9 @@
     With -ComputerName: connects over HTTPS (TCP 5986) instead of HTTP (TCP 5985).
 .PARAMETER LogFolder
     Where the log is written. Default: %ProgramData%\Windows-Fix-Up\Profile-Cleanup
+.PARAMETER UseWindowsPowerShell
+    Opens the GUI in Windows PowerShell 5.1 even if PowerShell 7 is installed. (Without it, the GUI always
+    uses PowerShell 7 when it is installed, however the script was started.)
 
 .EXAMPLE
     .\Windows-Profile-Cleanup.ps1
@@ -100,7 +103,8 @@ param(
     $Credential = [System.Management.Automation.PSCredential]::Empty,
     [switch]$TestConnection,
     [switch]$UseSSL,
-    [string]$LogFolder = (Join-Path $env:ProgramData 'Windows-Fix-Up\Profile-Cleanup')
+    [string]$LogFolder = (Join-Path $env:ProgramData 'Windows-Fix-Up\Profile-Cleanup'),
+    [switch]$UseWindowsPowerShell
 )
 
 #region ============================ Shared ============================
@@ -108,6 +112,7 @@ $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
 $CurrentExe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $ProfileListKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+$LogFolderGiven = $PSBoundParameters.ContainsKey('LogFolder')
 $script:LogFile = Join-Path $LogFolder ('Profile-Cleanup_{0:yyyy-MM-dd_HH-mm-ss}.log' -f (Get-Date))
 
 # Lists given as "a,b" (as happens through a .bat file) become separate items.
@@ -532,7 +537,7 @@ function Write-ProfileLog($Profiles, [string]$Heading) {
 }
 #endregion
 
-$GuiMode = -not $Cli -and @($PSBoundParameters.Keys | Where-Object { $_ -ne 'LogFolder' }).Count -eq 0
+$GuiMode = -not $Cli -and @($PSBoundParameters.Keys | Where-Object { $_ -notin 'LogFolder', 'UseWindowsPowerShell' }).Count -eq 0
 
 #region ============================ Console ============================
 if (-not $GuiMode -and $ComputerName) {
@@ -590,7 +595,7 @@ if (-not $GuiMode -and $ComputerName) {
     # The same options over there, in the console, minus the ones that only mean something here.
     $Options = @{ Cli = $true }
     foreach ($Name in $PSBoundParameters.Keys) {
-        if ($Name -in 'ComputerName', 'Credential', 'TestConnection', 'UseSSL', 'LogFolder', 'Cli') { continue }
+        if ($Name -in 'ComputerName', 'Credential', 'TestConnection', 'UseSSL', 'LogFolder', 'Cli', 'UseWindowsPowerShell') { continue }
         $Value = $PSBoundParameters[$Name]
         if ($Value -is [switch]) { $Value = $Value.IsPresent }
         $Options[$Name] = $Value
@@ -751,11 +756,29 @@ if (-not $GuiMode) {
 
 #region ============================ GUI ============================
 $WinPowerShellExe = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-function Start-Relaunch([string]$Exe, [switch]$Elevate) {
-    $StartArgs = @{
-        FilePath = $Exe; WindowStyle = 'Hidden'; ErrorAction = 'Stop'
-        ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+# PowerShell 7 or newer if it is installed, otherwise Windows PowerShell 5.1.
+function Get-PreferredPowerShell {
+    if ($UseWindowsPowerShell) { return $WinPowerShellExe }
+    $Candidates = @()
+    foreach ($Root in @(${env:ProgramW6432}, $env:ProgramFiles)) {
+        if ($Root) { $Candidates += Join-Path $Root 'PowerShell\7\pwsh.exe' }
     }
+    $OnPath = Get-Command -Name pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($OnPath) { $Candidates += $OnPath.Source }
+    foreach ($Path in $Candidates) {
+        if (-not (Test-Path -LiteralPath $Path)) { continue }
+        # Store installs are app-execution aliases with no version info; the Store only ships 7 and newer.
+        if ($Path -like '*\WindowsApps\*') { return $Path }
+        try { if ((Get-Item -LiteralPath $Path).VersionInfo.FileMajorPart -ge 7) { return $Path } } catch { }
+    }
+    return $WinPowerShellExe
+}
+function Start-Relaunch([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell) {
+    $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    # Passed on, so Windows PowerShell does not hand back to PowerShell 7 (which could loop).
+    if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
+    if ($LogFolderGiven) { $RelaunchArgs += '-LogFolder', "`"$LogFolder`"" }
+    $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
     if ($Elevate) { $StartArgs.Verb = 'RunAs' }
     Start-Process @StartArgs
 }
@@ -764,19 +787,27 @@ function Start-Relaunch([string]$Exe, [switch]$Elevate) {
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
 } catch {
-    if ($IsPwsh -and $PSCommandPath) { try { Start-Relaunch -Exe $WinPowerShellExe -Elevate:(-not $IsAdmin) } catch { } }
+    Write-Log "PowerShell $($PSVersionTable.PSVersion) could not load the window (WPF): $($_.Exception.Message)"
+    if ($IsPwsh -and $PSCommandPath) { try { Start-Relaunch -Exe $WinPowerShellExe -ForceWindowsPowerShell } catch { } }
     exit 1
 }
 function Show-Message([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') {
     return [System.Windows.MessageBox]::Show($Text, 'Windows Profile Cleanup', $Buttons, $Icon)
 }
 
-# Administrator rights (to read and remove other people's profiles) and STA (for WPF).
+# STA (for WPF), and the right PowerShell: 7 when it is installed (also when the .ps1 was opened directly,
+# which starts Windows PowerShell 5.1), unless -UseWindowsPowerShell. Administrator rights are NOT asked for
+# here: other computers don't need them on this one, and this computer asks only when you choose to
+# (Restart as administrator). If it was started as administrator, it stays that way.
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
-if (-not $IsAdmin -or -not $IsSta) {
+$Preferred = Get-PreferredPowerShell
+$IsRightEngine = [string]::Equals($Preferred, $CurrentExe, [StringComparison]::OrdinalIgnoreCase) -or
+    ($IsPwsh -and -not $UseWindowsPowerShell -and $Preferred -ne $WinPowerShellExe)
+if (-not $IsSta -or -not $IsRightEngine) {
     if (-not $PSCommandPath) { Show-Message 'Please start this tool with Run-Windows-Profile-Cleanup.bat.' -Icon Warning | Out-Null; exit 1 }
-    try { Start-Relaunch -Exe $CurrentExe -Elevate:(-not $IsAdmin) }
-    catch { Show-Message "Windows Profile Cleanup needs administrator rights.`n`nRun it again and click 'Yes' on the permission prompt." -Icon Warning | Out-Null }
+    $Target = if ($IsRightEngine) { $CurrentExe } else { $Preferred }
+    try { Start-Relaunch -Exe $Target }
+    catch { Show-Message "Windows Profile Cleanup could not start: $($_.Exception.Message)" -Icon Error | Out-Null }
     exit
 }
 
@@ -945,16 +976,19 @@ namespace ProfileCleanupGui {
       </Grid.RowDefinitions>
       <Border Grid.Row="0" Style="{StaticResource Card}" Margin="0,0,0,12" Padding="18,10">
         <DockPanel>
-          <TextBlock x:Name="TargetText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#5F6670" FontSize="12"
-                     TextTrimming="CharacterEllipsis" MaxWidth="380" Margin="12,0,0,0"/>
-          <StackPanel Orientation="Horizontal">
+          <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
             <TextBlock Text="Computer" FontWeight="SemiBold" VerticalAlignment="Center"/>
             <TextBox x:Name="ComputerBox" Width="230" Margin="10,0,0,0" Padding="4,4" VerticalAlignment="Center"
                      ToolTip="Empty for this computer. Otherwise a computer name or IP address, then Connect."/>
             <Button x:Name="ConnectButton" Content="Connect"/>
             <Button x:Name="AccountButton" Content="Use another account..."/>
             <Button x:Name="LocalButton" Content="This computer"/>
+            <Button x:Name="AdminButton" Content="Restart as administrator" Visibility="Collapsed"
+                    ToolTip="Removing profiles on this computer, and measuring other people's folders, needs administrator rights."/>
           </StackPanel>
+          <!-- Last, so it gets the space left over and is shortened first -->
+          <TextBlock x:Name="TargetText" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" Foreground="#5F6670" FontSize="12"
+                     TextTrimming="CharacterEllipsis" Margin="12,0,0,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </DockPanel>
       </Border>
       <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12">
@@ -1039,7 +1073,7 @@ $Ui.Grid.ItemsSource = $Rows
 $script:Job = $null
 $script:JobKind = ''
 $script:Phase = 'Idle'          # Connecting, Loading, Removing or Idle
-$script:Credential = $null      # another account for remote computers, or $null for your own
+$script:RemoteCredential = $null      # another account for remote computers, or $null for your own
 $script:Listed = @()
 $script:JobError = $null
 $script:Note = ''
@@ -1072,13 +1106,19 @@ function Invoke-OnTarget([string]$Body, [object[]]$Arguments = @()) {
 
 # The work itself. Everything comes back as flat objects with a Type (remoting keeps only one level).
 $LoadBody = @'
+param([bool]$MeasureAll)
 $Rules = Get-ProfileFolderRules
 $Disk = Get-DiskSpace $Rules.Root
 if ($Disk) { [PSCustomObject]@{ Type = 'Disk'; Drive = $Disk.Drive; Free = $Disk.Free; Size = $Disk.Size; Text = $Disk.Text } }
 $Profiles = @(Get-ProfileList)
 foreach ($P in $Profiles) { $P | Add-Member -NotePropertyName Type -NotePropertyValue 'Profile' -PassThru }
 [PSCustomObject]@{ Type = 'Listed'; Count = $Profiles.Count; Computer = $env:COMPUTERNAME }
-foreach ($P in $Profiles) { [PSCustomObject]@{ Type = 'Size'; Sid = $P.Sid; Size = (Get-FolderSize $P.Folder) } }
+# Without administrator rights, other people's folders can't be read: no size rather than a wrong one.
+$Mine = $env:USERPROFILE
+foreach ($P in $Profiles) {
+    $Size = if ($MeasureAll -or ($Mine -and $P.Folder -eq $Mine)) { Get-FolderSize $P.Folder } else { $null }
+    [PSCustomObject]@{ Type = 'Size'; Sid = $P.Sid; Size = $Size }
+}
 '@
 $RemoveBody = @'
 param([string]$List)
@@ -1167,11 +1207,16 @@ function Update-Controls {
     Update-Summary
 }
 
+# This computer without administrator rights: everything can be seen, nothing removed.
+function Test-ReadOnly { -not $script:Work.Computer -and -not $IsAdmin }
+
 function Update-TargetText([string]$Text) {
     if (-not $Text) {
         $Text = if ($script:Work.Computer) { "Showing $($script:Work.Computer)$(if ($script:Work.User) { " (signed in as $($script:Work.User))" })" }
+                elseif (Test-ReadOnly) { "$env:COMPUTERNAME, read-only" }
                 else { "Showing this computer ($env:COMPUTERNAME)" }
     }
+    $Ui.AdminButton.Visibility = if ((Test-ReadOnly) -and $Ui.ConnectPanel.Visibility -ne 'Visible') { 'Visible' } else { 'Collapsed' }
     $Ui.TargetText.Text = $Text
     $Window.Title = "Windows Profile Cleanup - $(if ($script:Work.Computer) { $script:Work.Computer } else { $env:COMPUTERNAME })"
 }
@@ -1219,7 +1264,7 @@ function Add-ConnectStep([string]$State, [string]$Text) {
 function Add-ProfileRow($P) {
     $Row = New-Object ProfileCleanupGui.ProfileRow
     $Row.Sid = $P.Sid; $Row.UserName = $P.UserName; $Row.AccountType = $P.AccountType; $Row.Folder = $P.Folder
-    $Row.CanDelete = [bool]$P.CanDelete; $Row.Source = $P.LastUsedSource
+    $Row.CanDelete = [bool]$P.CanDelete -and -not (Test-ReadOnly); $Row.Source = $P.LastUsedSource
     if ($P.LastUsed) {
         $When = [datetime]$P.LastUsed
         $Row.LastUsed = $When; $Row.LastUsedText = $When.ToString('yyyy-MM-dd HH:mm')
@@ -1241,7 +1286,7 @@ function Update-ProfileList {
     $Ui.DiskText.Text = ''
     $Ui.StatusText.Text = "Reading the profiles on $(Get-TargetName)..."
     Update-TargetText
-    Start-Work 'Load' 'Loading' $RunScript @($LoadBody, @())
+    Start-Work 'Load' 'Loading' $RunScript @($LoadBody, @([bool](-not (Test-ReadOnly))))
 }
 
 function Set-LocalTarget {
@@ -1256,7 +1301,7 @@ function Start-Connect {
     $Computer = $Ui.ComputerBox.Text.Trim()
     if (-not $Computer -or $Computer -in '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) { Set-LocalTarget; return }
     $Remote = @{}
-    if ($script:Credential) { $Remote.Credential = $script:Credential }
+    if ($script:RemoteCredential) { $Remote.Credential = $script:RemoteCredential }
     $script:Work.Remote = $Remote
     $script:Work.Computer = ''      # nothing is shown or removed until the check passes
     $script:Work.User = $null
@@ -1265,7 +1310,7 @@ function Start-Connect {
     Show-ConnectPanel "Checking $Computer..."
     Update-TargetText "Connecting to $Computer..."
     $Ui.StatusText.Text = "Checking whether $Computer can be managed remotely..."
-    Write-Log "Connecting to $Computer$(if ($script:Credential) { " as $($script:Credential.UserName)" })..."
+    Write-Log "Connecting to $Computer$(if ($script:RemoteCredential) { " as $($script:RemoteCredential.UserName)" })..."
     Start-Work 'Connect' 'Connecting' $ConnectScript @($Computer)
 }
 
@@ -1297,7 +1342,7 @@ function Show-AccountDialog {
     $script:Dialog.Owner = $Window
     $script:UserBox = $script:Dialog.FindName('UserBox')
     $script:PassBox = $script:Dialog.FindName('PassBox')
-    if ($script:Credential) { $script:UserBox.Text = $script:Credential.UserName }
+    if ($script:RemoteCredential) { $script:UserBox.Text = $script:RemoteCredential.UserName }
     $script:DialogChoice = 'Cancel'
     $script:Dialog.FindName('OwnButton').Add_Click({ $script:DialogChoice = 'Own'; $script:Dialog.Close() })
     $script:Dialog.FindName('OkButton').Add_Click({
@@ -1310,16 +1355,20 @@ function Show-AccountDialog {
     [void]$script:Dialog.ShowDialog()
     $script:PassBox.Clear()
     switch ($script:DialogChoice) {
-        'Ok' { $script:Credential = $script:DialogCredential }
-        'Own' { $script:Credential = $null }
+        'Ok' { $script:RemoteCredential = $script:DialogCredential }
+        'Own' { $script:RemoteCredential = $null }
         default { return $false }
     }
     $script:DialogCredential = $null
-    $Ui.AccountButton.Content = if ($script:Credential) { "Account: $($script:Credential.UserName)" } else { 'Use another account...' }
+    $Ui.AccountButton.Content = if ($script:RemoteCredential) { "Account: $($script:RemoteCredential.UserName)" } else { 'Use another account...' }
     return $true
 }
 
 function Select-OldProfiles {
+    if (Test-ReadOnly) {
+        Show-Message "Removing profiles on this computer needs administrator rights.`n`nClick 'Restart as administrator' first." -Icon Information | Out-Null
+        return
+    }
     $Days = 0
     if (-not [int]::TryParse($Ui.DaysBox.Text.Trim(), [ref]$Days) -or $Days -lt 0) {
         Show-Message 'Type a number of days, for example 14.' -Icon Warning | Out-Null
@@ -1432,7 +1481,7 @@ $Timer.Add_Tick({
                 } else {
                     $Ui.ConnectTitle.Text = "Could not connect to $($E.Computer)"
                     if ($E.AccountProblem) {
-                        $Ui.RetryAccountButton.Content = if ($script:Credential) { "Try another account (now $($script:Credential.UserName))..." } else { 'Try another account...' }
+                        $Ui.RetryAccountButton.Content = if ($script:RemoteCredential) { "Try another account (now $($script:RemoteCredential.UserName))..." } else { 'Try another account...' }
                         $Ui.RetryAccountButton.Visibility = 'Visible'
                     }
                 }
@@ -1442,12 +1491,16 @@ $Timer.Add_Tick({
             'Listed' {
                 $script:Phase = 'Idle'
                 Write-ProfileLog $script:Listed "Profiles on $($E.Computer) ($($E.Count)):"
-                $Ui.StatusText.Text = "$($script:Note)Found $($E.Count) profiles on $(Get-TargetName). Log: $script:LogFile"
+                $Ui.StatusText.Text = if (Test-ReadOnly) { "$($script:Note)Found $($E.Count) profiles. Read-only: to remove profiles or see their sizes, click 'Restart as administrator'." }
+                                      else { "$($script:Note)Found $($E.Count) profiles on $(Get-TargetName). Log: $script:LogFile" }
                 $script:Note = ''
                 Update-Controls
             }
             'Size' {
-                foreach ($Row in $Rows) { if ($Row.Sid -eq $E.Sid) { $Row.SizeText = Format-Size $E.Size; $Row.SizeBytes = [int64]$E.Size } }
+                foreach ($Row in $Rows) {
+                    if ($Row.Sid -ne $E.Sid) { continue }
+                    if ($null -eq $E.Size) { $Row.SizeText = '-'; $Row.SizeBytes = $null } else { $Row.SizeText = Format-Size $E.Size; $Row.SizeBytes = [int64]$E.Size }
+                }
                 $Changed = $true
             }
             'DiskBefore' { $script:DiskBefore = $E }
@@ -1473,6 +1526,16 @@ $Timer.Add_Tick({
 $Ui.ConnectButton.Add_Click({ Start-Connect })
 $Ui.ComputerBox.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Start-Connect } })
 $Ui.LocalButton.Add_Click({ Set-LocalTarget })
+$Ui.AdminButton.Add_Click({
+    try {
+        Start-Relaunch -Exe $CurrentExe -Elevate
+    } catch {
+        Show-Message 'Not restarted: administrator rights were not given. You can keep looking, or work on other computers.' -Icon Information | Out-Null
+        return
+    }
+    Write-Log 'Restarting as administrator.'
+    $Window.Close()
+})
 $Ui.AccountButton.Add_Click({ if ((Show-AccountDialog) -and $Ui.ComputerBox.Text.Trim()) { Start-Connect } })
 $Ui.RetryAccountButton.Add_Click({ if (Show-AccountDialog) { Start-Connect } })
 $Ui.SelectOldButton.Add_Click({ Select-OldProfiles })
@@ -1496,7 +1559,7 @@ $Window.Add_Closing({
 })
 $Window.Add_ContentRendered({ Set-LocalTarget })
 
-Write-Log "Windows Profile Cleanup (GUI) started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME."
+Write-Log "Windows Profile Cleanup (GUI) started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME, in PowerShell $($PSVersionTable.PSVersion) ($CurrentExe)."
 $Timer.Start()
 [void]$Window.ShowDialog()
 #endregion

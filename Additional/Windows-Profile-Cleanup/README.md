@@ -12,11 +12,11 @@ It lists every user profile stored on the computer (local, domain and Microsoft 
 ## How to Run It
 
 1.  **Download** both `Run-Windows-Profile-Cleanup.bat` and `Windows-Profile-Cleanup.ps1` into the same folder. (If the `.ps1` is missing, the batch file downloads it from GitHub.)
-2.  **Double-click** `Run-Windows-Profile-Cleanup.bat` and click **Yes** on the administrator prompt.
+2.  **Double-click** `Run-Windows-Profile-Cleanup.bat`. The window opens without asking for administrator rights. To remove profiles on this computer, click **Restart as administrator** and then **Yes**. (Without administrator rights it shows this computer read-only, without the sizes of other people's folders. Other computers don't need administrator rights here at all.) Right-click the batch file and choose **Run as administrator** to skip that step.
 3.  **Pick the computer:** it starts with this one. To work on another, type its name in **Computer** and click **Connect** (see [Running on Other Computers](#running-on-other-computers)).
 4.  **Choose** the profiles to remove: tick them one by one, or set the number of days and click **Select old profiles**. Then click **Remove selected profiles** and confirm.
 
-It runs in PowerShell 7 if it is installed, otherwise in Windows PowerShell 5.1.
+The window opens in PowerShell 7 if it is installed (also if you open the `.ps1` directly, which starts Windows PowerShell 5.1), otherwise in Windows PowerShell 5.1. Add `-UseWindowsPowerShell` to always use 5.1. The log records which one ran.
 
 ## How "Last Used" Is Worked Out
 
@@ -105,6 +105,7 @@ From PowerShell you can also run the script directly, and get objects back for r
 | `-TestConnection` | With `-ComputerName`: only checks whether each computer can be reached and managed, and explains why not. |
 | `-UseSSL` | With `-ComputerName`: connects over HTTPS (TCP 5986) instead of HTTP (TCP 5985). |
 | `-LogFolder <path>` | Where to write the log. Default: `%ProgramData%\Windows-Fix-Up\Profile-Cleanup`. |
+| `-UseWindowsPowerShell` | Opens the window in Windows PowerShell 5.1 even if PowerShell 7 is installed. |
 
 Exit codes: `0` success (or nothing to do), `1` some profiles could not be fully removed, `2` invalid options or confirmation needed, `3` one or more computers could not be reached or used.
 
@@ -139,7 +140,7 @@ From the command line, computers that pass are cleaned up one after another, and
 
 ### Remote / RMM
 
-The script needs administrator rights and asks for them itself. Agents that run as `SYSTEM` already have them. Always include `-Force` when nobody is at the screen:
+From the command line, working on this computer needs administrator rights, and the script asks for them itself. Agents that run as `SYSTEM` already have them. Always include `-Force` when nobody is at the screen:
 
 ```powershell
 $Url  = 'https://raw.githubusercontent.com/bryceforsm/Windows-Fix-Up/refs/heads/main/Additional/Windows-Profile-Cleanup/Windows-Profile-Cleanup.ps1'
