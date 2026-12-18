@@ -20,41 +20,26 @@ Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if 
 > [!TIP]
 > Because it came from the internet, your browser or Windows may warn you about the file. In the browser, choose **Keep**. If a blue "Windows protected your PC" box appears, click **More info → Run anyway**. Nothing else is downloaded while it runs.
 
-### For Developers: Building the All-in-One File
+### How the One File Works
 
-`Windows-Fix-Up.bat` is generated, not edited by hand. It's a small launcher with `Windows-Fix-Up-GUI.ps1` and `Windows-Fix-Up.ps1` embedded as plain text, so anyone can read exactly what it runs. When double-clicked, it unpacks them to `%LOCALAPPDATA%\Windows-Fix-Up` and opens the GUI. Edit the `.ps1` files, then rebuild:
+`Windows-Fix-Up.bat` is the whole tool, and it's the file you edit: there is no build step. Its first line (`<# :`) is a label to cmd and the start of a comment to PowerShell, so the file is both a batch file and a PowerShell script. cmd runs the few batch lines at the top, which copy the file to `%LOCALAPPDATA%\Windows-Fix-Up\Windows-Fix-Up.ps1`, pick PowerShell 7 or 5.1, and start it. PowerShell skips those lines as a comment and runs the rest: the GUI section, then the repairs. Everything is plain text, so anyone can read exactly what it runs.
 
-```powershell
-.\tools\Build-SingleFile.ps1   # rewrites Windows-Fix-Up.bat in the repository root
-```
-
-If you forget, the **Rebuild Windows-Fix-Up.bat** GitHub Action rebuilds and commits it whenever a push to `main` changes either script. Pushing a `v*` tag also attaches it to a GitHub Release. `.gitattributes` keeps the file byte-for-byte (cmd needs its CRLF line endings).
+Two rules keep it working: the file must stay plain ASCII with CRLF line endings (`.gitattributes` stores it byte-for-byte), and the batch section must not contain `#>`. Pushing a `v*` tag attaches the file to a GitHub Release.
 
 ## How to Run This Script (Command Line)
 
-You can also run the script without the GUI by using the `Run-Windows-Fix-Up.bat` file. It automatically handles administrator elevation and PowerShell execution policies, and shows a text menu for choosing options.
+The same file runs without the GUI when you give it any switch. Open Command Prompt or PowerShell in the folder where you saved it (e.g., `cd C:\Users\YourUser\Downloads`) and run, for example:
 
-### Using the Batch File
+```shell
+.\Windows-Fix-Up.bat -Cli                                         # text menu for choosing options
+.\Windows-Fix-Up.bat -Unattended -AutoReboot -DisableBrandBloat   # no prompts
+```
 
-1.  **Download Files:** Make sure both `Run-Windows-Fix-Up.bat` and `Windows-Fix-Up.ps1` are saved in the **same folder**.
-2.  **Run the Batch File:** Double-click the `Run-Windows-Fix-Up.bat` file.
-3.  **Administrator Prompt:** A User Account Control (UAC) window will appear asking for administrative privileges. Click **Yes**.
-4.  **Follow Prompts:** The script will open in a new window and guide you through the rest of the process.
-
-### Running with Parameters (from Command Line)
-
-To use command-line parameters (like `-Unattended` or `-AutoReboot`), you must run the batch file from a Command Prompt or PowerShell terminal.
-
-1.  Open Command Prompt or PowerShell.
-2.  Navigate to the directory where you saved the files (e.g., `cd C:\Users\YourUser\Downloads`).
-3.  Run the batch file with your desired parameters. For example:
-    ```shell
-    .\Run-Windows-Fix-Up.bat -Unattended -AutoReboot -DisableBrandBloat
-    ```
+It asks for administrator rights (click **Yes**) and runs in a new window. Logs are saved in `%LOCALAPPDATA%\Windows-Fix-Up`. Because the file is also a PowerShell script, you can save a copy as `Windows-Fix-Up.ps1` and run that from PowerShell with the same switches.
 
 ## Command-Line Parameters
 
-The script supports the following optional parameters for automation:
+Giving any of these switches runs the repairs in the console instead of opening the GUI:
 
 | Parameter | Description |
 |---|---|
@@ -73,6 +58,8 @@ The script supports the following optional parameters for automation:
 | `-CleanupNetworking` | Performs a deep cleanup of networking devices (`netcfg -d`). This removes all network adapters and requires a reboot to reinstall them. **Forces a reboot.** |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
 | `-All` | **CAUTION:** Enables all available optional parameters. |
+| `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
+| `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
 ## What the Script Does
 

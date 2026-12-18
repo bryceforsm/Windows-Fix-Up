@@ -1,6 +1,6 @@
-# Builds the all-in-one Windows-Fix-Up.bat and attaches it to a GitHub Release.
+# Attaches Windows-Fix-Up.bat (the whole tool, one file) to a GitHub Release.
 # Push a tag like v1.0.0 (git tag v1.0.0 && git push origin v1.0.0) to publish.
-# The README links to releases/latest/download/..., which always points at the newest release.
+# releases/latest/download/Windows-Fix-Up.bat always points at the newest release.
 name: Release package
 
 on:
@@ -18,9 +18,6 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build all-in-one batch file
-        run: ./tools/Build-SingleFile.ps1
 
       - name: Build zip
         # Some browsers block downloading a .bat directly; the zip is the fallback.
