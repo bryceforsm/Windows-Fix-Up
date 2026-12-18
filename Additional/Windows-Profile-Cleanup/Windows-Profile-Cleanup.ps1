@@ -50,6 +50,17 @@
     Outputs the profiles as objects (for Export-Csv, Where-Object and so on) instead of a table.
 .PARAMETER Cli
     Uses the console even when no other parameter is given.
+.PARAMETER ComputerName
+    Runs on these computers over PowerShell remoting (WinRM) instead of this one. Each computer is checked
+    first (name, ping, remoting port, WinRM, sign-in and administrator rights); when a check fails, it says why
+    and how to fix it. Each computer keeps its own log.
+.PARAMETER Credential
+    The account to connect with (an administrator on those computers). Give a user name to be asked for the
+    password: -Credential CONTOSO\admin
+.PARAMETER TestConnection
+    With -ComputerName: only runs the connection check, changes nothing.
+.PARAMETER UseSSL
+    With -ComputerName: connects over HTTPS (TCP 5986) instead of HTTP (TCP 5985).
 .PARAMETER LogFolder
     Where the log is written. Default: %ProgramData%\Windows-Fix-Up\Profile-Cleanup
 
@@ -64,6 +75,12 @@
     Removes every profile unused for 30 days, except the excluded ones, without asking.
 .EXAMPLE
     .\Windows-Profile-Cleanup.ps1 -PassThru | Export-Csv profiles.csv -NoTypeInformation
+.EXAMPLE
+    .\Windows-Profile-Cleanup.ps1 -ComputerName PC01,PC02 -TestConnection
+    Checks whether PC01 and PC02 can be managed remotely, and explains why not if they cannot.
+.EXAMPLE
+    .\Windows-Profile-Cleanup.ps1 -ComputerName PC01,PC02 -OlderThanDays 30 -Delete -Credential CONTOSO\admin
+    Shows what would be removed on both computers, asks once, then removes it.
 #>
 param(
     [switch]$List,
@@ -77,6 +94,12 @@ param(
     [switch]$IncludeSize,
     [switch]$PassThru,
     [switch]$Cli,
+    [string[]]$ComputerName,
+    [System.Management.Automation.PSCredential]
+    [System.Management.Automation.Credential()]
+    $Credential = [System.Management.Automation.PSCredential]::Empty,
+    [switch]$TestConnection,
+    [switch]$UseSSL,
     [string]$LogFolder = (Join-Path $env:ProgramData 'Windows-Fix-Up\Profile-Cleanup')
 )
 
@@ -90,6 +113,7 @@ $script:LogFile = Join-Path $LogFolder ('Profile-Cleanup_{0:yyyy-MM-dd_HH-mm-ss}
 # Lists given as "a,b" (as happens through a .bat file) become separate items.
 $User = @($User | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $Exclude = @($Exclude | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$ComputerName = @($ComputerName | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 function Write-Log([string]$Text) {
     try {
@@ -351,6 +375,150 @@ function Get-DiskSpace([string]$Path) {
                               Text = '{0} {1} free of {2}' -f $Drive, (Format-Size $Disk.FreeSpace), (Format-Size $Disk.Size) }
 }
 
+# Checks whether a computer can be managed remotely, step by step, and stops at the first step that fails
+# with why, and what to do about it. $Remote holds Credential and UseSSL for Invoke-Command. Each step is
+# reported to $OnStep (State: ok, info, why, fix), or printed when there is none.
+function Test-RemoteComputer([string]$Computer, [hashtable]$Remote = @{}, [scriptblock]$OnStep) {
+    $Port = if ($Remote.UseSSL) { 5986 } else { 5985 }
+    $Say = {
+        param($State, $Text)
+        Write-Log "  $Computer [$State] $Text"
+        if ($OnStep) { & $OnStep $State $Text; return }
+        $Color = @{ 'ok' = 'Green'; 'info' = 'DarkGray' }[$State]
+        Write-Host ('  [{0,-4}] {1}' -f $State, $Text) -ForegroundColor $Color
+    }
+    $Fail = {
+        param($Reason, $Fix)
+        Write-Log "  $Computer cannot be used. Why: $Reason Fix: $Fix"
+        if ($OnStep) { & $OnStep 'why' $Reason; & $OnStep 'fix' $Fix }
+        else {
+            Write-Host "  Why: $Reason" -ForegroundColor Red
+            Write-Host "  Fix: $Fix" -ForegroundColor Yellow
+        }
+        [PSCustomObject]@{ Computer = $Computer; Ok = $false; Reason = $Reason; Fix = $Fix }
+    }
+    if (-not $OnStep) { Write-Host ''; Write-Host "Checking $Computer..." -ForegroundColor Cyan }
+    $UseAdmin = "Use an account that is an administrator on that computer (-Credential, or 'Use another account' in the window)."
+
+    # 1. Can the name be found?
+    $Address = $null
+    $Parsed = $null
+    if ([Net.IPAddress]::TryParse($Computer, [ref]$Parsed)) {
+        $Address = $Parsed
+        & $Say 'ok' "Using the IP address $Computer"
+    } else {
+        try {
+            $All = @([Net.Dns]::GetHostAddresses($Computer))
+            $Address = @($All | Where-Object { $_.AddressFamily -eq 'InterNetwork' }) + $All | Select-Object -First 1
+        } catch { }
+        if (-not $Address) {
+            return (& $Fail "The name '$Computer' could not be found (DNS has no record of it)." 'Check the spelling, try its full name (for example pc01.contoso.com) or its IP address, and make sure you are on the same network or VPN.')
+        }
+        & $Say 'ok' "Name found: $Computer is $Address"
+    }
+
+    # 2. Ping (firewalls, on the computer or on the network in between, often block it, so on its own this
+    # proves nothing)
+    $Pinged = $false
+    try {
+        $Reply = (New-Object Net.NetworkInformation.Ping).Send($Address, 1500)
+        $Pinged = $Reply.Status -eq 'Success'
+    } catch { }
+    if ($Pinged) { & $Say 'ok' "Answers ping ($($Reply.RoundtripTime) ms)" }
+    else { & $Say 'info' 'Does not answer ping (often blocked by a firewall; only a problem if the next check fails too)' }
+
+    # 3. Is the remote management (WinRM) port open? How it fails tells where the problem is:
+    #    refused  = the computer answered "nothing here": it is reachable, but WinRM is not listening.
+    #    no reply = something dropped the connection on the way: a firewall on that computer, or a network
+    #               firewall, router access list (ACL), VLAN or VPN rule between the two computers.
+    $PortState = 'NoReply'
+    $Tcp = New-Object Net.Sockets.TcpClient
+    try {
+        $Attempt = $Tcp.BeginConnect($Address, $Port, $null, $null)
+        if ($Attempt.AsyncWaitHandle.WaitOne(3000)) {
+            try { $Tcp.EndConnect($Attempt); $PortState = 'Open' }
+            catch {
+                $Socket = $_.Exception.InnerException -as [Net.Sockets.SocketException]
+                if (-not $Socket) { $Socket = $_.Exception -as [Net.Sockets.SocketException] }
+                if ($Socket -and $Socket.SocketErrorCode -eq 'ConnectionRefused') { $PortState = 'Refused' }
+                elseif ($Socket -and $Socket.SocketErrorCode -in 'NetworkUnreachable', 'HostUnreachable') { $PortState = 'Unreachable' }
+            }
+        }
+    } catch { } finally { $Tcp.Close() }
+    $NetworkFix = "If that computer is on another network, site, VLAN or VPN, a network firewall or router access list (ACL) may block it: ask the network team to allow TCP $Port from this computer ($env:COMPUTERNAME) to it. Also check the firewall on that computer allows Windows Remote Management (Group Policy or third-party security software can block it)."
+    switch ($PortState) {
+        'Refused' {
+            return (& $Fail "It is reachable, but refused the connection on the remote management port (WinRM, TCP $Port): PowerShell remoting is not turned on there." "On that computer, in an administrator PowerShell, run: Enable-PSRemoting -Force (in a domain, a Group Policy can turn it on for all computers). If its network is set to Public, change it to Private or Domain first.")
+        }
+        'Unreachable' {
+            return (& $Fail "There is no network route to it from here (the network said it is unreachable)." "Make sure this computer is on the right network or VPN. $NetworkFix")
+        }
+        'NoReply' {
+            if (-not $Pinged) {
+                return (& $Fail "Nothing comes back from it at all: not to ping, not on the remote management port (TCP $Port). It is turned off or asleep, not on the network, or a firewall drops everything from here." "Make sure it is on and connected (or on the VPN). $NetworkFix")
+            }
+            return (& $Fail "It answers ping, but connections to the remote management port (WinRM, TCP $Port) get no reply: they are dropped on the way. That is a firewall: the one on that computer, or a network firewall or access list (ACL) between the two computers." "$NetworkFix If none of that applies, turn on remoting there: Enable-PSRemoting -Force.")
+        }
+    }
+    & $Say 'ok' "Remote management port (TCP $Port) is open"
+
+    # 4. Does WinRM answer? (an anonymous hello, no sign-in yet)
+    try {
+        if ($Remote.UseSSL) { Test-WSMan -ComputerName $Computer -UseSSL -ErrorAction Stop | Out-Null } else { Test-WSMan -ComputerName $Computer -ErrorAction Stop | Out-Null }
+        & $Say 'ok' 'WinRM answers'
+    } catch {
+        return (& $Fail "Something answers on TCP $Port, but not as WinRM: $(($_.Exception.Message -replace '\s+', ' ').Trim())" 'On that computer, run: winrm quickconfig (or restart the "Windows Remote Management" service). If it does answer locally, a proxy or a network firewall that inspects traffic may be interfering with the connection.')
+    }
+
+    # 5. Can we sign in, and as an administrator?
+    try {
+        $Info = Invoke-Command -ComputerName $Computer @Remote -ErrorAction Stop -ScriptBlock {
+            [PSCustomObject]@{
+                User      = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+                Admin     = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+                PSVersion = $PSVersionTable.PSVersion.Major
+            }
+        }
+    } catch {
+        $Message = ($_.Exception.Message -replace '\s+', ' ').Trim()
+        $Why = switch -Regex ($Message) {
+            'TrustedHosts' {
+                "This computer only signs in to computers it can verify through a domain (Kerberos). '$Computer' is in a workgroup or another domain, or was given as an IP address."
+                "Use its full domain name if it has one. Otherwise, in an administrator PowerShell on this computer, run: Set-Item WSMan:\localhost\Client\TrustedHosts -Value '$Computer' -Concatenate -Force, and use an account on that computer (-Credential, or 'Use another account' in the window)."
+                break
+            }
+            'user name or password is incorrect|logon failure|unknown user name' {
+                'The user name or password was not accepted.'
+                'Check the account and password (for a local account on that computer, write it as COMPUTERNAME\user).'
+                break
+            }
+            'Access is denied|AccessDenied' {
+                'The account was refused: remote management needs an account that is an administrator on that computer.'
+                "$UseAdmin Note: local accounts other than the built-in Administrator are blocked over the network unless that computer allows it (LocalAccountTokenFilterPolicy); a domain admin account avoids this."
+                break
+            }
+            'Kerberos|0x80090322|0x8009030e|0x80090311|SPN' {
+                "Kerberos could not verify the computer: $Message"
+                "Use its real full name (not an alias), make sure both computers' clocks are within 5 minutes of each other, and that it can reach a domain controller. If it was rebuilt or renamed, it may need to rejoin the domain."
+                break
+            }
+            default {
+                "Signing in failed: $Message"
+                'See: Get-Help about_Remote_Troubleshooting'
+            }
+        }
+        return (& $Fail $Why[0] $Why[1])
+    }
+    if (-not $Info.Admin) {
+        return (& $Fail "Signed in as $($Info.User), but that account is not an administrator on $Computer, so it cannot read or remove other people's profiles." $UseAdmin)
+    }
+    if ($Info.PSVersion -lt 5) {
+        return (& $Fail "It has PowerShell $($Info.PSVersion), which is too old." 'Install Windows Management Framework 5.1 on that computer.')
+    }
+    & $Say 'ok' "Signed in as $($Info.User) (administrator), PowerShell $($Info.PSVersion)"
+    return [PSCustomObject]@{ Computer = $Computer; Ok = $true; Reason = ''; Fix = ''; User = $Info.User }
+}
+
 function Write-ProfileLog($Profiles, [string]$Heading) {
     Write-Log $Heading
     foreach ($P in $Profiles) {
@@ -364,6 +532,98 @@ function Write-ProfileLog($Profiles, [string]$Heading) {
 $GuiMode = -not $Cli -and @($PSBoundParameters.Keys | Where-Object { $_ -ne 'LogFolder' }).Count -eq 0
 
 #region ============================ Console ============================
+if (-not $GuiMode -and $ComputerName) {
+    # Remote computers: check each one, then send this script there over PowerShell remoting and run it.
+    # This computer needs no administrator rights for that; the account used must be an admin over there.
+    if ($Delete -and $OlderThanDays -lt 0 -and -not $User) {
+        Write-Error 'Choose which profiles to remove with -OlderThanDays and/or -User.'
+        exit 2
+    }
+    $Remote = @{}
+    if ($Credential -and $Credential -ne [System.Management.Automation.PSCredential]::Empty) { $Remote.Credential = $Credential }
+    if ($UseSSL) { $Remote.UseSSL = $true }
+
+    # Writes this script to a temporary file over there and runs it with the same options.
+    # (A file, so that "exit" ends only the script and its exit code comes back.)
+    $ScriptText = [IO.File]::ReadAllText($PSCommandPath)
+    $RemoteBlock = {
+        param($Text, $Options)
+        $File = Join-Path $env:TEMP ('Windows-Profile-Cleanup-{0}.ps1' -f [guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllText($File, $Text, (New-Object Text.UTF8Encoding $true))
+        try {
+            try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction Stop } catch { }
+            $global:LASTEXITCODE = 0
+            & $File @Options
+            [PSCustomObject]@{ RemoteExitCode = $LASTEXITCODE }
+        } finally {
+            Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+        }
+    }
+    function Invoke-RemoteCleanup([string]$Computer, [hashtable]$Options) {
+        Write-Host ''
+        Write-Host "==================== $Computer ====================" -ForegroundColor Cyan
+        try {
+            $Output = @(Invoke-Command -ComputerName $Computer @Remote -ScriptBlock $RemoteBlock -ArgumentList $ScriptText, $Options -ErrorAction Stop)
+        } catch {
+            Write-Host "Could not run on ${Computer}: $(($_.Exception.Message -replace '\s+', ' ').Trim())" -ForegroundColor Red
+            Write-Log "$Computer failed to run: $($_.Exception.Message)"
+            return 3
+        }
+        $Code = ($Output | Where-Object { $_.PSObject.Properties['RemoteExitCode'] } | Select-Object -Last 1).RemoteExitCode
+        $script:RemoteObjects += @($Output | Where-Object { -not $_.PSObject.Properties['RemoteExitCode'] })
+        Write-Log "$Computer finished with exit code $Code."
+        return [int]$Code
+    }
+
+    Write-Log "Windows Profile Cleanup (remote) started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME for: $($ComputerName -join ', ')"
+    $Checks = @(foreach ($Computer in $ComputerName) { Test-RemoteComputer $Computer $Remote })
+    $Ready = @($Checks | Where-Object Ok | ForEach-Object Computer)
+    if ($TestConnection -or -not $Ready) {
+        Write-Host ''
+        Write-Host "$($Ready.Count) of $($ComputerName.Count) computer(s) can be managed remotely." -ForegroundColor $(if ($Ready.Count -eq $ComputerName.Count) { 'Green' } else { 'Yellow' })
+        exit $(if ($Ready.Count -eq $ComputerName.Count) { 0 } else { 3 })
+    }
+
+    # The same options over there, in the console, minus the ones that only mean something here.
+    $Options = @{ Cli = $true }
+    foreach ($Name in $PSBoundParameters.Keys) {
+        if ($Name -in 'ComputerName', 'Credential', 'TestConnection', 'UseSSL', 'LogFolder', 'Cli') { continue }
+        $Value = $PSBoundParameters[$Name]
+        if ($Value -is [switch]) { $Value = $Value.IsPresent }
+        $Options[$Name] = $Value
+    }
+    if ($User) { $Options.User = $User }
+    if ($Exclude) { $Options.Exclude = $Exclude }
+    $script:RemoteObjects = @()
+
+    # Nobody can answer a question over there: preview everywhere first, then ask once here.
+    if ($Delete -and -not $Force) {
+        if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) {
+            Write-Error 'Add -Force to remove profiles without being asked (nobody is here to confirm).'
+            exit 2
+        }
+        $Preview = $Options.Clone(); $Preview.Remove('Delete'); $Preview.Remove('PassThru')
+        foreach ($Computer in $Ready) { [void](Invoke-RemoteCleanup $Computer $Preview) }
+        Write-Host ''
+        Write-Host "This permanently removes the profiles marked [x] above on $($Ready.Count) computer(s). The user accounts are not deleted." -ForegroundColor Yellow
+        if ((Read-Host 'Type DELETE to continue') -cne 'DELETE') { Write-Host 'Cancelled. Nothing was removed.'; Write-Log 'Cancelled at the confirmation.'; exit 0 }
+        $Options.Force = $true
+    }
+
+    $Results = foreach ($Computer in $Ready) { [PSCustomObject]@{ Computer = $Computer; ExitCode = (Invoke-RemoteCleanup $Computer $Options) } }
+    Write-Host ''
+    Write-Host 'Summary' -ForegroundColor Cyan
+    $Meaning = @{ 0 = 'done'; 1 = 'some profiles could not be fully removed'; 2 = 'invalid options'; 3 = 'could not run there' }
+    foreach ($Check in $Checks | Where-Object { -not $_.Ok }) { Write-Host "  $($Check.Computer): not reachable - $($Check.Reason)" -ForegroundColor Red }
+    foreach ($R in $Results) {
+        Write-Host "  $($R.Computer): $($Meaning[$R.ExitCode])" -ForegroundColor $(if ($R.ExitCode -eq 0) { 'Green' } else { 'Yellow' })
+    }
+    Write-Host "Each computer keeps its own log in %ProgramData%\Windows-Fix-Up\Profile-Cleanup. This computer's log: $script:LogFile"
+    if ($PassThru) { $script:RemoteObjects }
+    $Worst = @($Results | ForEach-Object ExitCode) + @(if ($Checks | Where-Object { -not $_.Ok }) { 3 }) | Sort-Object -Descending | Select-Object -First 1
+    exit [int]$Worst
+}
+
 if (-not $GuiMode) {
     if (-not $IsAdmin) {
         # Reopen as administrator with the same options, in a window that stays open to show the result.
@@ -560,7 +820,7 @@ namespace ProfileCleanupGui {
 [xml]$Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Profile Cleanup" Width="1180" Height="760" MinWidth="900" MinHeight="520"
+        Title="Windows Profile Cleanup" Width="1180" Height="820" MinWidth="900" MinHeight="520"
         WindowStartupLocation="CenterScreen" Background="#F1F4F8"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
@@ -677,9 +937,24 @@ namespace ProfileCleanupGui {
     <Grid Grid.Row="1" Margin="20,16,20,0">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
-      <Border Grid.Row="0" Style="{StaticResource Card}" Margin="0,0,0,12">
+      <Border Grid.Row="0" Style="{StaticResource Card}" Margin="0,0,0,12" Padding="18,10">
+        <DockPanel>
+          <TextBlock x:Name="TargetText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#5F6670" FontSize="12"
+                     TextTrimming="CharacterEllipsis" MaxWidth="380" Margin="12,0,0,0"/>
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="Computer" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBox x:Name="ComputerBox" Width="230" Margin="10,0,0,0" Padding="4,4" VerticalAlignment="Center"
+                     ToolTip="Empty for this computer. Otherwise a computer name or IP address, then Connect."/>
+            <Button x:Name="ConnectButton" Content="Connect"/>
+            <Button x:Name="AccountButton" Content="Use another account..."/>
+            <Button x:Name="LocalButton" Content="This computer"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12">
         <DockPanel>
           <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
             <TextBlock x:Name="DiskText" Foreground="#5F6670" FontSize="12" HorizontalAlignment="Right" Margin="0,0,0,4"/>
@@ -702,7 +977,8 @@ namespace ProfileCleanupGui {
           </StackPanel>
         </DockPanel>
       </Border>
-      <Border Grid.Row="1" Style="{StaticResource Card}" Padding="4">
+      <Border Grid.Row="2" Style="{StaticResource Card}" Padding="4">
+        <Grid>
         <DataGrid x:Name="Grid" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EEF0F3"
                   BorderThickness="0" Background="White" RowBackground="White" SelectionMode="Single"
@@ -726,6 +1002,15 @@ namespace ProfileCleanupGui {
             <DataGridTextColumn Header="Notes" Binding="{Binding Status}" IsReadOnly="True" Width="*" MinWidth="150" ElementStyle="{StaticResource Cell}"/>
           </DataGrid.Columns>
         </DataGrid>
+        <ScrollViewer x:Name="ConnectPanel" Visibility="Collapsed" Background="White" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="22,16">
+            <TextBlock x:Name="ConnectTitle" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10"/>
+            <StackPanel x:Name="ConnectSteps"/>
+            <TextBlock x:Name="ConnectWhy" TextWrapping="Wrap" Foreground="#B42318" FontWeight="SemiBold" Margin="0,14,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="ConnectFix" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+        </ScrollViewer>
+        </Grid>
       </Border>
     </Grid>
 
@@ -747,16 +1032,144 @@ $Ui.EngineBadge.Text = if ($IsPwsh) { "PowerShell $($PSVersionTable.PSVersion.Ma
 
 $Rows = New-Object 'System.Collections.ObjectModel.ObservableCollection[ProfileCleanupGui.ProfileRow]'
 $Ui.Grid.ItemsSource = $Rows
-$script:Busy = $false
-$script:SizeJob = $null
-$script:DeleteJob = $null
-$script:Work = [hashtable]::Synchronized(@{ Stop = $false; Sizes = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'); Results = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]') })
+$script:Job = $null
+$script:JobKind = ''
+$script:Phase = 'Idle'          # Connecting, Loading, Removing or Idle
+$script:Credential = $null      # another account for remote computers, or $null for your own
+$script:Listed = @()
+$script:JobError = $null
+$script:Note = ''
+# Shared with the background work: which computer ('' = this one), how to connect, and what comes back.
+$script:Work = [hashtable]::Synchronized(@{ Computer = ''; User = $null; Remote = @{}; Code = ''; Events = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]') })
 
-function Update-DiskText {
-    $script:ProfileRoot = try { (Get-ProfileFolderRules).Root } catch { Split-Path $env:PUBLIC }
-    $Disk = Get-DiskSpace $script:ProfileRoot
-    $Ui.DiskText.Text = if ($Disk) { "Disk $($Disk.Text)" } else { '' }
-    return $Disk
+# The functions that do the work, as text, sent to a remote computer with each request. Over there, the
+# log goes to that computer's own log folder.
+$WorkFunctions = 'Write-Log', 'Format-Size', 'ConvertFrom-FileTimeParts', 'Get-FolderSize', 'Get-ProfileList', 'Remove-UserProfile',
+    'Get-ProfileFolderRules', 'Test-OrphanedFolder', 'Get-OrphanedFolder', 'Remove-OrphanedFolder', 'Remove-ProfileItem', 'Get-DiskSpace'
+$script:Work.Code = (@(
+    "`$ProfileListKey = '$ProfileListKey'"
+    "`$script:LogFile = Join-Path `$env:ProgramData ('Windows-Fix-Up\Profile-Cleanup\Profile-Cleanup_{0:yyyy-MM-dd_HH-mm-ss}.log' -f (Get-Date))"
+) + @($WorkFunctions | ForEach-Object { "function $_ {$((Get-Command $_).Definition)}" })) -join "`n"
+
+# Runs a piece of work ($Body, with $Arguments) on the chosen computer: here, or over PowerShell remoting.
+# Results stream back as they are produced.
+$InvokeOnTarget = @'
+function Invoke-OnTarget([string]$Body, [object[]]$Arguments = @()) {
+    if (-not $Work.Computer) { & ([scriptblock]::Create($Body)) @Arguments; return }
+    $Remote = $Work.Remote
+    Invoke-Command -ComputerName $Work.Computer @Remote -ErrorAction Stop -ArgumentList $Work.Code, $Body, $Arguments -ScriptBlock {
+        param($Code, $Body, $Arguments)
+        . ([scriptblock]::Create($Code))
+        $Arguments = @($Arguments)
+        & ([scriptblock]::Create($Body)) @Arguments
+    }
+}
+'@
+
+# The work itself. Everything comes back as flat objects with a Type (remoting keeps only one level).
+$LoadBody = @'
+$Rules = Get-ProfileFolderRules
+$Disk = Get-DiskSpace $Rules.Root
+if ($Disk) { [PSCustomObject]@{ Type = 'Disk'; Drive = $Disk.Drive; Free = $Disk.Free; Size = $Disk.Size; Text = $Disk.Text } }
+$Profiles = @(Get-ProfileList)
+foreach ($P in $Profiles) { $P | Add-Member -NotePropertyName Type -NotePropertyValue 'Profile' -PassThru }
+[PSCustomObject]@{ Type = 'Listed'; Count = $Profiles.Count; Computer = $env:COMPUTERNAME }
+foreach ($P in $Profiles) { [PSCustomObject]@{ Type = 'Size'; Sid = $P.Sid; Size = (Get-FolderSize $P.Folder) } }
+'@
+$RemoveBody = @'
+param([string]$List)
+if ($PSSenderInfo) { Write-Log "Windows Profile Cleanup: removal requested over remote management by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) (GUI)." }
+$Rules = Get-ProfileFolderRules
+$Before = Get-DiskSpace $Rules.Root
+if ($Before) {
+    Write-Log "Disk before: $($Before.Text)"
+    [PSCustomObject]@{ Type = 'DiskBefore'; Drive = $Before.Drive; Free = $Before.Free; Size = $Before.Size; Text = $Before.Text }
+}
+foreach ($Line in @($List -split "`n" | Where-Object { $_ })) {
+    $Id, $Name, $Folder = $Line -split "`t"
+    [PSCustomObject]@{ Type = 'Started'; Sid = $Id }
+    $R = Remove-ProfileItem $Id
+    Write-Log "Remove $Name [$Id] ${Folder}: $($R.Result).$(if ($R.Message -ne 'Removed.') { ' ' + $R.Message })"
+    [PSCustomObject]@{ Type = 'Result'; Sid = $Id; Name = $Name; Result = $R.Result; Message = $R.Message }
+}
+$After = Get-DiskSpace $Rules.Root
+if ($After) {
+    Write-Log "Disk after: $($After.Text)"
+    [PSCustomObject]@{ Type = 'DiskAfter'; Drive = $After.Drive; Free = $After.Free; Size = $After.Size; Text = $After.Text }
+}
+'@
+$RunScript = @'
+try {
+    Invoke-OnTarget $Items[0] $Items[1] | ForEach-Object {
+        # Removals on another computer are also written to this computer's log.
+        if ($Work.Computer -and $_.Type -eq 'Result') { Write-Log "[$($Work.Computer)] Remove $($_.Name) [$($_.Sid)]: $($_.Result). $($_.Message)" }
+        $Work.Events.Enqueue($_)
+    }
+} catch {
+    $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Error'; Message = ($_.Exception.Message -replace '\s+', ' ').Trim() })
+}
+$Work.Events.Enqueue([PSCustomObject]@{ Type = 'JobDone' })
+'@
+$ConnectScript = @'
+try {
+    $Result = Test-RemoteComputer $Items[0] $Work.Remote -OnStep { param($State, $Text) $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Step'; State = $State; Text = $Text }) }
+    $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Checked'; Computer = $Items[0]; Ok = $Result.Ok; User = $Result.User })
+} catch {
+    $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Step'; State = 'why'; Text = "The check itself failed: $($_.Exception.Message)" })
+    $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Checked'; Computer = $Items[0]; Ok = $false })
+}
+$Work.Events.Enqueue([PSCustomObject]@{ Type = 'JobDone' })
+'@
+
+# A background PowerShell with the functions above, $Work and $Items, so the window never freezes.
+# (param() has to come first in a script, so it is added here, before the functions.)
+function Start-Background([string]$Script, [object[]]$Items) {
+    $Functions = foreach ($Name in $WorkFunctions + 'Test-RemoteComputer') { "function $Name {$((Get-Command $Name).Definition)}" }
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [powershell]::Create()
+    $Shell.Runspace = $Runspace
+    $Prelude = "`$ProfileListKey = '$ProfileListKey'`n`$script:LogFile = '$($script:LogFile -replace "'", "''")'`n"
+    [void]$Shell.AddScript("param(`$Work, `$Items)`n" + $Prelude + ($Functions -join "`n") + "`n" + $InvokeOnTarget + "`n" + $Script)
+    [void]$Shell.AddArgument($script:Work)
+    [void]$Shell.AddArgument($Items)
+    return @{ Shell = $Shell; Runspace = $Runspace; Handle = $Shell.BeginInvoke() }
+}
+function Stop-Background($Job) {
+    if (-not $Job) { return }
+    try { $Job.Shell.Stop() } catch { }
+    try { $Job.Shell.Dispose(); $Job.Runspace.Dispose() } catch { }
+}
+# One piece of work at a time: starting one stops the one before (for example sizes still being measured).
+function Start-Work([string]$Kind, [string]$Phase, [string]$Script, [object[]]$Items) {
+    Stop-Background $script:Job
+    $script:Work.Events = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    $script:JobKind = $Kind
+    $script:JobError = $null
+    $script:Phase = $Phase
+    $script:Job = Start-Background $Script $Items
+    Update-Controls
+}
+
+function Get-TargetName { if ($script:Work.Computer) { $script:Work.Computer } else { 'this computer' } }
+
+function Update-Controls {
+    $Working = $script:Phase -ne 'Idle'
+    $ListShown = $Ui.ConnectPanel.Visibility -ne 'Visible'
+    foreach ($Name in 'ConnectButton', 'AccountButton', 'LocalButton', 'ComputerBox') { $Ui[$Name].IsEnabled = -not $Working }
+    foreach ($Name in 'SelectOldButton', 'SelectNoneButton', 'RefreshButton', 'DaysBox', 'IncludeOrphansBox') { $Ui[$Name].IsEnabled = -not $Working -and $ListShown }
+    $Ui.Grid.IsReadOnly = $script:Phase -eq 'Removing'
+    $Window.Cursor = if ($script:Phase -in 'Connecting', 'Loading') { [System.Windows.Input.Cursors]::AppStarting } else { $null }
+    Update-Summary
+}
+
+function Update-TargetText([string]$Text) {
+    if (-not $Text) {
+        $Text = if ($script:Work.Computer) { "Showing $($script:Work.Computer)$(if ($script:Work.User) { " (signed in as $($script:Work.User))" })" }
+                else { "Showing this computer ($env:COMPUTERNAME)" }
+    }
+    $Ui.TargetText.Text = $Text
+    $Window.Title = "Windows Profile Cleanup - $(if ($script:Work.Computer) { $script:Work.Computer } else { $env:COMPUTERNAME })"
 }
 
 function Update-Summary {
@@ -767,68 +1180,138 @@ function Update-Summary {
     $Ui.SizeNote.Text = if ($Selected.Count -eq 0) { '' }
         elseif ($Known.Count -eq $Selected.Count) { "Frees about $(Format-Size (($Known | Measure-Object SizeBytes -Sum).Sum))" }
         else { 'Measuring sizes...' }
-    $Ui.DeleteButton.IsEnabled = $Selected.Count -gt 0 -and -not $script:Busy
+    $Ui.DeleteButton.IsEnabled = $Selected.Count -gt 0 -and $script:Phase -eq 'Idle' -and $Ui.ConnectPanel.Visibility -ne 'Visible'
     $Ui.DeleteButton.Content = if ($Selected.Count) { "Remove $($Selected.Count) selected profile$(if ($Selected.Count -ne 1) { 's' })" } else { 'Remove selected profiles' }
 }
 
-# A background PowerShell that runs $Script with the shared functions above, the $Work table and $Items.
-# (param() has to come first in a script, so it is added here, before the shared functions.)
-function Start-Background([string]$Script, [object[]]$Arguments) {
-    $Functions = foreach ($Name in 'Get-FolderSize', 'Remove-UserProfile', 'Get-ProfileFolderRules', 'Test-OrphanedFolder', 'Remove-OrphanedFolder', 'Remove-ProfileItem', 'Write-Log') { "function $Name {$((Get-Command $Name).Definition)}" }
-    $Runspace = [runspacefactory]::CreateRunspace()
-    $Runspace.Open()
-    $Shell = [powershell]::Create()
-    $Shell.Runspace = $Runspace
-    $Prelude = "`$ProfileListKey = '$ProfileListKey'`n`$script:LogFile = '$($script:LogFile -replace "'", "''")'`n"
-    [void]$Shell.AddScript("param(`$Work, `$Items)`n" + $Prelude + ($Functions -join "`n") + "`n" + $Script)
-    foreach ($A in $Arguments) { [void]$Shell.AddArgument($A) }
-    return @{ Shell = $Shell; Runspace = $Runspace; Handle = $Shell.BeginInvoke() }
+function Show-ConnectPanel([string]$Title) {
+    $Ui.ConnectTitle.Text = $Title
+    $Ui.ConnectSteps.Children.Clear()
+    $Ui.ConnectWhy.Visibility = 'Collapsed'
+    $Ui.ConnectFix.Visibility = 'Collapsed'
+    $Ui.ConnectPanel.Visibility = 'Visible'
 }
-function Stop-Background($Job) {
-    if (-not $Job) { return }
-    try { $Job.Shell.Stop() } catch { }
-    try { $Job.Shell.Dispose(); $Job.Runspace.Dispose() } catch { }
+function Add-ConnectStep([string]$State, [string]$Text) {
+    $Look = if ($State -eq 'ok') { @([char]0xE73E, '#107C10') } else { @([char]0xE946, '#6B7280') }
+    $Line = New-Object System.Windows.Controls.DockPanel
+    $Line.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+    $Icon = New-Object System.Windows.Controls.TextBlock
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
+    $Icon.Text = $Look[0]
+    $Icon.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($Look[1])
+    $Icon.Width = 24
+    $Icon.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+    [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
+    $Label = New-Object System.Windows.Controls.TextBlock
+    $Label.Text = $Text
+    $Label.TextWrapping = 'Wrap'
+    if ($State -ne 'ok') { $Label.Foreground = $Icon.Foreground }
+    [void]$Line.Children.Add($Icon)
+    [void]$Line.Children.Add($Label)
+    [void]$Ui.ConnectSteps.Children.Add($Line)
+}
+
+function Add-ProfileRow($P) {
+    $Row = New-Object ProfileCleanupGui.ProfileRow
+    $Row.Sid = $P.Sid; $Row.UserName = $P.UserName; $Row.AccountType = $P.AccountType; $Row.Folder = $P.Folder
+    $Row.CanDelete = [bool]$P.CanDelete; $Row.Source = $P.LastUsedSource
+    if ($P.LastUsed) {
+        $When = [datetime]$P.LastUsed
+        $Row.LastUsed = $When; $Row.LastUsedText = $When.ToString('yyyy-MM-dd HH:mm')
+        if ($null -ne $P.DaysUnused) { $Row.DaysUnused = [int]$P.DaysUnused }
+    } else { $Row.LastUsedText = 'unknown' }
+    $Row.Status = (@($P.Protected, $P.Notes) | Where-Object { $_ }) -join '; '
+    $Row.add_PropertyChanged({ param($s, $e) if ($e.PropertyName -in 'Selected', 'SizeBytes') { Update-Summary } })
+    # Longest unused first; unknown dates last.
+    $Key = if ($null -ne $Row.DaysUnused) { $Row.DaysUnused } else { -1 }
+    $Index = 0
+    while ($Index -lt $Rows.Count -and $(if ($null -ne $Rows[$Index].DaysUnused) { $Rows[$Index].DaysUnused } else { -1 }) -ge $Key) { $Index++ }
+    $Rows.Insert($Index, $Row)
 }
 
 function Update-ProfileList {
-    $script:Work.Stop = $true
-    Stop-Background $script:SizeJob
-    $script:Work.Stop = $false
-    $script:Work.Sizes = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
-    $Window.Cursor = [System.Windows.Input.Cursors]::Wait
-    $Ui.StatusText.Text = 'Reading the profiles on this computer...'
-    [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
     $Rows.Clear()
-    try {
-        $Profiles = @(Get-ProfileList | Sort-Object @{ Expression = { if ($null -ne $_.DaysUnused) { $_.DaysUnused } else { -1 } }; Descending = $true }, UserName)
-    } catch {
-        $Profiles = @()
-        Show-Message "Could not read the profiles: $($_.Exception.Message)" -Icon Error | Out-Null
-    }
-    Write-ProfileLog $Profiles "Profiles on this computer ($($Profiles.Count)):"
-    foreach ($P in $Profiles) {
-        $Row = New-Object ProfileCleanupGui.ProfileRow
-        $Row.Sid = $P.Sid; $Row.UserName = $P.UserName; $Row.AccountType = $P.AccountType; $Row.Folder = $P.Folder
-        $Row.CanDelete = $P.CanDelete; $Row.Source = $P.LastUsedSource
-        if ($P.LastUsed) { $Row.LastUsed = $P.LastUsed; $Row.LastUsedText = $P.LastUsed.ToString('yyyy-MM-dd HH:mm'); $Row.DaysUnused = $P.DaysUnused }
-        else { $Row.LastUsedText = 'unknown' }
-        $Row.Status = (@($P.Protected, $P.Notes) | Where-Object { $_ }) -join '; '
-        $Row.add_PropertyChanged({ param($s, $e) if ($e.PropertyName -in 'Selected', 'SizeBytes') { Update-Summary } })
-        $Rows.Add($Row)
-    }
-    $Window.Cursor = $null
-    $Ui.StatusText.Text = "Found $($Profiles.Count) profiles. Log: $script:LogFile"
-    Update-DiskText
-    Update-Summary
-
-    # Measure sizes in the background; the timer below fills them in as they arrive.
-    $Jobs = @($Profiles | ForEach-Object { [PSCustomObject]@{ Sid = $_.Sid; Folder = $_.Folder } })
-    $script:SizeJob = Start-Background -Script @'
-foreach ($J in $Items) {
-    if ($Work.Stop) { break }
-    $Work.Sizes.Enqueue([PSCustomObject]@{ Sid = $J.Sid; Size = (Get-FolderSize $J.Folder) })
+    $script:Listed = @()
+    $Ui.ConnectPanel.Visibility = 'Collapsed'
+    $Ui.DiskText.Text = ''
+    $Ui.StatusText.Text = "Reading the profiles on $(Get-TargetName)..."
+    Update-TargetText
+    Start-Work 'Load' 'Loading' $RunScript @($LoadBody, @())
 }
-'@ -Arguments @($script:Work, $Jobs)
+
+function Set-LocalTarget {
+    $script:Work.Computer = ''
+    $script:Work.Remote = @{}
+    $script:Work.User = $null
+    $Ui.ComputerBox.Text = ''
+    Update-ProfileList
+}
+
+function Start-Connect {
+    $Computer = $Ui.ComputerBox.Text.Trim()
+    if (-not $Computer -or $Computer -in '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) { Set-LocalTarget; return }
+    $Remote = @{}
+    if ($script:Credential) { $Remote.Credential = $script:Credential }
+    $script:Work.Remote = $Remote
+    $script:Work.Computer = ''      # nothing is shown or removed until the check passes
+    $script:Work.User = $null
+    $Rows.Clear()
+    $Ui.DiskText.Text = ''
+    Show-ConnectPanel "Checking $Computer..."
+    Update-TargetText "Connecting to $Computer..."
+    $Ui.StatusText.Text = "Checking whether $Computer can be managed remotely..."
+    Write-Log "Connecting to $Computer$(if ($script:Credential) { " as $($script:Credential.UserName)" })..."
+    Start-Work 'Connect' 'Connecting' $ConnectScript @($Computer)
+}
+
+# A small sign-in window (Get-Credential would ask in the hidden console in PowerShell 7).
+function Show-AccountDialog {
+    [xml]$DialogXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Account for other computers" Width="440" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8" FontFamily="Segoe UI" FontSize="13">
+  <StackPanel Margin="22,18">
+    <TextBlock TextWrapping="Wrap" Foreground="#5F6670"
+               Text="The account used to connect to other computers. It must be an administrator on them. For a local account on that computer, type COMPUTERNAME\user."/>
+    <TextBlock Text="User name" Margin="0,14,0,4"/>
+    <TextBox x:Name="UserBox" Padding="4,4"/>
+    <TextBlock Text="Password" Margin="0,10,0,4"/>
+    <PasswordBox x:Name="PassBox" Padding="4,4"/>
+    <DockPanel Margin="0,20,0,0">
+      <Button x:Name="OwnButton" DockPanel.Dock="Left" Content="Use my own account" Padding="12,6"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="OkButton" Content="OK" IsDefault="True" Padding="22,6" Margin="0,0,8,0"/>
+        <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" Padding="14,6"/>
+      </StackPanel>
+    </DockPanel>
+  </StackPanel>
+</Window>
+'@
+    $script:Dialog = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $DialogXaml))
+    $script:Dialog.Owner = $Window
+    $script:UserBox = $script:Dialog.FindName('UserBox')
+    $script:PassBox = $script:Dialog.FindName('PassBox')
+    if ($script:Credential) { $script:UserBox.Text = $script:Credential.UserName }
+    $script:DialogChoice = 'Cancel'
+    $script:Dialog.FindName('OwnButton').Add_Click({ $script:DialogChoice = 'Own'; $script:Dialog.Close() })
+    $script:Dialog.FindName('OkButton').Add_Click({
+        if (-not $script:UserBox.Text.Trim()) { Show-Message 'Type a user name, for example CONTOSO\admin.' -Icon Warning | Out-Null; return }
+        $script:DialogChoice = 'Ok'
+        $script:DialogCredential = New-Object System.Management.Automation.PSCredential ($script:UserBox.Text.Trim(), $script:PassBox.SecurePassword.Copy())
+        $script:Dialog.Close()
+    })
+    $script:Dialog.Add_ContentRendered({ [void]$script:UserBox.Focus() })
+    [void]$script:Dialog.ShowDialog()
+    $script:PassBox.Clear()
+    switch ($script:DialogChoice) {
+        'Ok' { $script:Credential = $script:DialogCredential }
+        'Own' { $script:Credential = $null }
+        default { return $false }
+    }
+    $script:DialogCredential = $null
+    $Ui.AccountButton.Content = if ($script:Credential) { "Account: $($script:Credential.UserName)" } else { 'Use another account...' }
+    return $true
 }
 
 function Select-OldProfiles {
@@ -849,85 +1332,139 @@ function Select-OldProfiles {
 function Start-Removal {
     $Selected = @($Rows | Where-Object Selected)
     if (-not $Selected) { return }
+    $Target = Get-TargetName
     $Names = ($Selected | Select-Object -First 12 | ForEach-Object { "  - $($_.UserName)  ($($_.LastUsedText))" }) -join "`n"
     if ($Selected.Count -gt 12) { $Names += "`n  ...and $($Selected.Count - 12) more" }
     $Known = @($Selected | Where-Object { $null -ne $_.SizeBytes })
     $Frees = if ($Known.Count -eq $Selected.Count) { " This frees about $(Format-Size (($Known | Measure-Object SizeBytes -Sum).Sum))." } else { '' }
-    $Answer = Show-Message ("Remove $($Selected.Count) profile(s) from this computer?`n`n$Names`n`n" +
-        "Their documents, desktop, downloads, settings and app data on this computer are deleted permanently.$Frees " +
+    $Answer = Show-Message ("Remove $($Selected.Count) profile(s) from $(if ($script:Work.Computer) { $Target.ToUpper() } else { $Target })?`n`n$Names`n`n" +
+        "Their documents, desktop, downloads, settings and app data on that computer are deleted permanently.$Frees " +
         "The user accounts are not deleted: if they sign in again, they start with a fresh profile.") -Buttons 'YesNo' -Icon Warning
     if ($Answer -ne 'Yes') { return }
 
-    $script:Busy = $true
-    foreach ($B in 'SelectOldButton', 'SelectNoneButton', 'RefreshButton', 'DeleteButton') { $Ui[$B].IsEnabled = $false }
-    $Ui.Grid.IsReadOnly = $true
     $Ui.Progress.Visibility = 'Visible'; $Ui.Progress.Value = 0; $Ui.Progress.Maximum = $Selected.Count
     foreach ($Row in $Selected) { $Row.Status = 'Waiting to be removed...' }
-    Write-Log "Removing $($Selected.Count) profile(s), chosen in the GUI by $([Security.Principal.WindowsIdentity]::GetCurrent().Name)."
-    $script:DiskBefore = Update-DiskText
-    if ($script:DiskBefore) { Write-Log "Disk before: $($script:DiskBefore.Text)" }
-    $script:Work.Results = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
-    $Targets = @($Selected | ForEach-Object { [PSCustomObject]@{ Sid = $_.Sid; UserName = $_.UserName; Folder = $_.Folder } })
-    $script:DeleteJob = Start-Background -Script @'
-foreach ($T in $Items) {
-    $Work.Results.Enqueue([PSCustomObject]@{ Sid = $T.Sid; Result = 'Started'; Message = '' })
-    $R = Remove-ProfileItem $T.Sid
-    Write-Log "Remove $($T.UserName) [$($T.Sid)] $($T.Folder): $($R.Result).$(if ($R.Message -ne 'Removed.') { ' ' + $R.Message })"
-    $Work.Results.Enqueue($R)
-}
-$Work.Results.Enqueue([PSCustomObject]@{ Sid = ''; Result = 'AllDone'; Message = '' })
-'@ -Arguments @($script:Work, $Targets)
+    Write-Log "Removing $($Selected.Count) profile(s) on $Target, chosen in the GUI by $([Security.Principal.WindowsIdentity]::GetCurrent().Name)."
+    $script:DiskBefore = $null; $script:DiskAfter = $null
+    $List = ($Selected | ForEach-Object { "$($_.Sid)`t$($_.UserName)`t$($_.Folder)" }) -join "`n"
+    Start-Work 'Remove' 'Removing' $RunScript @($RemoveBody, @($List))
 }
 
 function Complete-Removal {
-    Stop-Background $script:DeleteJob
-    $script:DeleteJob = $null
-    $script:Busy = $false
     $Ui.Progress.Visibility = 'Collapsed'
-    $Ui.Grid.IsReadOnly = $false
-    foreach ($B in 'SelectOldButton', 'SelectNoneButton', 'RefreshButton') { $Ui[$B].IsEnabled = $true }
+    $Target = Get-TargetName
     $Done = @($Rows | Where-Object { $_.Status -eq 'Removed.' })
     $Problems = @($Rows | Where-Object { $_.Status -like 'Could not remove:*' -or $_.Status -like 'Partly removed:*' })
-    $Text = "Removed $($Done.Count) profile(s)."
-    $DiskAfter = Update-DiskText
-    if ($script:DiskBefore -and $DiskAfter) {
-        $Freed = [Math]::Max(0, $DiskAfter.Free - $script:DiskBefore.Free)
-        $Text += " Freed $(Format-Size $Freed) (drive $($DiskAfter.Drive) had $(Format-Size $script:DiskBefore.Free) free, now $(Format-Size $DiskAfter.Free))."
-        Write-Log "Disk after: $($DiskAfter.Text). Freed $(Format-Size $Freed)."
+    $Text = "Removed $($Done.Count) profile(s) on $Target."
+    if ($script:DiskBefore -and $script:DiskAfter) {
+        $Freed = [Math]::Max(0.0, [double]$script:DiskAfter.Free - [double]$script:DiskBefore.Free)
+        $Text += " Freed $(Format-Size $Freed) (drive $($script:DiskAfter.Drive) had $(Format-Size $script:DiskBefore.Free) free, now $(Format-Size $script:DiskAfter.Free))."
+        Write-Log "$Target - disk after: $($script:DiskAfter.Text). Freed $(Format-Size $Freed)."
     }
+    if ($script:JobError) { $Text += "`n`nThe connection failed part way: $($script:JobError)" }
     if ($Problems) { $Text += "`n`n$($Problems.Count) had problems:`n" + (($Problems | ForEach-Object { "  - $($_.UserName): $($_.Status)" }) -join "`n") }
-    Show-Message $Text -Icon $(if ($Problems) { 'Warning' } else { 'Information' }) | Out-Null
-    # Removed rows disappear; rows with problems keep their message until the next refresh.
-    foreach ($Row in $Done) { [void]$Rows.Remove($Row) }
-    foreach ($Row in $Rows) { $Row.Selected = $false }
-    $Ui.StatusText.Text = "$Text  Log: $script:LogFile" -replace "`n.*", ''
-    Update-Summary
+    Show-Message $Text -Icon $(if ($Problems -or $script:JobError) { 'Warning' } else { 'Information' }) | Out-Null
+    # Read the list again, so it shows what is really there now.
+    $script:Note = (($Text -split "`n")[0]) + '  '
+    Update-ProfileList
 }
 
-# Brings in background results (sizes, removal progress) on the window's own thread.
-$Timer = New-Object System.Windows.Threading.DispatcherTimer
-$Timer.Interval = [TimeSpan]::FromMilliseconds(250)
-$Timer.Add_Tick({
-    $Item = $null
-    $Changed = $false
-    while ($script:Work.Sizes.TryDequeue([ref]$Item)) {
-        foreach ($Row in $Rows) { if ($Row.Sid -eq $Item.Sid) { $Row.SizeText = if ($null -ne $Item.Size) { Format-Size $Item.Size } else { '' }; $Row.SizeBytes = $Item.Size } }
-        $Changed = $true
+# What to do when a piece of background work is finished.
+function Complete-Work {
+    $Kind = $script:JobKind
+    Stop-Background $script:Job
+    $script:Job = $null
+    $script:JobKind = ''
+    switch ($Kind) {
+        'Connect' {
+            $script:Phase = 'Idle'
+            if ($script:Work.Computer) { Update-ProfileList; return }
+            Update-TargetText "Could not connect to $($Ui.ComputerBox.Text.Trim())"
+            $Ui.StatusText.Text = 'See above for why, and what to do about it. Or click "This computer".'
+        }
+        'Load' {
+            if ($script:Phase -eq 'Loading') {
+                # The list never arrived.
+                $script:Phase = 'Idle'
+                $Rows.Clear()
+                Show-ConnectPanel "Could not read the profiles on $(Get-TargetName)"
+                $Ui.ConnectWhy.Text = "Why: $(if ($script:JobError) { $script:JobError } else { 'no answer came back.' })"
+                $Ui.ConnectWhy.Visibility = 'Visible'
+                $Ui.StatusText.Text = 'Try Refresh or Connect again, or click "This computer".'
+                $Ui.RefreshButton.IsEnabled = $true
+            } elseif ($script:JobError) {
+                $Ui.StatusText.Text = "Sizes could not all be measured: $($script:JobError)"
+            }
+        }
+        'Remove' {
+            $script:Phase = 'Idle'
+            Complete-Removal
+            return
+        }
     }
-    while ($script:Work.Results.TryDequeue([ref]$Item)) {
-        if ($Item.Result -eq 'AllDone') { Complete-Removal; return }
-        $Row = $Rows | Where-Object { $_.Sid -eq $Item.Sid } | Select-Object -First 1
-        if (-not $Row) { continue }
-        switch ($Item.Result) {
-            'Started' { $Row.Status = 'Removing...'; $Ui.StatusText.Text = "Removing $($Row.UserName)..."; $Ui.Grid.ScrollIntoView($Row) }
-            'Removed' { $Row.Status = 'Removed.'; $Ui.Progress.Value++ }
-            'Failed' { $Row.Status = "Could not remove: $($Item.Message)"; $Ui.Progress.Value++ }
-            default { $Row.Status = "Partly removed: $($Item.Message)"; $Ui.Progress.Value++ }
+    Update-Controls
+    if ($Kind -eq 'Load' -and $Ui.ConnectPanel.Visibility -eq 'Visible') { $Ui.RefreshButton.IsEnabled = $true }
+}
+
+# Brings in what the background work reports, on the window's own thread.
+$Timer = New-Object System.Windows.Threading.DispatcherTimer
+$Timer.Interval = [TimeSpan]::FromMilliseconds(200)
+$Timer.Add_Tick({
+    $E = $null
+    $Changed = $false
+    while ($script:Work.Events.TryDequeue([ref]$E)) {
+        switch ($E.Type) {
+            'Step' {
+                if ($E.State -eq 'why') { $Ui.ConnectWhy.Text = "Why: $($E.Text)"; $Ui.ConnectWhy.Visibility = 'Visible' }
+                elseif ($E.State -eq 'fix') { $Ui.ConnectFix.Text = "What to do: $($E.Text)"; $Ui.ConnectFix.Visibility = 'Visible' }
+                else { Add-ConnectStep $E.State $E.Text }
+            }
+            'Checked' {
+                if ($E.Ok) {
+                    $script:Work.Computer = $E.Computer
+                    $script:Work.User = $E.User
+                    Write-Log "Connected to $($E.Computer) as $($E.User)."
+                } else {
+                    $Ui.ConnectTitle.Text = "Could not connect to $($E.Computer)"
+                }
+            }
+            'Disk' { $Ui.DiskText.Text = "Disk $($E.Text)$(if ($script:Work.Computer) { " on $($script:Work.Computer)" })" }
+            'Profile' { Add-ProfileRow $E; $script:Listed += $E }
+            'Listed' {
+                $script:Phase = 'Idle'
+                Write-ProfileLog $script:Listed "Profiles on $($E.Computer) ($($E.Count)):"
+                $Ui.StatusText.Text = "$($script:Note)Found $($E.Count) profiles on $(Get-TargetName). Log: $script:LogFile"
+                $script:Note = ''
+                Update-Controls
+            }
+            'Size' {
+                foreach ($Row in $Rows) { if ($Row.Sid -eq $E.Sid) { $Row.SizeText = Format-Size $E.Size; $Row.SizeBytes = [int64]$E.Size } }
+                $Changed = $true
+            }
+            'DiskBefore' { $script:DiskBefore = $E }
+            'DiskAfter' { $script:DiskAfter = $E }
+            'Started' {
+                $Row = $Rows | Where-Object { $_.Sid -eq $E.Sid } | Select-Object -First 1
+                if ($Row) { $Row.Status = 'Removing...'; $Ui.StatusText.Text = "Removing $($Row.UserName)..."; $Ui.Grid.ScrollIntoView($Row) }
+            }
+            'Result' {
+                $Row = $Rows | Where-Object { $_.Sid -eq $E.Sid } | Select-Object -First 1
+                if ($Row) {
+                    $Row.Status = switch ($E.Result) { 'Removed' { 'Removed.' } 'Failed' { "Could not remove: $($E.Message)" } default { "Partly removed: $($E.Message)" } }
+                    $Ui.Progress.Value++
+                }
+            }
+            'Error' { $script:JobError = $E.Message; Write-Log "Background work on $(Get-TargetName) failed: $($E.Message)" }
+            'JobDone' { Complete-Work; return }
         }
     }
     if ($Changed) { Update-Summary }
 })
 
+$Ui.ConnectButton.Add_Click({ Start-Connect })
+$Ui.ComputerBox.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Start-Connect } })
+$Ui.LocalButton.Add_Click({ Set-LocalTarget })
+$Ui.AccountButton.Add_Click({ if ((Show-AccountDialog) -and $Ui.ComputerBox.Text.Trim()) { Start-Connect } })
 $Ui.SelectOldButton.Add_Click({ Select-OldProfiles })
 $Ui.SelectNoneButton.Add_Click({ foreach ($Row in $Rows) { $Row.Selected = $false } })
 $Ui.RefreshButton.Add_Click({ Update-ProfileList })
@@ -939,16 +1476,15 @@ $Ui.OpenLogButton.Add_Click({
 })
 $Window.Add_Closing({
     param($s, $e)
-    if ($script:Busy) {
+    if ($script:Phase -eq 'Removing') {
         Show-Message 'Profiles are being removed. Please wait until it finishes.' -Icon Warning | Out-Null
         $e.Cancel = $true
         return
     }
     $Timer.Stop()
-    $script:Work.Stop = $true
-    Stop-Background $script:SizeJob
+    Stop-Background $script:Job
 })
-$Window.Add_ContentRendered({ Update-ProfileList })
+$Window.Add_ContentRendered({ Set-LocalTarget })
 
 Write-Log "Windows Profile Cleanup (GUI) started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME."
 $Timer.Start()
