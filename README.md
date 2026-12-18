@@ -15,16 +15,22 @@ No PowerShell knowledge needed.
 
 The window shows live progress and the full log as the repairs run, keeps the computer awake, and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
-Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if it's installed and otherwise uses **Windows PowerShell 5.1**, which comes with Windows; the window shows which one it is using. A few steps that only work reliably in 5.1 (re-registering built-in apps and the Windows Update module) always run in 5.1 behind the scenes. To force 5.1 for everything, run `Windows-Fix-Up.bat -UseWindowsPowerShell`.
+Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if it's installed and otherwise uses **Windows PowerShell 5.1**, which comes with Windows; the window shows which one it is using. The one step that only works reliably in 5.1 (re-registering built-in apps) always runs in 5.1 behind the scenes. To force 5.1 for everything, run `Windows-Fix-Up.bat -UseWindowsPowerShell`.
 
 > [!TIP]
 > Because it came from the internet, your browser or Windows may warn you about the file. In the browser, choose **Keep**. If a blue "Windows protected your PC" box appears, click **More info → Run anyway**. Nothing else is downloaded while it runs.
 
 ### How the One File Works
 
-`Windows-Fix-Up.bat` is the whole tool, and it's the file you edit: there is no build step. Its first line (`<# :`) is a label to cmd and the start of a comment to PowerShell, so the file is both a batch file and a PowerShell script. cmd runs the few batch lines at the top, which copy the file to `%LOCALAPPDATA%\Windows-Fix-Up\Windows-Fix-Up.ps1`, pick PowerShell 7 or 5.1, and start it. PowerShell skips those lines as a comment and runs the rest: the GUI section, then the repairs. Everything is plain text, so anyone can read exactly what it runs.
+`Windows-Fix-Up.bat` is the whole tool in one file, and it's plain text, so anyone can read exactly what it runs. Its first line (`<# :`) is a label to cmd and the start of a comment to PowerShell, so the file is both a batch file and a PowerShell script. cmd runs the few batch lines at the top, which copy the file to `%LOCALAPPDATA%\Windows-Fix-Up\Windows-Fix-Up.ps1`, pick PowerShell 7 or 5.1, and start it. PowerShell skips those lines as a comment and runs the rest: the GUI section, then the repairs.
 
-Two rules keep it working: the file must stay plain ASCII with CRLF line endings (`.gitattributes` stores it byte-for-byte), and the batch section must not contain `#>`. Pushing a `v*` tag attaches the file to a GitHub Release.
+**To change it, edit [`src/Windows-Fix-Up.ps1`](src/Windows-Fix-Up.ps1)**, not the `.bat`. [`tools/Build-WindowsFixUp.ps1`](tools/Build-WindowsFixUp.ps1) puts the batch launcher in front of it and writes `Windows-Fix-Up.bat`. It also refuses to build if the script has syntax errors or non-ASCII characters, which Windows PowerShell 5.1 would misread. You rarely need to run it yourself:
+
+- **Locally:** run `git config core.hooksPath .githooks` once per clone. After that, every commit that changes the `.ps1` rebuilds the `.bat` and includes it in the same commit.
+- **On GitHub:** the **Rebuild Windows-Fix-Up.bat** Action rebuilds and commits the `.bat` whenever a push to `main` changes the `.ps1`.
+- **By hand:** `.\tools\Build-WindowsFixUp.ps1` builds it, and `-Check` only reports whether the `.bat` is out of date.
+
+The GUI reads its options from the script's `param()` block and its step checklist from the `Invoke-Task` calls. A new switch with a `HelpMessage`, or a new `Invoke-Task` step, shows up in the GUI without any GUI changes. `.gitattributes` stores the `.bat` byte-for-byte because cmd needs its CRLF line endings. Pushing a `v*` tag attaches the file to a GitHub Release.
 
 ## How to Run This Script (Command Line)
 
@@ -53,7 +59,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-CleanupUpgradeFolders` | Removes leftover Windows upgrade folders (`Windows.old`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, `$GetCurrent`). These can reclaim 10–30 GB after an in-place upgrade but are not needed once the new OS is confirmed stable. |
 | `-RunDiskOptimization` | Performs a disk optimization on the C: drive. It will run a re-trim on an SSD or a defragmentation on an HDD. |
 | `-ResetWindowsUpdate` | Resets the components of Windows Update by stopping services and renaming the `SoftwareDistribution` and `catroot2` folders. |
-| `-InstallWindowsUpdates` | Installs all available Windows Updates using the `PSWindowsUpdate` module. |
+| `-InstallWindowsUpdates` | Installs all available updates from Microsoft Update (including other Microsoft products such as Office) using the Windows Update Agent built into Windows. No extra modules are downloaded. |
 | `-UpdateAllWinGet` | Uses the Windows Package Manager (`winget`) to upgrade all installed applications that support it. |
 | `-CleanupNetworking` | Performs a deep cleanup of networking devices (`netcfg -d`). This removes all network adapters and requires a reboot to reinstall them. **Forces a reboot.** |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
@@ -108,9 +114,8 @@ The script performs the following actions in sequence to repair and optimize you
     *   Attempts to re-register all built-in and installed Microsoft Store (AppX) packages for all users. This can fix issues with modern apps that fail to start or function correctly.
 
 11. **Install Windows Updates**
-    *   **Module Installation (Optional):** If `-ResetWindowsUpdate` or `-InstallWindowsUpdates` is used, the script installs or updates the `PSWindowsUpdate` PowerShell module, which allows for advanced management of Windows Updates. It also ensures the required `NuGet` package provider is present.
-    *   **Windows Update Reset (Optional):** If the `-ResetWindowsUpdate` parameter is used, the script uses the `Reset-WUComponents` command from the `PSWindowsUpdate` module to stop Windows Update services, rename the `SoftwareDistribution` and `catroot2` folders, and re-register necessary DLLs. This resolves many common update failures.
-    *   **Update Installation (Optional):** If the `-InstallWindowsUpdates` parameter is used, the script uses the `PSWindowsUpdate` module to check for, download, and install all available updates from Microsoft Update, including for other Microsoft products.
+    *   **Windows Update Reset (Optional):** If the `-ResetWindowsUpdate` parameter is used, the script stops the Windows Update services, clears the BITS download queue, renames the `SoftwareDistribution` and `catroot2` folders (to `*.old_<timestamp>`, removing backups from earlier resets), re-enables any update service that was disabled, and starts the services again. This resolves many common update failures.
+    *   **Update Installation (Optional):** If the `-InstallWindowsUpdates` parameter is used, the script talks to the Windows Update Agent built into Windows (no extra modules). It searches Microsoft Update, including updates for other Microsoft products, then downloads and installs the updates one at a time so a single failure doesn't stop the rest. It searches again (up to three passes) for updates that were waiting on others, and stops early if a restart is needed. Updates that need someone at the screen are skipped.
 
 12. **Upgrade Applications with Winget (Optional)**
     *   If the `-UpdateAllWinGet` parameter is used, the Windows Package Manager (`winget`) is available, and the script is not running as the SYSTEM account, it will attempt to upgrade all installed applications silently. It runs twice to handle dependencies or failed initial attempts.

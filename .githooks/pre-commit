@@ -1,0 +1,8 @@
+#!/bin/sh
+# Rebuilds Windows-Fix-Up.bat from src/Windows-Fix-Up.ps1 when a commit changes the source or the builder,
+# and adds it to the same commit. Enable once per clone:  git config core.hooksPath .githooks
+if git diff --cached --name-only | grep -q -e '^src/' -e '^tools/Build-WindowsFixUp.ps1$'; then
+    if command -v pwsh >/dev/null 2>&1; then PS=pwsh; else PS=powershell; fi
+    "$PS" -NoProfile -ExecutionPolicy Bypass -File tools/Build-WindowsFixUp.ps1 || exit 1
+    git add Windows-Fix-Up.bat
+fi

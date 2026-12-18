@@ -13,6 +13,8 @@
 :: repairs in this window instead of the GUI. See the README for all switches.
 ::
 :: Project: https://github.com/bryceforsm/Windows-Fix-Up
+:: Generated from src\Windows-Fix-Up.ps1 by tools\Build-WindowsFixUp.ps1.
+:: Edit that file, not this one.
 :: ---------------------------------------------------------------------------
 setlocal
 set "FIXUP_DIR=%LOCALAPPDATA%\Windows-Fix-Up"
@@ -41,7 +43,6 @@ if "%~1"=="" (
 "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%FIXUP_PS1%" %*
 exit /b %errorlevel%
 #>
-
 <#
 .SYNOPSIS
     Windows Fix-Up: repairs the most common Windows problems in one go.
@@ -229,6 +230,7 @@ $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindows
 # Read the switches from the main script's param() block.
 $ParseErrors = $null
 $ScriptAst = [System.Management.Automation.Language.Parser]::ParseFile($MainScript, [ref]$null, [ref]$ParseErrors)
+$SwitchNames = @($ScriptAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
 $Options = @()
 foreach ($Param in $ScriptAst.ParamBlock.Parameters) {
     $Name = $Param.Name.VariablePath.UserPath
@@ -261,7 +263,7 @@ if (-not $Options) {
 [xml]$Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up" Width="820" Height="800" MinWidth="660" MinHeight="600"
+        Title="Windows Fix-Up" Width="920" Height="800" MinWidth="760" MinHeight="600"
         WindowStartupLocation="CenterScreen" Background="#F1F4F8"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
@@ -434,18 +436,36 @@ if (-not $Options) {
               <TextBlock x:Name="ElapsedText" DockPanel.Dock="Right" Foreground="#4B5563" Margin="12,0,0,0" FontFamily="Consolas"/>
               <TextBlock x:Name="StatusTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Text="Starting..."/>
             </DockPanel>
-            <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,4,0,10"/>
-            <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0"/>
+            <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,4,0,0"/>
+            <TextBlock x:Name="StepNote" TextTrimming="CharacterEllipsis" Foreground="#6B7280" FontSize="12" Margin="0,2,0,0"/>
+            <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,10,0,0"/>
             <TextBlock x:Name="RunHint" TextWrapping="Wrap" Foreground="#6B7280" FontSize="12" Margin="0,10,0,0"
                        Text="This often takes 1-3 hours. Some steps sit at the same percentage for a long time; that is normal. Keep the computer plugged in. It will not go to sleep while this runs."/>
           </StackPanel>
         </DockPanel>
       </Border>
-      <Border Grid.Row="1" Margin="0,12,0,0" Background="#16181D" CornerRadius="10" Padding="6">
-        <TextBox x:Name="LogBox" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
-                 FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
-                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-      </Border>
+      <Grid Grid.Row="1" Margin="0,12,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="310"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,12,4,12" Margin="0,0,12,0">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,12,8">
+              <TextBlock x:Name="StepsCount" DockPanel.Dock="Right" Foreground="#0067C0" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center"/>
+              <TextBlock Text="Steps" FontSize="15" FontWeight="SemiBold"/>
+            </DockPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="StepsPanel" Margin="0,0,10,0"/>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+        <Border Grid.Column="1" Background="#16181D" CornerRadius="10" Padding="6">
+          <TextBox x:Name="LogBox" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
+                   FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
+                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+        </Border>
+      </Grid>
     </Grid>
 
     <!-- Footer -->
@@ -593,7 +613,9 @@ $script:StartTime = $null
 $script:SawCompleted = $false
 $script:UserStopped = $false
 $script:LastLineBlank = $false
-$script:StepsDone = 0
+$script:Steps = @()       # The planned steps (see Get-PlannedSteps), in the order the repairs run them
+$script:StepIndex = -1    # Index of the step that started most recently
+$script:StepPercent = $null
 $script:WantRestart = $false
 $script:LogFile = $null
 $script:Finished = $false
@@ -620,10 +642,194 @@ function Start-Reader($Stream) {
     return [PSCustomObject]@{ Shell = $Shell; Handle = $Shell.BeginInvoke(); Runspace = $Runspace }
 }
 
-function Set-StepProgress([double]$Percent) {
+# --- The step checklist ---
+# The steps are read from the repairs section of this file: every Invoke-Task call is a step. A step inside
+# if (...) blocks that only test switches is listed when the chosen switches make the test true. A step that
+# depends on something only known while running (for example "is winget installed") is listed, and is shown
+# as skipped if the repairs pass it by. So a new Invoke-Task step shows up here without any GUI changes.
+
+# Evaluates an if() condition for the chosen switches: $true, $false, or $null when it depends on more than switches.
+function Test-StepCondition($Node, [string[]]$On) {
+    if ($Node -is [System.Management.Automation.Language.PipelineAst]) {
+        if ($Node.PipelineElements.Count -eq 1 -and $Node.PipelineElements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
+            return Test-StepCondition $Node.PipelineElements[0].Expression $On
+        }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.ParenExpressionAst]) { return Test-StepCondition $Node.Pipeline $On }
+    if ($Node -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $Name = $Node.VariablePath.UserPath
+        if ($SwitchNames -contains $Name) { return ($On -contains $Name) }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.UnaryExpressionAst] -and ('Not', 'Exclaim') -contains "$($Node.TokenKind)") {
+        $Inner = Test-StepCondition $Node.Child $On
+        if ($null -eq $Inner) { return $null }
+        return (-not $Inner)
+    }
+    if ($Node -is [System.Management.Automation.Language.BinaryExpressionAst] -and ('And', 'Or') -contains "$($Node.Operator)") {
+        $Left = Test-StepCondition $Node.Left $On
+        $Right = Test-StepCondition $Node.Right $On
+        if ("$($Node.Operator)" -eq 'And') {
+            if ($Left -eq $false -or $Right -eq $false) { return $false }
+            if ($null -eq $Left -or $null -eq $Right) { return $null }
+            return $true
+        }
+        if ($Left -eq $true -or $Right -eq $true) { return $true }
+        if ($null -eq $Left -or $null -eq $Right) { return $null }
+        return $false
+    }
+    return $null
+}
+
+function Get-PlannedSteps([string[]]$On) {
+    $Calls = $ScriptAst.FindAll({
+        param($N)
+        $N -is [System.Management.Automation.Language.CommandAst] -and $N.GetCommandName() -eq 'Invoke-Task'
+    }, $true)
+    $Planned = @()
+    foreach ($Call in $Calls) {
+        $Desc = $null
+        for ($i = 0; $i -lt $Call.CommandElements.Count - 1; $i++) {
+            $Element = $Call.CommandElements[$i]
+            if ($Element -is [System.Management.Automation.Language.CommandParameterAst] -and $Element.ParameterName -eq 'Description') {
+                $Desc = $Call.CommandElements[$i + 1]
+                break
+            }
+        }
+        if (-not $Desc -or -not ($Desc.PSObject.Properties['Value'])) { continue }
+
+        # Walk up through the enclosing if() blocks.
+        $Include = $true
+        $Child = $Call
+        $Parent = $Call.Parent
+        while ($Parent) {
+            if ($Parent -is [System.Management.Automation.Language.IfStatementAst]) {
+                $Clause = $Parent.Clauses | Where-Object {
+                    $_.Item2.Extent.StartOffset -eq $Child.Extent.StartOffset -and $_.Item2.Extent.EndOffset -eq $Child.Extent.EndOffset
+                } | Select-Object -First 1
+                if ($Clause -and (Test-StepCondition $Clause.Item1 $On) -eq $false) { $Include = $false; break }
+            }
+            $Child = $Parent
+            $Parent = $Parent.Parent
+        }
+        if (-not $Include) { continue }
+
+        # Descriptions with variables in them (e.g. "Optimizing drive $WindowsDriveLetter...") match any value.
+        $Raw = [string]$Desc.Value
+        if ($Desc -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+            $Pattern = '^' + ([regex]::Escape($Raw) -replace '\\\$\w+', '.+?') + '$'
+            $Text = $Raw -replace '\$WindowsDriveLetter', $env:SystemDrive -replace '\$\w+', '...'
+        } else {
+            $Pattern = '^' + [regex]::Escape($Raw) + '$'
+            $Text = $Raw
+        }
+        $Planned += [PSCustomObject]@{
+            Text    = ($Text -replace '\.\.\.$', '')
+            Pattern = $Pattern
+            State   = 'Pending'
+            Icon    = $null
+            Label   = $null
+        }
+    }
+    return $Planned
+}
+
+$StepLook = @{
+    Pending = @{ Glyph = [char]0xEA3A; IconColor = '#B0B6BE'; TextColor = '#6B7280'; Weight = 'Normal' }
+    Current = @{ Glyph = [char]0xEA3B; IconColor = '#0067C0'; TextColor = '#0067C0'; Weight = 'SemiBold' }
+    Done    = @{ Glyph = [char]0xE73E; IconColor = '#107C10'; TextColor = '#1F2328'; Weight = 'Normal' }
+    Skipped = @{ Glyph = [char]0xE738; IconColor = '#B0B6BE'; TextColor = '#9CA3AF'; Weight = 'Normal' }
+    Stopped = @{ Glyph = [char]0xE711; IconColor = '#B42318'; TextColor = '#B42318'; Weight = 'SemiBold' }
+}
+
+function Set-StepState($Step, [string]$State) {
+    $Step.State = $State
+    $Look = $StepLook[$State]
+    $Step.Icon.Text = $Look.Glyph
+    $Step.Icon.Foreground = New-Brush $Look.IconColor
+    $Step.Label.Foreground = New-Brush $Look.TextColor
+    $Step.Label.FontWeight = [System.Windows.FontWeights]::$($Look.Weight)
+    $Step.Label.ToolTip = if ($State -eq 'Skipped') { 'Skipped: not needed on this computer' } else { $null }
+}
+
+function Show-StepList {
+    $Ui.StepsPanel.Children.Clear()
+    foreach ($Step in $script:Steps) {
+        $Row = New-Object System.Windows.Controls.DockPanel
+        $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+        $Icon = New-Object System.Windows.Controls.TextBlock
+        $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
+        $Icon.FontSize = 12
+        $Icon.Width = 22
+        $Icon.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+        $Icon.VerticalAlignment = 'Top'
+        [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
+        $Label = New-Object System.Windows.Controls.TextBlock
+        $Label.Text = $Step.Text
+        $Label.TextWrapping = 'Wrap'
+        [void]$Row.Children.Add($Icon)
+        [void]$Row.Children.Add($Label)
+        [void]$Ui.StepsPanel.Children.Add($Row)
+        $Step.Icon = $Icon
+        $Step.Label = $Label
+        Set-StepState $Step 'Pending'
+    }
+}
+
+# Refreshes the step counter, the status lines and the overall progress bar.
+function Update-RunStatus {
+    $Total = $script:Steps.Count
+    if ($Total -eq 0) { return }
+    $Finished = @($script:Steps | Where-Object { $_.State -eq 'Done' -or $_.State -eq 'Skipped' }).Count
+    $Ui.StepsCount.Text = "$Finished of $Total done"
+    $Fraction = $Finished
+    $Current = if ($script:StepIndex -ge 0) { $script:Steps[$script:StepIndex] } else { $null }
+    if ($Current -and $Current.State -eq 'Current') {
+        $Left = $Total - $Finished - 1
+        $Dot = " $([char]0x00B7) "
+        $Detail = "Step $($script:StepIndex + 1) of $Total$Dot$Left remaining after this"
+        if ($null -ne $script:StepPercent) {
+            $Detail += "$Dot" + "this step $([Math]::Round($script:StepPercent))%"
+            $Fraction += [Math]::Min(100, $script:StepPercent) / 100
+        }
+        $Ui.StatusDetail.Text = $Detail
+    }
     $Ui.Progress.IsIndeterminate = $false
-    $Ui.Progress.Value = [Math]::Min(100, $Percent)
-    $Ui.StatusDetail.Text = "$Percent% complete"
+    $Ui.Progress.Value = [Math]::Min(100, 100 * $Fraction / $Total)
+}
+
+# A timestamped line from the repairs: if it is the start of a planned step, move the checklist on to it.
+function Start-StepFromMessage([string]$Message) {
+    for ($j = $script:StepIndex + 1; $j -lt $script:Steps.Count; $j++) {
+        if ($Message -match $script:Steps[$j].Pattern) {
+            if ($script:StepIndex -ge 0 -and $script:Steps[$script:StepIndex].State -eq 'Current') { Set-StepState $script:Steps[$script:StepIndex] 'Done' }
+            for ($k = $script:StepIndex + 1; $k -lt $j; $k++) { Set-StepState $script:Steps[$k] 'Skipped' }
+            $script:StepIndex = $j
+            $script:StepPercent = $null
+            Set-StepState $script:Steps[$j] 'Current'
+            $script:Steps[$j].Label.BringIntoView()
+            $Ui.StatusTitle.Text = $script:Steps[$j].Text
+            $Ui.StepNote.Text = ''
+            Update-RunStatus
+            return $true
+        }
+    }
+    return $false
+}
+
+# The divider line printed after every step: the current step is finished.
+function Complete-CurrentStep {
+    if ($script:StepIndex -ge 0 -and $script:Steps[$script:StepIndex].State -eq 'Current') {
+        Set-StepState $script:Steps[$script:StepIndex] 'Done'
+        $script:StepPercent = $null
+        Update-RunStatus
+    }
+}
+
+function Set-StepProgress([double]$Percent) {
+    $script:StepPercent = $Percent
+    Update-RunStatus
 }
 
 # Turns one raw output line into log text (or $null to skip it) and updates the status area.
@@ -638,13 +844,15 @@ function Convert-OutputLine([string]$Line) {
     }
     if ($Clean -match $StepPattern) {
         $Message = $Matches[1]
-        $Ui.StatusTitle.Text = $Message
-        $Ui.StatusDetail.Text = "Steps finished: $script:StepsDone"
-        $Ui.Progress.IsIndeterminate = $true
-        if ($Message -like 'Windows Fix Up completed!*') { $script:SawCompleted = $true }
+        if ($Message -like 'Windows Fix Up completed!*') {
+            $script:SawCompleted = $true
+        } elseif (-not (Start-StepFromMessage $Message)) {
+            # Other timestamped lines are progress notes within the current step.
+            $Ui.StepNote.Text = $Message
+        }
     }
     if ($Clean -match $DividerPattern) {
-        $script:StepsDone++
+        Complete-CurrentStep
         $Clean = '-' * 100
     }
     if ($Clean -eq '') {
@@ -674,12 +882,20 @@ function Stop-FixUpProcess {
 
 function Start-FixUp {
     $Selected = Get-SelectedOptions
+    $Planned = @(Get-PlannedSteps (@($Selected | ForEach-Object { $_.Name }) + @('Unattended', 'SkipInteractive')))
 
     $Summary = if ($Selected) { "Optional fixes:`n" + (($Selected | ForEach-Object { "  - $($_.Label)" }) -join "`n") } else { 'No optional fixes selected (standard repairs only).' }
     $Cautions = @($Selected | Where-Object { $_.Caution } | ForEach-Object { "  - $($_.Caution)" })
     $CautionText = if ($Cautions) { "`n`nPlease note:`n" + ($Cautions -join "`n") } else { '' }
-    $Answer = Show-Message "$Summary$CautionText`n`nThis can take several hours. Save your work and close other programs first.`n`nStart now?" -Buttons YesNo -Icon Question
+    $StepCountText = if ($Planned.Count) { "That is $($Planned.Count) steps, which " } else { 'This ' }
+    $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first.`n`nStart now?" -Buttons YesNo -Icon Question
     if ($Answer -ne 'Yes') { return }
+
+    $script:Steps = $Planned
+    $script:StepIndex = -1
+    Show-StepList
+    $Ui.StepsCount.Text = "0 of $($script:Steps.Count) done"
+    $Ui.StatusDetail.Text = "$($script:Steps.Count) steps to run"
 
     $script:WantRestart = [bool]$Ui.RestartCheck.IsChecked
     $script:StartTime = Get-Date
@@ -747,6 +963,20 @@ function Complete-FixUp {
     $Ui.Progress.IsIndeterminate = $false
     $Ui.Progress.Value = 100
     $Ui.RunHint.Visibility = 'Collapsed'
+    $Ui.StepNote.Text = ''
+
+    # Settle the checklist: on success every step is done (or was skipped); otherwise mark where it stopped.
+    $Current = if ($script:StepIndex -ge 0) { $script:Steps[$script:StepIndex] } else { $null }
+    if ($script:SawCompleted) {
+        if ($Current -and $Current.State -eq 'Current') { Set-StepState $Current 'Done' }
+        foreach ($Step in $script:Steps) { if ($Step.State -eq 'Pending') { Set-StepState $Step 'Skipped' } }
+    } elseif ($Current -and $Current.State -eq 'Current') {
+        Set-StepState $Current 'Stopped'
+    }
+    if ($script:Steps.Count) {
+        $Finished = @($script:Steps | Where-Object { $_.State -eq 'Done' -or $_.State -eq 'Skipped' }).Count
+        $Ui.StepsCount.Text = "$Finished of $($script:Steps.Count) done"
+    }
 
     if ($script:SawCompleted) {
         Set-StatusLook -Glyph ([char]0xE73E) -Color '#107C10' -Background '#E7F4E7' -Card '#F3FAF3'
@@ -941,8 +1171,8 @@ function Write-HostTimestamp {
     }
 }
 
-# Runs a script block in Windows PowerShell 5.1. The AppX cmdlets and the PSWindowsUpdate module are not
-# reliable in PowerShell 7, so on 7 those steps run in a 5.1 child process (its output appears here as usual).
+# Runs a script block in Windows PowerShell 5.1. The AppX cmdlets are not reliable in PowerShell 7,
+# so on 7 that step runs in a 5.1 child process (its output appears here as usual).
 # On 5.1 the block simply runs in place. The block cannot use this script's variables, only its own.
 function Invoke-WindowsPowerShell {
     param([scriptblock]$ScriptBlock)
@@ -1381,44 +1611,68 @@ Invoke-Task -Description 'Running fixes on the Print Spooler...' -ScriptBlock {
     }
 }
 
-# Install Windows Update Module
-if ($ResetWindowsUpdate -or $InstallWindowsUpdates) {
-    Invoke-Task -Description "Installing the 'PSWindowsUpdate' PowerShell module..." -ScriptBlock { Invoke-WindowsPowerShell {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        if (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue) {
-            Write-HostTimestamp 'NuGet package provider is installed...'
-        }
-        else {
-            Write-HostTimestamp 'NuGet package provider needs to be installed...'
-            Install-PackageProvider -Name NuGet -Force -ForceBootstrap -Confirm:$false
-        }
-        if (Get-Module -ListAvailable -Name PSWindowsUpdate) {
-            Write-HostTimestamp 'PSWindowsUpdate module is already installed. Checking for updates...'
-            Update-Module -Name PSWindowsUpdate -Force -Confirm:$false
-        }
-        else {
-            Install-Module -Name PSWindowsUpdate -Force -Confirm:$false
-        }
-        Import-Module -Name PSWindowsUpdate -Force
-    } }
-}
-
-# Reset Windows Update Services
+# Reset Windows Update components (built into Windows; no extra modules needed)
 if ($ResetWindowsUpdate) {
-    Invoke-Task -Description 'Resetting Windows Update components...' -ScriptBlock { Invoke-WindowsPowerShell {
-        Import-Module -Name PSWindowsUpdate -ErrorAction SilentlyContinue
-        if (Get-Command Reset-WUComponents -ErrorAction SilentlyContinue) {
-            Reset-WUComponents
+    Invoke-Task -Description 'Resetting Windows Update components...' -ScriptBlock {
+        # Service name = the startup type Windows normally uses (only applied if the service was disabled)
+        $WuServices = [ordered]@{ wuauserv = 'Manual'; bits = 'Manual'; cryptsvc = 'Automatic'; msiserver = 'Manual'; usosvc = 'Manual'; appidsvc = 'Manual' }
+
+        Write-HostTimestamp 'Stopping the Windows Update services...'
+        foreach ($Name in $WuServices.Keys) {
+            $Service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+            if (-not $Service -or $Service.Status -eq 'Stopped') { continue }
+            # sc.exe returns at once; Stop-Service can wait forever on a stuck service.
+            & sc.exe stop $Name 2>&1 | Out-Null
+            try {
+                $Service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+                Write-Host "- Stopped $($Service.DisplayName)"
+            } catch {
+                Write-Host "- $($Service.DisplayName) did not stop within 60 seconds; continuing." -ForegroundColor Yellow
+            }
         }
-        else {
-            Write-HostTimestamp "Command 'Reset-WUComponents' not found. Skipping Windows Update component reset." -ForegroundColor Yellow
+
+        # Remove backups left by earlier resets so they do not pile up.
+        Get-Item -Path "$env:windir\SoftwareDistribution.old_*", "$System32Path\catroot2.old_*" -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+
+        # Clear the BITS download queue.
+        $BitsQueue = Join-Path -Path $env:ALLUSERSPROFILE -ChildPath 'Microsoft\Network\Downloader'
+        Get-ChildItem -Path $BitsQueue -Filter 'qmgr*.dat' -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+
+        # Rename the update cache folders so Windows rebuilds them from scratch.
+        $Stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        foreach ($Folder in @("$env:windir\SoftwareDistribution", "$System32Path\catroot2")) {
+            if (-not (Test-Path -LiteralPath $Folder)) { continue }
+            $BackupName = "$(Split-Path -Leaf $Folder).old_$Stamp"
+            try {
+                Rename-Item -LiteralPath $Folder -NewName $BackupName -ErrorAction Stop
+                Write-Host "- Renamed $Folder to $BackupName"
+            } catch {
+                Write-Host "- $Folder is in use; clearing its contents instead." -ForegroundColor Yellow
+                Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue |
+                    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+            }
         }
-    } }
+
+        Write-HostTimestamp 'Starting the Windows Update services again...'
+        foreach ($Name in $WuServices.Keys) {
+            $Service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+            if (-not $Service) { continue }
+            if ($Service.StartType -eq 'Disabled') {
+                Write-Host "- $($Service.DisplayName) was disabled; setting it to $($WuServices[$Name])." -ForegroundColor Yellow
+                Set-Service -Name $Name -StartupType $WuServices[$Name] -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($Name in @('cryptsvc', 'bits', 'wuauserv')) {
+            Start-Service -Name $Name -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 # Reset Windows/Microsoft Store
 if (Get-Command wsreset.exe -ErrorAction SilentlyContinue) {
-    Invoke-Task -Description 'The Microsoft Store cache will now be cleared and the application will be restarted to resolve any download or launch-related issues.' -ScriptBlock {
+    Invoke-Task -Description 'Clearing the Microsoft Store cache (fixes app download and launch problems)...' -ScriptBlock {
         Start-Process -FilePath 'wsreset.exe' -ArgumentList '-i' -Wait -WindowStyle Hidden
     }
 
@@ -1449,17 +1703,164 @@ Invoke-Task -Description 'Re-registering all Windows AppX packages for all users
     }
 } }
 
-# Install Windows Updates
-if ($InstallWindowsUpdates){
-    Invoke-Task -Description 'Checking for and installing Windows Updates...' -ScriptBlock { Invoke-WindowsPowerShell {
-        Import-Module -Name PSWindowsUpdate -ErrorAction SilentlyContinue
-        if (Get-Command Get-WindowsUpdate -ErrorAction SilentlyContinue) {
-            Get-WindowsUpdate -AcceptAll -Install -IgnoreReboot -MicrosoftUpdate
+# Install Windows Updates, using the Windows Update Agent built into Windows (no extra modules needed)
+if ($InstallWindowsUpdates) {
+    Invoke-Task -Description 'Checking for and installing Windows Updates...' -ScriptBlock {
+        $ResultNames = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Installed'; 3 = 'Installed with errors'; 4 = 'Failed'; 5 = 'Aborted' }
+        function Format-HResult($Value) { return ('0x{0:X8}' -f ([int64]$Value -band 4294967295)) } # (0xFFFFFFFF would mean -1 here)
+        # Errors that usually clear up by trying again: server busy or unavailable, timeouts, dropped
+        # connections, name lookup or proxy hiccups, the update service restarting.
+        $TemporaryErrors = @('0x80244022', '0x80244017', '0x8024401C', '0x80072EE2', '0x80072EFD', '0x80072EFE', '0x80072F76', '0x8024402C', '0x80244010', '0x8024001E')
+        # The server's limit on round trips per search: searching again simply continues, so no need to wait.
+        $SearchRoundTripLimit = '0x80244010'
+
+        $WuService = Get-Service -Name wuauserv -ErrorAction SilentlyContinue
+        if ($WuService -and $WuService.StartType -eq 'Disabled') {
+            Write-HostTimestamp 'The Windows Update service is disabled. Setting it to Manual so updates can install.' -ForegroundColor Yellow
+            Set-Service -Name wuauserv -StartupType Manual -ErrorAction SilentlyContinue
         }
-        else {
-            Write-HostTimestamp "Command 'Get-WindowsUpdate' not found. Skipping Windows Update installation." -ForegroundColor Yellow
+
+        try {
+            $Session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+            try { $Session.ClientApplicationID = 'Windows-Fix-Up' } catch { }
+        } catch {
+            Write-HostTimestamp "The Windows Update Agent is not available: $($_.Exception.Message)" -ForegroundColor Red
+            return
         }
-    } }
+
+        # Also get updates for other Microsoft products (Office and so on), like the "Receive updates for other
+        # Microsoft products" setting. If that cannot be turned on (e.g. blocked by policy), use the default source.
+        $MicrosoftUpdateId = '7971f918-a847-4430-9279-4a52d1efe18d'
+        $UseMicrosoftUpdate = $false
+        try {
+            $ServiceManager = New-Object -ComObject Microsoft.Update.ServiceManager -ErrorAction Stop
+            [void]$ServiceManager.AddService2($MicrosoftUpdateId, 7, '')
+            $UseMicrosoftUpdate = $true
+        } catch {
+            Write-HostTimestamp 'Could not turn on Microsoft Update; checking the default update source only.' -ForegroundColor Yellow
+        }
+
+        $InstalledCount = 0
+        $FailedCount = 0
+        $RebootNeeded = $false
+        $Failed = @{} # Update IDs that failed: not retried in later passes
+        # Some updates are only offered once others are installed, so search again (up to 3 passes in total).
+        for ($Pass = 1; $Pass -le 3; $Pass++) {
+            if ($Pass -eq 1) {
+                Write-HostTimestamp 'Searching for updates (this can take several minutes)...'
+            } else {
+                Write-HostTimestamp "Searching again for updates that were waiting on the ones just installed (pass $Pass of 3)..."
+            }
+            $Searcher = $Session.CreateUpdateSearcher()
+            if ($UseMicrosoftUpdate) {
+                $Searcher.ServerSelection = 3 # ssOthers: search the service below
+                $Searcher.ServiceID = $MicrosoftUpdateId
+            }
+            $SearchResult = $null
+            for ($Attempt = 1; $Attempt -le 3; $Attempt++) {
+                try {
+                    $SearchResult = $Searcher.Search('IsInstalled=0 and IsHidden=0')
+                    break
+                } catch {
+                    $Code = Format-HResult $_.Exception.HResult
+                    if ($Attempt -lt 3) {
+                        if ($Code -eq $SearchRoundTripLimit) {
+                            Write-HostTimestamp "The search hit the server's round-trip limit ($Code). Continuing the search..." -ForegroundColor Yellow
+                        } else {
+                            Write-HostTimestamp "The search failed ($Code). Trying again in 15 seconds..." -ForegroundColor Yellow
+                            Start-Sleep -Seconds 15
+                        }
+                    } else {
+                        Write-HostTimestamp "The search failed ($Code). Try 'Reset Windows Update', or Settings > Windows Update." -ForegroundColor Red
+                    }
+                }
+            }
+            if (-not $SearchResult) { break }
+
+            $ToInstall = @()
+            for ($i = 0; $i -lt $SearchResult.Updates.Count; $i++) {
+                $Update = $SearchResult.Updates.Item($i)
+                if ($Failed.ContainsKey($Update.Identity.UpdateID)) { continue }
+                if ($Update.InstallationBehavior.CanRequestUserInput) {
+                    Write-Host "- Skipping (needs someone at the screen): $($Update.Title)" -ForegroundColor Yellow
+                    continue
+                }
+                $ToInstall += $Update
+            }
+            if ($ToInstall.Count -eq 0) {
+                if ($Pass -eq 1) { Write-HostTimestamp 'No updates available. Windows is up to date.' -ForegroundColor Green }
+                break
+            }
+
+            Write-HostTimestamp "Found $($ToInstall.Count) update(s):"
+            foreach ($Update in $ToInstall) { Write-Host "- $($Update.Title)" }
+
+            # One at a time, so a failed update never stops the rest and each gets its own result.
+            $Number = 0
+            foreach ($Update in $ToInstall) {
+                $Number++
+                $Title = $Update.Title
+                $Progress = "$Number of $($ToInstall.Count)"
+                $Single = New-Object -ComObject Microsoft.Update.UpdateColl
+                [void]$Single.Add($Update)
+                if (-not $Update.EulaAccepted) { try { $Update.AcceptEula() } catch { } }
+                try {
+                    if (-not $Update.IsDownloaded) {
+                        Write-HostTimestamp "Downloading update ${Progress}: $Title"
+                        # Up to 3 tries. Only temporary errors are retried (after 30, then 60 seconds);
+                        # any other error fails at once so a broken update does not waste time.
+                        for ($Try = 1; $true; $Try++) {
+                            $Code = $null
+                            try {
+                                $Downloader = $Session.CreateUpdateDownloader()
+                                $Downloader.Updates = $Single
+                                $Download = $Downloader.Download()
+                                if (@(2, 3) -contains [int]$Download.ResultCode) { break }
+                                $HResult = $Download.HResult
+                                if (-not $HResult) { try { $HResult = $Download.GetUpdateResult(0).HResult } catch { } }
+                                $Code = Format-HResult $HResult
+                                $Reason = "Download $($ResultNames[[int]$Download.ResultCode]) ($Code)"
+                            } catch [System.Runtime.InteropServices.COMException] {
+                                $Code = Format-HResult $_.Exception.HResult
+                                $Reason = "Download failed ($Code)"
+                            }
+                            if ($Try -ge 3 -or $TemporaryErrors -notcontains $Code) { throw $Reason }
+                            $Wait = 30 * $Try
+                            Write-HostTimestamp "Download hit a temporary error ($Code). Trying again in $Wait seconds..." -ForegroundColor Yellow
+                            Start-Sleep -Seconds $Wait
+                        }
+                    }
+                    Write-HostTimestamp "Installing update ${Progress}: $Title"
+                    $Installer = $Session.CreateUpdateInstaller()
+                    $Installer.Updates = $Single
+                    try { $Installer.ForceQuiet = $true } catch { }
+                    $Install = $Installer.Install()
+                    $Outcome = $Install.GetUpdateResult(0)
+                    if (@(2, 3) -notcontains [int]$Outcome.ResultCode) {
+                        throw "Install $($ResultNames[[int]$Outcome.ResultCode]) ($(Format-HResult $Outcome.HResult))"
+                    }
+                    $InstalledCount++
+                    if ($Install.RebootRequired -or $Outcome.RebootRequired) { $RebootNeeded = $true }
+                    Write-Host "  $($ResultNames[[int]$Outcome.ResultCode]): $Title" -ForegroundColor Green
+                } catch {
+                    $FailedCount++
+                    $Failed[$Update.Identity.UpdateID] = $true
+                    $Why = if ($_.Exception -is [System.Runtime.InteropServices.COMException]) { Format-HResult $_.Exception.HResult } else { $_.Exception.Message }
+                    Write-Host "  Failed: $Title - $Why" -ForegroundColor Red
+                }
+            }
+            # After a restart Windows may offer more; searching again now would only find the same pending ones.
+            if ($RebootNeeded) { break }
+        }
+
+        if ($InstalledCount -or $FailedCount) {
+            $Color = if ($FailedCount) { 'Yellow' } else { 'Green' }
+            Write-HostTimestamp "Windows Update: $InstalledCount installed, $FailedCount failed." -ForegroundColor $Color
+        }
+        if ($RebootNeeded) {
+            Write-HostTimestamp 'Some updates need a restart to finish. Windows may offer more updates after the restart.' -ForegroundColor Yellow
+        }
+    }
 }
 
 # Install latest version of apps
