@@ -395,9 +395,10 @@ function Test-RemoteComputer([string]$Computer, [hashtable]$Remote = @{}, [scrip
             Write-Host "  Why: $Reason" -ForegroundColor Red
             Write-Host "  Fix: $Fix" -ForegroundColor Yellow
         }
-        [PSCustomObject]@{ Computer = $Computer; Ok = $false; Reason = $Reason; Fix = $Fix }
+        [PSCustomObject]@{ Computer = $Computer; Ok = $false; Reason = $Reason; Fix = $Fix; AccountProblem = $AccountProblem }
     }
     if (-not $OnStep) { Write-Host ''; Write-Host "Checking $Computer..." -ForegroundColor Cyan }
+    $AccountProblem = $false   # true when signing in with another account may fix it
     $UseAdmin = "Use an account that is an administrator on that computer (-Credential, or 'Use another account' in the window)."
 
     # 1. Can the name be found?
@@ -481,6 +482,7 @@ function Test-RemoteComputer([string]$Computer, [hashtable]$Remote = @{}, [scrip
         }
     } catch {
         $Message = ($_.Exception.Message -replace '\s+', ' ').Trim()
+        $AccountProblem = $Message -notmatch 'Kerberos|0x80090322|0x8009030e|0x80090311|SPN'
         $Why = switch -Regex ($Message) {
             'TrustedHosts' {
                 "This computer only signs in to computers it can verify through a domain (Kerberos). '$Computer' is in a workgroup or another domain, or was given as an IP address."
@@ -489,7 +491,7 @@ function Test-RemoteComputer([string]$Computer, [hashtable]$Remote = @{}, [scrip
             }
             'user name or password is incorrect|logon failure|unknown user name' {
                 'The user name or password was not accepted.'
-                'Check the account and password (for a local account on that computer, write it as COMPUTERNAME\user).'
+                'Check the account and password, or use another account (-Credential, or ''Use another account'' in the window). For a local account on that computer, write it as COMPUTERNAME\user.'
                 break
             }
             'Access is denied|AccessDenied' {
@@ -510,6 +512,7 @@ function Test-RemoteComputer([string]$Computer, [hashtable]$Remote = @{}, [scrip
         return (& $Fail $Why[0] $Why[1])
     }
     if (-not $Info.Admin) {
+        $AccountProblem = $true
         return (& $Fail "Signed in as $($Info.User), but that account is not an administrator on $Computer, so it cannot read or remove other people's profiles." $UseAdmin)
     }
     if ($Info.PSVersion -lt 5) {
@@ -1008,6 +1011,7 @@ namespace ProfileCleanupGui {
             <StackPanel x:Name="ConnectSteps"/>
             <TextBlock x:Name="ConnectWhy" TextWrapping="Wrap" Foreground="#B42318" FontWeight="SemiBold" Margin="0,14,0,0" Visibility="Collapsed"/>
             <TextBlock x:Name="ConnectFix" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+            <Button x:Name="RetryAccountButton" Content="Try another account..." HorizontalAlignment="Left" Margin="0,14,0,0" Visibility="Collapsed"/>
           </StackPanel>
         </ScrollViewer>
         </Grid>
@@ -1113,7 +1117,7 @@ $Work.Events.Enqueue([PSCustomObject]@{ Type = 'JobDone' })
 $ConnectScript = @'
 try {
     $Result = Test-RemoteComputer $Items[0] $Work.Remote -OnStep { param($State, $Text) $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Step'; State = $State; Text = $Text }) }
-    $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Checked'; Computer = $Items[0]; Ok = $Result.Ok; User = $Result.User })
+    $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Checked'; Computer = $Items[0]; Ok = $Result.Ok; User = $Result.User; AccountProblem = $Result.AccountProblem })
 } catch {
     $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Step'; State = 'why'; Text = "The check itself failed: $($_.Exception.Message)" })
     $Work.Events.Enqueue([PSCustomObject]@{ Type = 'Checked'; Computer = $Items[0]; Ok = $false })
@@ -1189,6 +1193,7 @@ function Show-ConnectPanel([string]$Title) {
     $Ui.ConnectSteps.Children.Clear()
     $Ui.ConnectWhy.Visibility = 'Collapsed'
     $Ui.ConnectFix.Visibility = 'Collapsed'
+    $Ui.RetryAccountButton.Visibility = 'Collapsed'
     $Ui.ConnectPanel.Visibility = 'Visible'
 }
 function Add-ConnectStep([string]$State, [string]$Text) {
@@ -1426,6 +1431,10 @@ $Timer.Add_Tick({
                     Write-Log "Connected to $($E.Computer) as $($E.User)."
                 } else {
                     $Ui.ConnectTitle.Text = "Could not connect to $($E.Computer)"
+                    if ($E.AccountProblem) {
+                        $Ui.RetryAccountButton.Content = if ($script:Credential) { "Try another account (now $($script:Credential.UserName))..." } else { 'Try another account...' }
+                        $Ui.RetryAccountButton.Visibility = 'Visible'
+                    }
                 }
             }
             'Disk' { $Ui.DiskText.Text = "Disk $($E.Text)$(if ($script:Work.Computer) { " on $($script:Work.Computer)" })" }
@@ -1465,6 +1474,7 @@ $Ui.ConnectButton.Add_Click({ Start-Connect })
 $Ui.ComputerBox.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Start-Connect } })
 $Ui.LocalButton.Add_Click({ Set-LocalTarget })
 $Ui.AccountButton.Add_Click({ if ((Show-AccountDialog) -and $Ui.ComputerBox.Text.Trim()) { Start-Connect } })
+$Ui.RetryAccountButton.Add_Click({ if (Show-AccountDialog) { Start-Connect } })
 $Ui.SelectOldButton.Add_Click({ Select-OldProfiles })
 $Ui.SelectNoneButton.Add_Click({ foreach ($Row in $Rows) { $Row.Selected = $false } })
 $Ui.RefreshButton.Add_Click({ Update-ProfileList })
