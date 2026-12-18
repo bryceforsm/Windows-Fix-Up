@@ -1564,28 +1564,88 @@ Invoke-Task -Description 'Synchronizing the system clock...' -ScriptBlock {
         Start-Service -Name W32Time -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 2
     }
-    # How far off is the clock? (Needs to reach time.windows.com; skipped quietly if it cannot.)
-    $OffsetSeconds = $null
-    $Sample = & w32tm.exe /stripchart /computer:time.windows.com /dataonly /samples:1 2>&1 | Out-String
-    if ($Sample -match ',\s*([+-]?\d+(?:\.\d+)?)s') { $OffsetSeconds = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+    # Where this computer gets its time. A time server set by Group Policy, by the domain, or by hand is never
+    # changed: the source is only replaced when it is clearly broken (see below).
+    $PolicyKey = 'HKLM:\SOFTWARE\Policies\Microsoft\W32Time'
+    $Policy = Get-ItemProperty -LiteralPath "$PolicyKey\Parameters" -ErrorAction SilentlyContinue
+    $SetByPolicy = [bool](Get-ChildItem -LiteralPath $PolicyKey -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.ValueCount -gt 0 }) -or
+                   [bool]((Get-Item -LiteralPath $PolicyKey -ErrorAction SilentlyContinue).ValueCount)
+    $Local = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' -ErrorAction SilentlyContinue
+    $OnDomain = [bool](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain
 
-    & w32tm.exe /resync /force 2>&1 | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) {
-        # Often the service just has no time source configured yet.
-        & w32tm.exe /config /update 2>&1 | Out-Null
-        & w32tm.exe /resync /force 2>&1 | ForEach-Object { Write-Host $_ }
+    # The server to measure the clock against: the one Windows actually uses, if it is a real server.
+    $FirstServer = { param($List) if ($List) { (("$List".Trim() -split '\s+')[0] -split ',')[0] } }
+    $Source = ((& w32tm.exe /query /source 2>&1 | Out-String).Trim() -split ',')[0]
+    $TimeServer = if ($LASTEXITCODE -eq 0 -and $Source -match '^[\w.-]+$' -and $Source -notmatch 'CMOS|Free-running|VM IC') { $Source }
+                  elseif ($Policy -and $Policy.NtpServer) { & $FirstServer $Policy.NtpServer }
+                  elseif ($Local -and $Local.Type -eq 'NTP' -and $Local.NtpServer) { & $FirstServer $Local.NtpServer }
+                  else { 'time.windows.com' }
+    if ($SetByPolicy) { Write-HostTimestamp "The time server is set by Group Policy. It will not be changed." }
+
+    # How far off is the clock, in seconds? $null if the time server cannot be reached.
+    # (Reads the number from "22:10:40, +00.0048214s", so it works in any Windows language.)
+    function Get-ClockOffset {
+        $Sample = & w32tm.exe /stripchart /computer:$TimeServer /dataonly /samples:1 2>&1 | Out-String
+        if ($Sample -match ',\s*([+-]?\d+(?:\.\d+)?)s') { return [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+        return $null
     }
-    if ($LASTEXITCODE -eq 0) {
-        if ($null -ne $OffsetSeconds -and [Math]::Abs($OffsetSeconds) -ge 120) {
-            Add-Finding Note ('The clock was off by {0:N0} minutes. It has been corrected.' -f ([Math]::Abs($OffsetSeconds) / 60))
-        } else {
-            Write-HostTimestamp 'The clock is in sync.'
+    # w32tm can exit with 0 even when it did not sync ("no time data was available"), so check its output too.
+    function Invoke-Resync {
+        $Output = @(& w32tm.exe /resync /force 2>&1 | ForEach-Object { "$_" })
+        $Output | Where-Object { $_.Trim() } | ForEach-Object { Write-Host $_ }
+        return ($LASTEXITCODE -eq 0 -and -not ($Output -match 'did not resync|error|0x8'))
+    }
+
+    $OffsetBefore = Get-ClockOffset
+    $Synced = Invoke-Resync
+    for ($Attempt = 2; -not $Synced -and $Attempt -le 3; $Attempt++) {
+        if ($Attempt -eq 2) {
+            # Only a home PC whose time source is clearly broken gets Microsoft's time server: syncing turned off
+            # (NoSync), no server listed, or still set to a domain it is no longer part of. Anything else, and every
+            # policy or domain setup, is kept as it is; the service is only restarted, which often is enough.
+            $Broken = -not $Local -or $Local.Type -eq 'NoSync' -or ($Local.Type -eq 'NTP' -and -not "$($Local.NtpServer)".Trim()) -or
+                      ($Local.Type -in @('NT5DS', 'AllSync') -and -not $OnDomain)
+            # Networks that block outside time servers (common at work) are left alone too: switch only if
+            # time.windows.com actually answers from here.
+            $Reachable = $false
+            if (-not $SetByPolicy -and -not $OnDomain -and $Broken) {
+                $Saved = $TimeServer; $TimeServer = 'time.windows.com'
+                $Reachable = $null -ne (Get-ClockOffset)
+                if (-not $Reachable) { $TimeServer = $Saved }
+            }
+            if ($Reachable) {
+                Write-HostTimestamp "The time source is not set up (type: $(if ($Local) { $Local.Type } else { 'none' })). Setting it to time.windows.com..." -ForegroundColor Yellow
+                & w32tm.exe /config /manualpeerlist:"time.windows.com,0x9" /syncfromflags:manual /update 2>&1 | Out-Null
+            } else {
+                if ($Broken -and -not $SetByPolicy -and -not $OnDomain) {
+                    Write-HostTimestamp 'time.windows.com cannot be reached from this network, so the time source is left as it is.' -ForegroundColor Yellow
+                }
+                Write-HostTimestamp 'Restarting the Windows Time service...' -ForegroundColor Yellow
+            }
+            Restart-Service -Name W32Time -Force -ErrorAction SilentlyContinue
         }
+        # Give the service a moment to collect time samples.
+        Start-Sleep -Seconds 5
+        Write-HostTimestamp "Trying the sync again (attempt $Attempt of 3)..."
+        $Synced = Invoke-Resync
+    }
+
+    # Judge by the clock itself, not by w32tm's message.
+    $OffsetAfter = Get-ClockOffset
+    if ($null -ne $OffsetAfter -and [Math]::Abs($OffsetAfter) -lt 5) {
+        if ($null -ne $OffsetBefore -and [Math]::Abs($OffsetBefore) -ge 120) {
+            Add-Finding Note ('The clock was off by {0:N0} minutes. It has been corrected.' -f ([Math]::Abs($OffsetBefore) / 60))
+        } else {
+            Write-HostTimestamp ('The clock is in sync with {0} (within {1:N1} seconds).' -f $TimeServer, [Math]::Abs($OffsetAfter))
+        }
+    } elseif ($null -ne $OffsetAfter) {
+        Add-Finding Warning ('The clock is off by {0:N0} minutes from {1} and could not be corrected. Wrong time breaks Windows Update, the Microsoft Store and websites: set it in Settings > Time & language > Date & time (Sync now).' -f ([Math]::Abs($OffsetAfter) / 60), $TimeServer)
+    } elseif ($Synced) {
+        Write-HostTimestamp 'The clock was synced.'
     } else {
-        Add-Finding Warning 'Could not sync the clock with the time server. If the date or time is wrong, Windows Update, the Microsoft Store and websites can fail: check them in Settings > Time & language.'
+        Add-Finding Warning "Could not reach the time server ($TimeServer) to check the clock. A firewall or the network may be blocking it. If the date or time is wrong, set it in Settings > Time & language > Date & time."
     }
 }
-
 # Check if we can connect to Microsoft.com
 Invoke-Task -Description 'Checking if we can connect to Microsoft.com...' -ScriptBlock {
     try {
