@@ -286,9 +286,10 @@ function Show-Message {
 }
 
 # --- Asking for administrator rights, explained ---
-# A small window says why before Windows shows its permission prompt, and stays visible (dimmed) behind it.
-# The prompt names PowerShell, not Windows Fix-Up, so the window says that too. If the prompt is declined it
-# offers to ask again instead of quietly closing. $Relaunch starts the elevated copy (throws if declined).
+# A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
+# Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
+# window says that too. If the prompt is declined it offers to ask again instead of quietly closing.
+# $Relaunch starts the elevated copy (throws if the prompt is declined).
 function Request-Elevation([scriptblock]$Relaunch) {
     [xml]$PermissionXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -310,10 +311,10 @@ function Request-Elevation([scriptblock]$Relaunch) {
         <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
         <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
-                   Text="Windows will now ask &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes to continue. If it asks for a password, an administrator of this computer needs to type it."/>
-        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0" Visibility="Collapsed">
-          <Button x:Name="PermClose" Content="Close" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
-          <Button x:Name="PermRetry" Content="Ask again" Padding="16,6" MinWidth="96" IsDefault="True"
+                   Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
+        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+          <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
+          <Button x:Name="PermRetry" Content="Continue" Padding="16,6" MinWidth="96" IsDefault="True"
                   Background="#0067C0" Foreground="White" BorderBrush="#0067C0"/>
         </StackPanel>
       </StackPanel>
@@ -326,15 +327,24 @@ function Request-Elevation([scriptblock]$Relaunch) {
     foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
-    $El.PermRetry.Add_Click({ $State.Choice = 'Retry'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $El.PermClose.Add_Click({ $State.Choice = 'Close'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $Perm.Add_Closed({ if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $Perm.Show()
-    # Draw it now, and leave a moment to read it before Windows dims the screen for its prompt.
-    $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
-    Start-Sleep -Milliseconds 900
+    [void]$Perm.Activate()
+    [void]$El.PermRetry.Focus()
 
     while ($true) {
+        # Wait for Continue / Ask again (Escape, Cancel or closing the window ends here).
+        $State.Choice = $null
+        $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
+        [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
+        $State.Frame = $null
+        if ($State.Choice -ne 'Go') { break }
+
+        $El.PermButtons.Visibility = 'Collapsed'
+        $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
+        $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
         try {
             & $Relaunch
             break
@@ -353,16 +363,11 @@ function Request-Elevation([scriptblock]$Relaunch) {
                 $El.PermBody.Text = $Inner.Message
                 $El.PermHint.Text = 'Click Ask again to try once more.'
             }
+            $El.PermRetry.Content = 'Ask again'
+            $El.PermClose.Content = 'Close'
             $El.PermButtons.Visibility = 'Visible'
-            # Wait for a button (Escape or closing the window counts as Close).
-            $State.Choice = $null
-            $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
-            [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
-            $State.Frame = $null
-            if ($State.Choice -ne 'Retry') { break }
-            $El.PermButtons.Visibility = 'Collapsed'
-            $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
-            $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
+            [void]$Perm.Activate()
+            [void]$El.PermRetry.Focus()
         }
     }
     try { $Perm.Close() } catch { }
@@ -1318,15 +1323,18 @@ if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdent
             $ArgumentList += "-$Parameter"
         }
 
-        # Say why before Windows asks; ask again if the prompt is declined. Relaunches in the same PowerShell
-        # (7 or 5.1) that is running now, in a new window.
+        # Say why and wait for Enter before Windows asks (not with -Unattended); ask again if the prompt is declined.
+        # Relaunches in the same PowerShell (7 or 5.1) that is running now, in a new window.
         Write-Host ''
         Write-Host '  Windows Fix-Up needs your permission' -ForegroundColor Cyan
         Write-Host '  To repair Windows it fixes system files, services and settings, which only an administrator can change.'
-        Write-Host '  Windows will now ask "Do you want to allow this app to make changes to your device?" It names'
-        Write-Host '  PowerShell: that is the program Windows Fix-Up runs in. Click Yes to continue.' -ForegroundColor Gray
+        Write-Host '  Next, Windows asks "Do you want to allow this app to make changes to your device?" It names'
+        Write-Host '  PowerShell: that is the program Windows Fix-Up runs in. Click Yes there.' -ForegroundColor Gray
         Write-Host ''
-        Start-Sleep -Milliseconds 900
+        if (-not $Unattended) {
+            $Answer = Read-Host '  Press Enter to continue, or type Q to quit'
+            if ($Answer -match '^\s*q') { exit 1 }
+        }
         while ($true) {
             try {
                 Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Verb RunAs -ArgumentList $ArgumentList -ErrorAction Stop
