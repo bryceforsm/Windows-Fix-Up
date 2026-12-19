@@ -53,6 +53,8 @@
     [switch]$ScheduleMemoryTest,
     [Parameter(HelpMessage = 'Restores the default Windows power plans')]
     [switch]$RestorePowerPlans,
+    [Parameter(HelpMessage = 'Skips the System Restore point made before the repairs')]
+    [switch]$SkipRestorePoint,
     [switch]$All, # CAUTION: Overrides all parameters and enables them
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
@@ -61,7 +63,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.7'
+$ScriptVersion = '2026.12.19.8'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -232,12 +234,17 @@ $OptionInfo = @{
     ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
                                Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
                                Caution = 'The next restart takes 10 to 30 minutes longer. Let it finish.' }
+    SkipRestorePoint      = @{ Group = 'Advanced'; Label = 'Don''t create a restore point'
+                               Detail = 'Skips the System Restore point that is made before anything changes (and does not turn System Protection on).'
+                               Caution = 'If a repair causes a problem, System Restore cannot undo it.' }
     RestorePowerPlans     = @{ Group = 'Power'; Label = 'Restore the default power plans'
                                Detail = 'Brings back Windows'' own power plans. Fixes missing plans and broken sleep, screen-off or battery settings.'
                                Caution = 'Custom power plans, and plans added by the computer maker, are removed.' }
 }
 $GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Security', 'Power', 'Advanced', 'Other')
 $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
+# Options that turn a safety step off: never switched on by "Select all", the console's "A" or -All.
+$NotInSelectAll = @('SkipRestorePoint')
 
 # Patterns for the lines the repairs print.
 $SummaryPattern = '^\[Summary\] (OK|Note|Warning|Problem): (.+)$'
@@ -749,18 +756,21 @@ if (-not $Options) {
 
       <Border Grid.Row="0" Style="{StaticResource Card}">
         <StackPanel>
-          <DockPanel>
-            <Button x:Name="DetailsButton" DockPanel.Dock="Right" Content="System details" Padding="12,5" MinWidth="0" VerticalAlignment="Top"
-                    ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"/>
-            <Button x:Name="HistoryButton" DockPanel.Dock="Right" Content="Previous runs" Padding="12,5" MinWidth="0" VerticalAlignment="Top" Visibility="Collapsed"
-                    ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"/>
-            <TextBlock x:Name="SystemInfo" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          </DockPanel>
+          <!-- The computer line has the full width; the buttons sit beside the description, which can wrap. -->
+          <TextBlock x:Name="SystemInfo" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
           <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6"
                   Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
             <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
           </Border>
-          <TextBlock TextWrapping="Wrap" Foreground="#4B5563" Margin="0,8,0,0"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
+          <DockPanel Margin="0,8,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+              <Button x:Name="HistoryButton" Content="Previous runs" Padding="12,5" MinWidth="0" Visibility="Collapsed"
+                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"/>
+              <Button x:Name="DetailsButton" Content="System details" Padding="12,5" MinWidth="0"
+                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"/>
+            </StackPanel>
+            <TextBlock TextWrapping="Wrap" Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
+          </DockPanel>
         </StackPanel>
       </Border>
 
@@ -936,7 +946,9 @@ if ((Get-Date).Month -eq 12) {
 $Os = Get-CimInstance -ClassName Win32_OperatingSystem
 $SystemDrive = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
 $FreeText = if ($SystemDrive) { '{0:N1} GB free on {1}' -f ($SystemDrive.FreeSpace / 1GB), $env:SystemDrive } else { '' }
-$Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
+# One line next to the buttons: "Microsoft" is left out, and the full text is in the tooltip if it still does not fit.
+$Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $("$($Os.Caption)" -replace '^Microsoft\s+', '') (build $($Os.BuildNumber))  |  $FreeText"
+$Ui.SystemInfo.ToolTip = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
 $Ui.EngineBadge.Text = "Running on $EngineLabel"
 $Ui.EngineBadge.ToolTip = $CurrentExe
 $Ui.VersionRun.Text = "Version $ScriptVersion  $([char]0x2022)  "
@@ -1048,7 +1060,7 @@ $Ui.RecommendedButton.Add_Click({
     Update-RestartState
 })
 $Ui.SelectAllButton.Add_Click({
-    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $true }
+    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $NotInSelectAll -notcontains $Cb.Tag.Name }
     Update-RestartState
 })
 $Ui.ClearButton.Add_Click({
@@ -2830,7 +2842,7 @@ function Read-OptionMenu([object[]]$MenuOptions) {
         $Selection = Read-Host '  Choice'
         if ([string]::IsNullOrWhiteSpace($Selection)) { break }
         foreach ($Item in ($Selection -split '[,\s]+' | Where-Object { $_ })) {
-            if ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { $Option.Selected = $true } }
+            if ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { $Option.Selected = $NotInSelectAll -notcontains $Option.Name } }
             elseif ($Item -match '^(n|none)$') { foreach ($Option in $Ordered) { $Option.Selected = $false } }
             elseif ($Item -match '^(\d+)-(\d+)$') {
                 foreach ($Index in ([int]$Matches[1])..([int]$Matches[2])) { if ($Index -ge 1 -and $Index -le $Ordered.Count) { $Ordered[$Index - 1].Selected = -not $Ordered[$Index - 1].Selected } }
@@ -3292,8 +3304,9 @@ if ($Interactive -and -not $SkipInteractive) {
 
 # -All switches on every optional fix.
 if ($All) {
-    foreach ($Option in $MenuOptions) { Set-Variable -Name $Option.Name -Value ([switch]$true) }
-    Write-Host "All optional fixes are switched on: $(($MenuOptions | ForEach-Object Name) -join ', ')"
+    $AllOn = @($MenuOptions | Where-Object { $NotInSelectAll -notcontains $_.Name })
+    foreach ($Option in $AllOn) { Set-Variable -Name $Option.Name -Value ([switch]$true) }
+    Write-Host "All optional fixes are switched on: $(($AllOn | ForEach-Object Name) -join ', ')"
 } elseif ($PSBoundParameters.Count -gt 0) {
     Write-Host "Options: $(($PSBoundParameters.Keys | ForEach-Object { '-' + $_ }) -join ' ')"
 }
@@ -3350,43 +3363,47 @@ Invoke-Task -Description 'Checking for a pending restart...' -ScriptBlock {
 
 # A System Restore point before anything changes, so the computer can be put back if something goes wrong.
 # (Through WMI rather than Checkpoint-Computer, which PowerShell 7 does not have.)
-Invoke-Task -Description 'Creating a System Restore point...' -ScriptBlock {
-    if ((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore' -ErrorAction SilentlyContinue).DisableSR -eq 1) {
-        Add-Finding Note 'No restore point was made: System Restore is turned off by a policy (common on work and school computers).'
-        return
-    }
-    $Drive = "$WindowsDriveLetter\"
-    $IsOn = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).RPSessionInterval -eq 1
-    if (-not $IsOn) {
-        # Turn System Protection on for the Windows drive, capped at 5% of it, but only with room to spare.
-        $Free = (Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$WindowsDriveLetter'" -ErrorAction SilentlyContinue).FreeSpace
-        if ($Free -lt 20GB) {
-            Add-Finding Note "No restore point was made: System Protection is off, and with $([Math]::Round($Free / 1GB, 1)) GB free there is not enough room to turn it on (it needs about 20 GB free)."
+if ($SkipRestorePoint) {
+    Write-HostTimestamp 'Not creating a System Restore point (-SkipRestorePoint).'
+} else {
+    Invoke-Task -Description 'Creating a System Restore point...' -ScriptBlock {
+        if ((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore' -ErrorAction SilentlyContinue).DisableSR -eq 1) {
+            Add-Finding Note 'No restore point was made: System Restore is turned off by a policy (common on work and school computers).'
             return
         }
-        Write-HostTimestamp "System Protection is off. Turning it on for $WindowsDriveLetter (up to 5% of the drive)..."
-        $Result = Invoke-CimMethod -Namespace root/default -ClassName SystemRestore -MethodName Enable -Arguments @{ Drive = $Drive } -ErrorAction SilentlyContinue
-        if (-not $Result -or $Result.ReturnValue -ne 0) {
-            Add-Finding Warning "Could not turn on System Protection (code $($Result.ReturnValue)), so no restore point was made. It can be turned on in Control Panel > System > System Protection."
-            return
+        $Drive = "$WindowsDriveLetter\"
+        $IsOn = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).RPSessionInterval -eq 1
+        if (-not $IsOn) {
+            # Turn System Protection on for the Windows drive, capped at 5% of it, but only with room to spare.
+            $Free = (Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$WindowsDriveLetter'" -ErrorAction SilentlyContinue).FreeSpace
+            if ($Free -lt 20GB) {
+                Add-Finding Note "No restore point was made: System Protection is off, and with $([Math]::Round($Free / 1GB, 1)) GB free there is not enough room to turn it on (it needs about 20 GB free)."
+                return
+            }
+            Write-HostTimestamp "System Protection is off. Turning it on for $WindowsDriveLetter (up to 5% of the drive)..."
+            $Result = Invoke-CimMethod -Namespace root/default -ClassName SystemRestore -MethodName Enable -Arguments @{ Drive = $Drive } -ErrorAction SilentlyContinue
+            if (-not $Result -or $Result.ReturnValue -ne 0) {
+                Add-Finding Warning "Could not turn on System Protection (code $($Result.ReturnValue)), so no restore point was made. It can be turned on in Control Panel > System > System Protection."
+                return
+            }
+            & vssadmin.exe resize shadowstorage /for=$WindowsDriveLetter /on=$WindowsDriveLetter /maxsize=5% 2>&1 | Out-Host
+            Add-Finding Note "Turned on System Protection for $WindowsDriveLetter (it uses up to 5% of the drive), so restore points can be made."
         }
-        & vssadmin.exe resize shadowstorage /for=$WindowsDriveLetter /on=$WindowsDriveLetter /maxsize=5% 2>&1 | Out-Host
-        Add-Finding Note "Turned on System Protection for $WindowsDriveLetter (it uses up to 5% of the drive), so restore points can be made."
-    }
 
-    # Windows makes at most one restore point a day this way: if there is a recent one, that one is the safety net.
-    $Newest = Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue |
-        ForEach-Object { [PSCustomObject]@{ Time = [Management.ManagementDateTimeConverter]::ToDateTime($_.CreationTime); Name = $_.Description } } |
-        Sort-Object Time | Select-Object -Last 1
-    if ($Newest -and $Newest.Time -gt (Get-Date).AddHours(-24)) {
-        Write-HostTimestamp "A restore point from $($Newest.Time.ToString('g')) already exists ($($Newest.Name)). Windows allows one a day, so that one will be used."
-        return
-    }
-    $Result = Invoke-CimMethod -Namespace root/default -ClassName SystemRestore -MethodName CreateRestorePoint -Arguments @{ Description = 'Before Windows Fix-Up'; RestorePointType = [uint32]12; EventType = [uint32]100 } -ErrorAction SilentlyContinue
-    if ($Result -and $Result.ReturnValue -eq 0) {
-        Write-HostTimestamp 'Created the restore point "Before Windows Fix-Up". To go back: search the Start menu for "Create a restore point" > System Restore.'
-    } else {
-        Add-Finding Warning "Could not create a restore point (code $($Result.ReturnValue)). The repairs still run; the Volume Shadow Copy service may be broken, which the DISM repair can fix."
+        # Windows makes at most one restore point a day this way: if there is a recent one, that one is the safety net.
+        $Newest = Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue |
+            ForEach-Object { [PSCustomObject]@{ Time = [Management.ManagementDateTimeConverter]::ToDateTime($_.CreationTime); Name = $_.Description } } |
+            Sort-Object Time | Select-Object -Last 1
+        if ($Newest -and $Newest.Time -gt (Get-Date).AddHours(-24)) {
+            Write-HostTimestamp "A restore point from $($Newest.Time.ToString('g')) already exists ($($Newest.Name)). Windows allows one a day, so that one will be used."
+            return
+        }
+        $Result = Invoke-CimMethod -Namespace root/default -ClassName SystemRestore -MethodName CreateRestorePoint -Arguments @{ Description = 'Before Windows Fix-Up'; RestorePointType = [uint32]12; EventType = [uint32]100 } -ErrorAction SilentlyContinue
+        if ($Result -and $Result.ReturnValue -eq 0) {
+            Write-HostTimestamp 'Created the restore point "Before Windows Fix-Up". To go back: search the Start menu for "Create a restore point" > System Restore.'
+        } else {
+            Add-Finding Warning "Could not create a restore point (code $($Result.ReturnValue)). The repairs still run; the Volume Shadow Copy service may be broken, which the DISM repair can fix."
+        }
     }
 }
 

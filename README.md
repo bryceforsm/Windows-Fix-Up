@@ -94,8 +94,9 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-RunDefenderScan` | Runs a Microsoft Defender quick scan (5 to 15 minutes) and lists any threats it finds. Skipped when another antivirus is in charge. |
 | `-ScheduleMemoryTest` | Schedules Windows Memory Diagnostic for the next restart (the restart takes 10 to 30 minutes longer). Use it for blue screens and random crashes. |
 | `-RestorePowerPlans` | Restores Windows' default power plans (`powercfg -restoredefaultschemes`). Custom and manufacturer plans are removed. |
+| `-SkipRestorePoint` | Skips the System Restore point made before the repairs (and does not turn System Protection on). `-All` and "Select all" leave it off. |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
-| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). |
+| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`), except `-SkipRestorePoint`. |
 | `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
 | `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
@@ -120,7 +121,7 @@ The script performs the following actions in sequence to repair and optimize you
 
 2.   **System Restore Point**
     *   Creates a restore point ("Before Windows Fix-Up") before anything is changed, so Windows can be put back if a repair, or an update that was waiting, makes things worse. Windows allows one a day, so a restore point from the last 24 hours is used instead.
-    *   If System Protection is off, it is turned on for the Windows drive (using up to 5% of it), but only when at least 20 GB is free. It is left alone when a policy turns System Restore off.
+    *   If System Protection is off, it is turned on for the Windows drive (using up to 5% of it), but only when at least 20 GB is free. It is left alone when a policy turns System Restore off. The `-SkipRestorePoint` parameter skips this step.
 
 3.   **WMI Repository Verification and Repair**
     *   Checks the health of the Windows Management Instrumentation (WMI) repository. If it is found to be inconsistent, the script first attempts to salvage it. If salvaging is unsuccessful or the `-ResetWMI` parameter is used, it proceeds to rebuild the repository to resolve issues with system management tools and services.
