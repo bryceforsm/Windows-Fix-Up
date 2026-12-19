@@ -11,7 +11,7 @@ No PowerShell knowledge needed.
 
 1.  **Download:** Open [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/blob/main/Windows-Fix-Up.bat) and click the **Download raw file** button (the downward arrow ⤓ at the top right of the file). It's one file with everything inside; you don't need anything else from this page.
 2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder and click **Yes** on the permission prompt.
-3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**.
+3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
 
 <p align="center">
   <img src="docs/screenshots/setup.png" alt="The Windows Fix-Up window: computer details, a list of optional fixes with on/off switches, and the Start Fix-Up button" width="760">
@@ -28,7 +28,7 @@ While it runs, the window shows which step it's on, a checklist of the steps tha
 Click **System details** (top right of the window, or at the bottom while it runs) for a read-only look at anything that could be breaking Windows. Nothing is changed. It takes up to a minute and fills in section by section:
 
 * **Computer and Windows:** model, BIOS age, Windows version and install date, time since the last real restart (and whether Fast Startup is on), pending restarts, activation.
-* **Windows 11 compatibility:** each of Microsoft's requirements (processor, cores and speed, memory, disk size, UEFI, GPT disk, Secure Boot, TPM 2.0), Windows Update's own verdict if it has checked, and one line summing it up. On Windows 10 it also points out that support has ended. On Windows 11 it shows whether the computer was upgraded despite unsupported hardware, which can stop feature updates.
+* **Windows 11 compatibility** (only shown when something is not met, or on Windows 10): which of Microsoft's requirements the computer misses (processor, cores and speed, memory, disk size, UEFI, GPT disk, Secure Boot, TPM 2.0), Windows Update's own verdict if it says no, and one line summing it up. On Windows 10 it also points out that support has ended. On Windows 11 it shows whether the computer was upgraded despite unsupported hardware, which can stop feature updates.
 * **Processor, memory and power:** memory in use, page file, battery wear, power plan.
 * **Drives:** free space, disk health, wear and temperature, the "needs a disk check" flag, and disk errors from the last 30 days (with which disk they were on).
 * **Crashes and stability:** the Reliability Monitor score, blue screens and their stop codes, unexpected shutdowns, hardware (WHEA) errors, programs and services that keep crashing, the last memory test result.

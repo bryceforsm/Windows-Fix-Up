@@ -53,7 +53,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.2'
+$ScriptVersion = '2026.12.19.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -632,7 +632,7 @@ if (-not $Options) {
                   Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
             <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
           </Border>
-          <TextBlock x:Name="AlwaysRunsText" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,8,0,0"/>
+          <TextBlock TextWrapping="Wrap" Foreground="#4B5563" Margin="0,8,0,0"><Run x:Name="AlwaysRunsText"/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
         </StackPanel>
       </Border>
 
@@ -836,7 +836,8 @@ if ($Warnings) {
     $Ui.WarningsPanel.Visibility = 'Visible'
 }
 
-$Ui.AlwaysRunsText.Text = 'Every run saves an inventory of the computer to a detailed log, checks and repairs WMI, re-enables core Windows services, syncs the clock, checks drive health and free space, scans system files (SFC, twice), repairs the Windows image (DISM), resets the print spooler, clears the Microsoft Store cache, re-registers built-in apps, rebuilds the search index, looks for recent crashes and device problems, and schedules a disk check (CHKDSK) for the next restart. At the end it lists what it found.'
+$Ui.AlwaysRunsText.Text = "Every run does $(@(Get-PlannedSteps @('Unattended', 'SkipInteractive')).Count) standard checks and repairs, such as repairing system files and the Windows image, and lists what it found at the end. "
+$Ui.DefaultStepsLink.Add_Click({ Show-DefaultSteps })
 
 # --- Option checkboxes ---
 $CheckBoxes = @()
@@ -1406,9 +1407,12 @@ Invoke-Check 'Activation' {
 
 # ---------------------------------------------------------------------------
 # Microsoft's Windows 11 requirements, one by one. On Windows 10 a failed one blocks the upgrade; on Windows 11
-# (installed with a workaround) it can mean feature updates are not offered.
-Start-Section 'Windows 11 compatibility'
-Invoke-Check 'Windows 11' {
+# (installed with a workaround) it can mean feature updates are not offered. The section only appears when something
+# is not met (or the computer is still on Windows 10), and then lists only the requirements that need attention.
+Invoke-Check 'Windows 11 compatibility' {
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $EmitItem = ${function:Add-Item}
+    function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '') { $Rows.Add(@($Name, $Value, $Level, $Detail)) }
     $Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
     $IsWin11 = $Build -ge 22000
     $FailLevel = if ($IsWin11) { 'Note' } else { 'Warning' }
@@ -1422,7 +1426,7 @@ Invoke-Check 'Windows 11' {
     }
 
     if (-not $IsWin11) {
-        Add-Item 'Windows 10 support' 'Ended' 'Warning' 'Windows 10 stopped getting free security updates on 14 October 2025, and the paid one-year extension ended on 13 October 2026. Upgrade to Windows 11 if the checks below pass; otherwise this computer keeps working but is no longer protected by updates.'
+        Add-Item 'Windows 10 support' 'Ended' 'Warning' 'Windows 10 stopped getting free security updates on 14 October 2025, and the paid one-year extension ended on 13 October 2026. Upgrade to Windows 11 if the "Windows 11 requirements" line below says it is ready; otherwise this computer keeps working but is no longer protected by updates.'
     }
 
     # Processor: Microsoft lists supported models; this judges by generation (Intel 8th gen / AMD Ryzen 2000 and newer).
@@ -1503,6 +1507,15 @@ Invoke-Check 'Windows 11' {
         Add-Item 'Windows 11 requirements' "Probably ready (check: $($Unsure -join ', '))" 'Note'
     } else {
         Add-Item 'Windows 11 requirements' $(if ($IsWin11) { 'All met' } else { 'Ready to upgrade' }) 'OK' $(if (-not $IsWin11) { 'Settings > Windows Update offers the upgrade, or use Microsoft''s Windows 11 Installation Assistant.' } else { '' })
+    }
+
+    $NeedsAttention = @($Rows | Where-Object { $_[2] -ne 'OK' })
+    if ($NeedsAttention.Count) {
+        Start-Section 'Windows 11 compatibility'
+        foreach ($Row in $Rows) {
+            # Passing requirements are left out, except the summary line (always last).
+            if ($Row[2] -ne 'OK' -or $Row[0] -eq 'Windows 11 requirements') { & $EmitItem $Row[0] $Row[1] $Row[2] $Row[3] }
+        }
     }
 }
 
@@ -1904,6 +1917,143 @@ $DetailLook = [ordered]@{
     Note    = @{ Glyph = [char]0xE946; Color = '#0067C0'; Mark = 'i' }
     OK      = @{ Glyph = [char]0xE73E; Color = '#107C10'; Mark = '+' }
     Info    = @{ Glyph = [char]0xE946; Color = '#8A9099'; Mark = '-' }
+}
+
+# --- "What it does by default" window ---
+# What each default step does and why, matched to the step's description. Get-PlannedSteps reads the steps from the
+# repairs below, so the window always lists what really runs; a new default step without an entry here still shows up.
+$DefaultStepInfo = @(
+    @{ Match = '^Checking for a pending restart'; What = 'Sees whether Windows is waiting to restart to finish an update or an installation.'
+       Why = 'Repairs and updates often fail, or report misleading results, until that restart has happened, so it warns you first.' }
+    @{ Match = '^Checking and repairing the WMI'; What = 'Checks WMI, the database Windows and many programs use to read information about the computer, and rebuilds it if it is damaged.'
+       Why = 'A damaged WMI breaks pages in Settings, device information, updates and management tools, and several later steps rely on it.' }
+    @{ Match = '^Saving a system inventory'; What = 'Writes the computer model, Windows version, running programs and startup items to the log file.'
+       Why = 'If something is still wrong afterwards, the log shows whoever is helping you what the computer looked like before the repairs.' }
+    @{ Match = '^Re-enabling core Windows services'; What = 'Turns back on the Windows services needed for updates, the Microsoft Store, networking, sound, printing and the firewall, if they have been disabled, using Windows'' own default settings.'
+       Why = '"Speed-up" tools and some malware switch these off, which quietly breaks updates, the Store and more.' }
+    @{ Match = '^Synchronizing the system clock'; What = 'Sets the clock from the internet time server.'
+       Why = 'A wrong clock breaks secure connections, so Windows Update, the Store and websites fail with certificate errors.' }
+    @{ Match = '^Checking if we can connect to Microsoft'; What = 'Tests the internet connection to Microsoft.'
+       Why = 'Several repairs download files from Microsoft. If it cannot connect, it says so, so that a later failure makes sense.' }
+    @{ Match = '^Checking drive health'; What = 'Reads the drives'' own health reports (SMART), wear and error counts.'
+       Why = 'A failing drive causes crashes, damaged files and slowness that no repair can fix, so it is better to know first.' }
+    @{ Match = '^Checking free space'; What = 'Checks the free space on the Windows drive, and clears old temporary files if there is less than 10 GB.'
+       Why = 'DISM and Windows Update need room to work and fail with confusing errors when the drive is nearly full.' }
+    @{ Match = '^Checking for a leftover Windows Update server'; What = 'Looks for a setting that sends Windows Update to a company''s own update server. If the computer is not managed by an organization and that server cannot be reached, it removes the setting.'
+       Why = 'Leftovers from a former work computer or a tweaking tool make Windows Update ask a server that no longer exists, so updates never arrive.' }
+    @{ Match = '^Scanning and repairing system files with SFC'; What = 'System File Checker compares Windows'' own files with known-good copies and replaces any that are damaged.'
+       Why = 'Damaged system files cause crashes, error messages and features that stop working.' }
+    @{ Match = '^Cleaning up the component store'; What = 'Removes old, replaced update files from the component store (WinSxS), where Windows keeps its spare copies.'
+       Why = 'It frees space and leaves a smaller store for the repair that follows. Updates that are already installed can no longer be uninstalled afterwards.' }
+    @{ Match = '^Checking system image health'; What = 'A quick check of whether Windows has already recorded damage to its own image.'
+       Why = 'A fast first look before the slower scan.' }
+    @{ Match = '^Scanning for component store corruption'; What = 'Scans the whole component store, the source SFC copies good files from, for damage.'
+       Why = 'If that source is damaged, SFC cannot repair files properly.' }
+    @{ Match = '^Repairing the system image'; What = 'Repairs the component store, downloading good copies from Windows Update where needed.'
+       Why = 'This fixes the problems SFC cannot fix on its own.' }
+    @{ Match = '^Running SFC again'; What = 'Runs System File Checker a second time, now that its source has been repaired.'
+       Why = 'Files it could not fix the first time can usually be fixed now.' }
+    @{ Match = '^Running fixes on the Print Spooler'; What = 'Stops the print service, deletes print jobs that are stuck, and starts it again.'
+       Why = 'One stuck print job blocks everything printed after it.' }
+    @{ Match = '^Clearing the Microsoft Store cache'; What = 'Clears the Microsoft Store''s cache (the same as running wsreset).'
+       Why = 'A damaged cache stops Store apps from downloading, updating or opening.' }
+    @{ Match = '^Invoking Windows Store app updates'; What = 'Asks the Microsoft Store to check for app updates.'
+       Why = 'Built-in apps such as Photos, Calculator and the Store itself get their fixes through the Store.' }
+    @{ Match = '^Re-registering all Windows AppX packages'; What = 'Registers the built-in apps again (Start menu, Settings, Photos and the rest) for every user.'
+       Why = 'It fixes apps and parts of the Start menu that will not open, or have gone missing, after an update or a profile problem.' }
+    @{ Match = '^Checking whether the Windows drive needs a disk check'; What = 'Checks whether Windows has found damage to the file system on the Windows drive, and if so schedules a disk check (CHKDSK) for the next restart.'
+       Why = 'That kind of damage can only be repaired while Windows is not running. The check is only scheduled when it is needed, because it can take a long time.' }
+    @{ Match = '^Clearing Windows Search Index'; What = 'Deletes the Windows Search index so that Windows builds it again.'
+       Why = 'A damaged index makes searching from the Start menu and File Explorer slow, incomplete or broken. It rebuilds in the background over the next few hours.' }
+    @{ Match = '^Looking for recent crashes'; What = 'Looks at recent blue screens, programs that crashed and devices with problems.'
+       Why = 'These usually need a different fix (a driver update, or a failing device), so they are listed in the summary at the end.' }
+)
+
+function New-StepText([string]$Text, [string]$Color, [double]$Top) {
+    $Block = New-Object System.Windows.Controls.TextBlock
+    $Block.Text = $Text; $Block.TextWrapping = 'Wrap'; $Block.Foreground = New-Brush $Color
+    $Block.Margin = New-Object System.Windows.Thickness(0, $Top, 0, 0)
+    return $Block
+}
+
+function Show-DefaultSteps {
+    [xml]$StepsXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up - What it does by default" Width="760" Height="720" MinWidth="520" MinHeight="400"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Grid Margin="18,16,18,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Border Grid.Row="0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+      <StackPanel>
+        <TextBlock Text="What it does by default" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock x:Name="StepsIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+    </Border>
+    <Border Grid.Row="1" Margin="0,12,0,0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="StepsList" Margin="14,4,18,4"/>
+      </ScrollViewer>
+    </Border>
+    <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+      <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="460"
+                 Text="The optional fixes you switch on run in between these steps. Every step is written to the log file."/>
+      <Button x:Name="StepsClose" DockPanel.Dock="Right" Content="Close" IsCancel="True" IsDefault="True"/>
+    </DockPanel>
+  </Grid>
+</Window>
+'@
+    $StepsWindow = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $StepsXaml))
+    # The main window's button style, so both look the same.
+    $StepsWindow.Resources.MergedDictionaries.Add($Window.Resources)
+    $StepsWindow.Owner = $Window
+    $StepsWindow.Icon = $Window.Icon
+    $Steps = @(Get-PlannedSteps @('Unattended', 'SkipInteractive'))
+    $StepsWindow.FindName('StepsIntro').Text = "Every run does these $($Steps.Count) checks and repairs, in this order, and lists what it found at the end. None of them remove your documents, photos or programs. Scanning and repairing system files (SFC and DISM) takes most of the time."
+    $List = $StepsWindow.FindName('StepsList')
+    $Number = 0
+    foreach ($Step in $Steps) {
+        $Number++
+        if ($Number -gt 1) {
+            $Line = New-Object System.Windows.Controls.Border
+            $Line.Height = 1; $Line.Background = New-Brush '#EEF0F3'
+            [void]$List.Children.Add($Line)
+        }
+        $Row = New-Object System.Windows.Controls.DockPanel
+        $Row.Margin = New-Object System.Windows.Thickness(0, 10, 0, 10)
+        $Badge = New-Object System.Windows.Controls.Border
+        $Badge.Width = 26; $Badge.Height = 26; $Badge.CornerRadius = New-Object System.Windows.CornerRadius(13)
+        $Badge.Background = New-Brush '#E8F1FB'; $Badge.VerticalAlignment = 'Top'; $Badge.Margin = New-Object System.Windows.Thickness(0, 0, 12, 0)
+        $BadgeText = New-Object System.Windows.Controls.TextBlock
+        $BadgeText.Text = "$Number"; $BadgeText.FontSize = 12; $BadgeText.FontWeight = 'SemiBold'; $BadgeText.Foreground = New-Brush '#0067C0'
+        $BadgeText.HorizontalAlignment = 'Center'; $BadgeText.VerticalAlignment = 'Center'
+        $Badge.Child = $BadgeText
+        [System.Windows.Controls.DockPanel]::SetDock($Badge, 'Left')
+        [void]$Row.Children.Add($Badge)
+        $Text = New-Object System.Windows.Controls.StackPanel
+        $Title = New-StepText $Step.Text '#111827' 3
+        $Title.FontWeight = 'SemiBold'
+        [void]$Text.Children.Add($Title)
+        $Info = $DefaultStepInfo | Where-Object { $Step.Text -match $_.Match } | Select-Object -First 1
+        if ($Info) {
+            [void]$Text.Children.Add((New-StepText $Info.What '#374151' 3))
+            $Why = New-StepText '' '#4B5563' 3
+            $WhyLabel = New-Object System.Windows.Documents.Run('Why: ')
+            $WhyLabel.FontWeight = 'SemiBold'
+            $Why.Inlines.Add($WhyLabel)
+            $Why.Inlines.Add((New-Object System.Windows.Documents.Run($Info.Why)))
+            [void]$Text.Children.Add($Why)
+        }
+        [void]$Row.Children.Add($Text)
+        [void]$List.Children.Add($Row)
+    }
+    $StepsWindow.FindName('StepsClose').Add_Click({ param($ClickSender, $E) [System.Windows.Window]::GetWindow($ClickSender).Close() })
+    [void]$StepsWindow.ShowDialog()
 }
 
 function Show-SystemDetails {
