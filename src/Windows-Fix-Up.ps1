@@ -65,6 +65,168 @@ function Get-PendingRestartReason {
     return $Reasons
 }
 
+#region ======================= Shared by the GUI and the console view =======================
+# --- Friendly descriptions for the script's switches ---
+$OptionInfo = @{
+    RunDiskCleanup        = @{ Group = 'Cleanup and performance'; Label = 'Clean up junk files'
+                               Detail = 'Runs Disk Cleanup and clears temp files, logs, error reports, crash dumps and the update cache. Your Downloads folder is never touched.' }
+    CleanupUpgradeFolders = @{ Group = 'Cleanup and performance'; Label = 'Remove old Windows upgrade folders'
+                               Detail = 'Deletes Windows.old and other leftovers from past Windows upgrades. Often frees 10-30 GB.'
+                               Caution = 'You will no longer be able to go back to your previous version of Windows.' }
+    RunDiskOptimization   = @{ Group = 'Cleanup and performance'; Label = 'Optimize the system drive'
+                               Detail = 'Runs TRIM on an SSD or defragments a hard drive.' }
+    DisableBrandBloat     = @{ Group = 'Cleanup and performance'; Label = 'Disable manufacturer background services'
+                               Detail = 'Stops and disables background services from HP, Dell, ASUS, Lenovo and Acer.'
+                               Caution = 'Manufacturer tools (support assistants, hotkey utilities) may stop working.' }
+    ResetIconCache        = @{ Group = 'Cleanup and performance'; Label = 'Rebuild the icon and thumbnail cache'
+                               Detail = 'Fixes blank, wrong or blurry icons and thumbnails in File Explorer, the desktop and the Start menu.'
+                               Caution = 'Open File Explorer windows close and the taskbar disappears for a few seconds.' }
+    InstallWindowsUpdates = @{ Group = 'Updates'; Label = 'Install all Windows Updates'
+                               Detail = 'Downloads and installs every available update from Microsoft Update.' }
+    ResetWindowsUpdate    = @{ Group = 'Updates'; Label = 'Reset Windows Update'
+                               Detail = 'Resets the Windows Update components. Use this when updates fail or get stuck.' }
+    UpdateAllWinGet       = @{ Group = 'Updates'; Label = 'Update installed apps'
+                               Detail = 'Silently upgrades every app that the Windows Package Manager (winget) can update.' }
+    ResetNetwork          = @{ Group = 'Network'; Label = 'Reset network settings'
+                               Detail = 'Resets Winsock and TCP/IP, flushes DNS and renews the IP address. Try this for internet problems.'
+                               Caution = 'The internet connection drops for a moment.' }
+    CleanupNetworking     = @{ Group = 'Network'; Label = 'Remove and reinstall all network adapters'
+                               Detail = 'Deep network cleanup (netcfg -d). Windows reinstalls the adapters when it restarts.'
+                               Caution = 'Forces a restart. Static IPs, VPN adapters and custom network settings are lost.' }
+    DisableHibernation    = @{ Group = 'Power'; Label = 'Turn off hibernation and Fast Startup'
+                               Detail = 'Makes shutdowns real shutdowns (fixes many driver glitches) and frees the space used by hiberfil.sys.'
+                               Caution = 'Laptops will no longer be able to hibernate.' }
+    ScheduleDiskCheck     = @{ Group = 'Cleanup and performance'; Label = 'Always check the disk for errors at the next restart'
+                               Detail = 'Schedules CHKDSK for the Windows drive: a file system check on an SSD, plus a scan for bad sectors on a hard drive. It runs while Windows starts. Without this, it is scheduled only when Windows has recorded signs of damage.'
+                               Caution = 'The next restart takes longer: minutes on an SSD, an hour or more on a large hard drive. Let it finish.' }
+    ResetWMI              = @{ Group = 'Advanced'; Label = 'Force a WMI rebuild'
+                               Detail = 'Rebuilds the WMI repository from scratch instead of only repairing it when it is broken.'
+                               Caution = 'Only needed for deep WMI corruption.' }
+    ResetGroupPolicy      = @{ Group = 'Advanced'; Label = 'Reset local Group Policy'
+                               Detail = 'Clears policies set on this computer (often left by "tweak" tools or old jobs and schools) that block updates, the Store or settings, clears the policy cache and refreshes policy. A backup copy is kept.'
+                               Caution = 'Settings made with the Local Group Policy Editor are removed. Work or school computers download their organization''s policies again.' }
+}
+$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Power', 'Advanced', 'Other')
+$RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
+
+# Patterns for the lines the repairs print.
+$SummaryPattern = '^\[Summary\] (OK|Note|Warning|Problem): (.+)$'
+$StepPattern ='^\[\d{2}/\d{2}/\d{4}\|\d{2}:\d{2}:\d{2}\]\s+(.+)$'
+$DismProgressPattern = '^\s*\[[=\s]*(\d{1,3}(?:\.\d+)?)%[=\s]*\]\s*$'
+$SfcProgressPattern = 'Verification\s+(\d{1,3})%\s+complete'
+# The line the repairs print when a step ends (see Invoke-Task).
+$StepEndPattern = '^\s*\[detail\] Step ".*" took '
+
+# Reads a process's output on a background thread into a queue, line by line (for the GUI and the console view).
+$ReaderScript = {
+    param($Reader, $Queue)
+    try {
+        while ($null -ne ($Line = $Reader.ReadLine())) { $Queue.Enqueue($Line) }
+    } catch { }
+}
+
+function Start-Reader($Stream, $Queue) {
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [powershell]::Create()
+    $Shell.Runspace = $Runspace
+    [void]$Shell.AddScript($ReaderScript).AddArgument($Stream).AddArgument($Queue)
+    return [PSCustomObject]@{ Shell = $Shell; Handle = $Shell.BeginInvoke(); Runspace = $Runspace }
+}
+
+# --- The step checklist ---
+# The steps are read from the repairs section of this file: every Invoke-Task call is a step. A step inside
+# if (...) blocks that only test switches is listed when the chosen switches make the test true. A step that
+# depends on something only known while running (for example "is winget installed") is listed, and is shown
+# as skipped if the repairs pass it by. So a new Invoke-Task step shows up here without any GUI changes.
+
+# Evaluates an if() condition for the chosen switches: $true, $false, or $null when it depends on more than switches.
+function Test-StepCondition($Node, [string[]]$On) {
+    if ($Node -is [System.Management.Automation.Language.PipelineAst]) {
+        if ($Node.PipelineElements.Count -eq 1 -and $Node.PipelineElements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
+            return Test-StepCondition $Node.PipelineElements[0].Expression $On
+        }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.ParenExpressionAst]) { return Test-StepCondition $Node.Pipeline $On }
+    if ($Node -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $Name = $Node.VariablePath.UserPath
+        if ($SwitchNames -contains $Name) { return ($On -contains $Name) }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.UnaryExpressionAst] -and ('Not', 'Exclaim') -contains "$($Node.TokenKind)") {
+        $Inner = Test-StepCondition $Node.Child $On
+        if ($null -eq $Inner) { return $null }
+        return (-not $Inner)
+    }
+    if ($Node -is [System.Management.Automation.Language.BinaryExpressionAst] -and ('And', 'Or') -contains "$($Node.Operator)") {
+        $Left = Test-StepCondition $Node.Left $On
+        $Right = Test-StepCondition $Node.Right $On
+        if ("$($Node.Operator)" -eq 'And') {
+            if ($Left -eq $false -or $Right -eq $false) { return $false }
+            if ($null -eq $Left -or $null -eq $Right) { return $null }
+            return $true
+        }
+        if ($Left -eq $true -or $Right -eq $true) { return $true }
+        if ($null -eq $Left -or $null -eq $Right) { return $null }
+        return $false
+    }
+    return $null
+}
+
+function Get-PlannedSteps([string[]]$On) {
+    $Calls = $ScriptAst.FindAll({
+        param($N)
+        $N -is [System.Management.Automation.Language.CommandAst] -and $N.GetCommandName() -eq 'Invoke-Task'
+    }, $true)
+    $Planned = @()
+    foreach ($Call in $Calls) {
+        $Desc = $null
+        for ($i = 0; $i -lt $Call.CommandElements.Count - 1; $i++) {
+            $Element = $Call.CommandElements[$i]
+            if ($Element -is [System.Management.Automation.Language.CommandParameterAst] -and $Element.ParameterName -eq 'Description') {
+                $Desc = $Call.CommandElements[$i + 1]
+                break
+            }
+        }
+        if (-not $Desc -or -not ($Desc.PSObject.Properties['Value'])) { continue }
+
+        # Walk up through the enclosing if() blocks.
+        $Include = $true
+        $Child = $Call
+        $Parent = $Call.Parent
+        while ($Parent) {
+            if ($Parent -is [System.Management.Automation.Language.IfStatementAst]) {
+                $Clause = $Parent.Clauses | Where-Object {
+                    $_.Item2.Extent.StartOffset -eq $Child.Extent.StartOffset -and $_.Item2.Extent.EndOffset -eq $Child.Extent.EndOffset
+                } | Select-Object -First 1
+                if ($Clause -and (Test-StepCondition $Clause.Item1 $On) -eq $false) { $Include = $false; break }
+            }
+            $Child = $Parent
+            $Parent = $Parent.Parent
+        }
+        if (-not $Include) { continue }
+
+        # Descriptions with variables in them (e.g. "Optimizing drive $WindowsDriveLetter...") match any value.
+        $Raw = [string]$Desc.Value
+        if ($Desc -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+            $Pattern = '^' + ([regex]::Escape($Raw) -replace '\\\$\w+', '.+?') + '$'
+            $Text = $Raw -replace '\$WindowsDriveLetter', $env:SystemDrive -replace '\$\w+', '...'
+        } else {
+            $Pattern = '^' + [regex]::Escape($Raw) + '$'
+            $Text = $Raw
+        }
+        $Planned += [PSCustomObject]@{
+            Text    = ($Text -replace '\.\.\.$', '')
+            Pattern = $Pattern
+            State   = 'Pending'
+            Icon    = $null
+            Label   = $null
+        }
+    }
+    return $Planned
+}
+#endregion
 # No switches (other than -UseWindowsPowerShell): open the GUI. Any other switch: run the repairs in the console.
 $GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -ne 'UseWindowsPowerShell' }).Count -eq 0
 
@@ -164,48 +326,6 @@ $ES_SYSTEM_REQUIRED = [uint32]'0x00000001'
 $ScriptRoot = $PSScriptRoot
 $MainScript = $PSCommandPath
 
-# --- Friendly descriptions for the script's switches ---
-$OptionInfo = @{
-    RunDiskCleanup        = @{ Group = 'Cleanup and performance'; Label = 'Clean up junk files'
-                               Detail = 'Runs Disk Cleanup and clears temp files, logs, error reports, crash dumps and the update cache. Your Downloads folder is never touched.' }
-    CleanupUpgradeFolders = @{ Group = 'Cleanup and performance'; Label = 'Remove old Windows upgrade folders'
-                               Detail = 'Deletes Windows.old and other leftovers from past Windows upgrades. Often frees 10-30 GB.'
-                               Caution = 'You will no longer be able to go back to your previous version of Windows.' }
-    RunDiskOptimization   = @{ Group = 'Cleanup and performance'; Label = 'Optimize the system drive'
-                               Detail = 'Runs TRIM on an SSD or defragments a hard drive.' }
-    DisableBrandBloat     = @{ Group = 'Cleanup and performance'; Label = 'Disable manufacturer background services'
-                               Detail = 'Stops and disables background services from HP, Dell, ASUS, Lenovo and Acer.'
-                               Caution = 'Manufacturer tools (support assistants, hotkey utilities) may stop working.' }
-    ResetIconCache        = @{ Group = 'Cleanup and performance'; Label = 'Rebuild the icon and thumbnail cache'
-                               Detail = 'Fixes blank, wrong or blurry icons and thumbnails in File Explorer, the desktop and the Start menu.'
-                               Caution = 'Open File Explorer windows close and the taskbar disappears for a few seconds.' }
-    InstallWindowsUpdates = @{ Group = 'Updates'; Label = 'Install all Windows Updates'
-                               Detail = 'Downloads and installs every available update from Microsoft Update.' }
-    ResetWindowsUpdate    = @{ Group = 'Updates'; Label = 'Reset Windows Update'
-                               Detail = 'Resets the Windows Update components. Use this when updates fail or get stuck.' }
-    UpdateAllWinGet       = @{ Group = 'Updates'; Label = 'Update installed apps'
-                               Detail = 'Silently upgrades every app that the Windows Package Manager (winget) can update.' }
-    ResetNetwork          = @{ Group = 'Network'; Label = 'Reset network settings'
-                               Detail = 'Resets Winsock and TCP/IP, flushes DNS and renews the IP address. Try this for internet problems.'
-                               Caution = 'The internet connection drops for a moment.' }
-    CleanupNetworking     = @{ Group = 'Network'; Label = 'Remove and reinstall all network adapters'
-                               Detail = 'Deep network cleanup (netcfg -d). Windows reinstalls the adapters when it restarts.'
-                               Caution = 'Forces a restart. Static IPs, VPN adapters and custom network settings are lost.' }
-    DisableHibernation    = @{ Group = 'Power'; Label = 'Turn off hibernation and Fast Startup'
-                               Detail = 'Makes shutdowns real shutdowns (fixes many driver glitches) and frees the space used by hiberfil.sys.'
-                               Caution = 'Laptops will no longer be able to hibernate.' }
-    ScheduleDiskCheck     = @{ Group = 'Cleanup and performance'; Label = 'Always check the disk for errors at the next restart'
-                               Detail = 'Schedules CHKDSK for the Windows drive: a file system check on an SSD, plus a scan for bad sectors on a hard drive. It runs while Windows starts. Without this, it is scheduled only when Windows has recorded signs of damage.'
-                               Caution = 'The next restart takes longer: minutes on an SSD, an hour or more on a large hard drive. Let it finish.' }
-    ResetWMI              = @{ Group = 'Advanced'; Label = 'Force a WMI rebuild'
-                               Detail = 'Rebuilds the WMI repository from scratch instead of only repairing it when it is broken.'
-                               Caution = 'Only needed for deep WMI corruption.' }
-    ResetGroupPolicy      = @{ Group = 'Advanced'; Label = 'Reset local Group Policy'
-                               Detail = 'Clears policies set on this computer (often left by "tweak" tools or old jobs and schools) that block updates, the Store or settings, clears the policy cache and refreshes policy. A backup copy is kept.'
-                               Caution = 'Settings made with the Local Group Policy Editor are removed. Work or school computers download their organization''s policies again.' }
-}
-$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Power', 'Advanced', 'Other')
-$RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
 
 # Read the switches from the main script's param() block.
 $ParseErrors = $null
@@ -668,121 +788,6 @@ $script:SummaryItems = New-Object System.Collections.ArrayList
 $script:FinishedTitle = 'Windows Fix-Up finished.'
 $script:InInventory = $false
 
-$SummaryPattern = '^\[Summary\] (OK|Note|Warning|Problem): (.+)$'
-$StepPattern ='^\[\d{2}/\d{2}/\d{4}\|\d{2}:\d{2}:\d{2}\]\s+(.+)$'
-$DismProgressPattern = '^\s*\[[=\s]*(\d{1,3}(?:\.\d+)?)%[=\s]*\]\s*$'
-$SfcProgressPattern = 'Verification\s+(\d{1,3})%\s+complete'
-$DividerPattern = '^-{20,}$'
-
-$ReaderScript = {
-    param($Reader, $Queue)
-    try {
-        while ($null -ne ($Line = $Reader.ReadLine())) { $Queue.Enqueue($Line) }
-    } catch { }
-}
-
-function Start-Reader($Stream) {
-    $Runspace = [runspacefactory]::CreateRunspace()
-    $Runspace.Open()
-    $Shell = [powershell]::Create()
-    $Shell.Runspace = $Runspace
-    [void]$Shell.AddScript($ReaderScript).AddArgument($Stream).AddArgument($script:Queue)
-    return [PSCustomObject]@{ Shell = $Shell; Handle = $Shell.BeginInvoke(); Runspace = $Runspace }
-}
-
-# --- The step checklist ---
-# The steps are read from the repairs section of this file: every Invoke-Task call is a step. A step inside
-# if (...) blocks that only test switches is listed when the chosen switches make the test true. A step that
-# depends on something only known while running (for example "is winget installed") is listed, and is shown
-# as skipped if the repairs pass it by. So a new Invoke-Task step shows up here without any GUI changes.
-
-# Evaluates an if() condition for the chosen switches: $true, $false, or $null when it depends on more than switches.
-function Test-StepCondition($Node, [string[]]$On) {
-    if ($Node -is [System.Management.Automation.Language.PipelineAst]) {
-        if ($Node.PipelineElements.Count -eq 1 -and $Node.PipelineElements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
-            return Test-StepCondition $Node.PipelineElements[0].Expression $On
-        }
-        return $null
-    }
-    if ($Node -is [System.Management.Automation.Language.ParenExpressionAst]) { return Test-StepCondition $Node.Pipeline $On }
-    if ($Node -is [System.Management.Automation.Language.VariableExpressionAst]) {
-        $Name = $Node.VariablePath.UserPath
-        if ($SwitchNames -contains $Name) { return ($On -contains $Name) }
-        return $null
-    }
-    if ($Node -is [System.Management.Automation.Language.UnaryExpressionAst] -and ('Not', 'Exclaim') -contains "$($Node.TokenKind)") {
-        $Inner = Test-StepCondition $Node.Child $On
-        if ($null -eq $Inner) { return $null }
-        return (-not $Inner)
-    }
-    if ($Node -is [System.Management.Automation.Language.BinaryExpressionAst] -and ('And', 'Or') -contains "$($Node.Operator)") {
-        $Left = Test-StepCondition $Node.Left $On
-        $Right = Test-StepCondition $Node.Right $On
-        if ("$($Node.Operator)" -eq 'And') {
-            if ($Left -eq $false -or $Right -eq $false) { return $false }
-            if ($null -eq $Left -or $null -eq $Right) { return $null }
-            return $true
-        }
-        if ($Left -eq $true -or $Right -eq $true) { return $true }
-        if ($null -eq $Left -or $null -eq $Right) { return $null }
-        return $false
-    }
-    return $null
-}
-
-function Get-PlannedSteps([string[]]$On) {
-    $Calls = $ScriptAst.FindAll({
-        param($N)
-        $N -is [System.Management.Automation.Language.CommandAst] -and $N.GetCommandName() -eq 'Invoke-Task'
-    }, $true)
-    $Planned = @()
-    foreach ($Call in $Calls) {
-        $Desc = $null
-        for ($i = 0; $i -lt $Call.CommandElements.Count - 1; $i++) {
-            $Element = $Call.CommandElements[$i]
-            if ($Element -is [System.Management.Automation.Language.CommandParameterAst] -and $Element.ParameterName -eq 'Description') {
-                $Desc = $Call.CommandElements[$i + 1]
-                break
-            }
-        }
-        if (-not $Desc -or -not ($Desc.PSObject.Properties['Value'])) { continue }
-
-        # Walk up through the enclosing if() blocks.
-        $Include = $true
-        $Child = $Call
-        $Parent = $Call.Parent
-        while ($Parent) {
-            if ($Parent -is [System.Management.Automation.Language.IfStatementAst]) {
-                $Clause = $Parent.Clauses | Where-Object {
-                    $_.Item2.Extent.StartOffset -eq $Child.Extent.StartOffset -and $_.Item2.Extent.EndOffset -eq $Child.Extent.EndOffset
-                } | Select-Object -First 1
-                if ($Clause -and (Test-StepCondition $Clause.Item1 $On) -eq $false) { $Include = $false; break }
-            }
-            $Child = $Parent
-            $Parent = $Parent.Parent
-        }
-        if (-not $Include) { continue }
-
-        # Descriptions with variables in them (e.g. "Optimizing drive $WindowsDriveLetter...") match any value.
-        $Raw = [string]$Desc.Value
-        if ($Desc -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
-            $Pattern = '^' + ([regex]::Escape($Raw) -replace '\\\$\w+', '.+?') + '$'
-            $Text = $Raw -replace '\$WindowsDriveLetter', $env:SystemDrive -replace '\$\w+', '...'
-        } else {
-            $Pattern = '^' + [regex]::Escape($Raw) + '$'
-            $Text = $Raw
-        }
-        $Planned += [PSCustomObject]@{
-            Text    = ($Text -replace '\.\.\.$', '')
-            Pattern = $Pattern
-            State   = 'Pending'
-            Icon    = $null
-            Label   = $null
-        }
-    }
-    return $Planned
-}
-
 $StepLook = @{
     Pending = @{ Glyph = [char]0xEA3A; IconColor = '#B0B6BE'; TextColor = '#6B7280'; Weight = 'Normal' }
     Current = @{ Glyph = [char]0xEA3B; IconColor = '#0067C0'; TextColor = '#0067C0'; Weight = 'SemiBold' }
@@ -866,7 +871,7 @@ function Start-StepFromMessage([string]$Message) {
     return $false
 }
 
-# The divider line printed after every step: the current step is finished.
+# The line printed at the end of every step: the current step is finished.
 function Complete-CurrentStep {
     if ($script:StepIndex -ge 0 -and $script:Steps[$script:StepIndex].State -eq 'Current') {
         Set-StepState $script:Steps[$script:StepIndex] 'Done'
@@ -895,6 +900,7 @@ function Convert-OutputLine([string]$Line) {
         $script:InInventory = $true
         return '(System inventory saved to the log file. Use "Open log file" to see it.)'
     }
+    if ($Clean -match $StepEndPattern) { Complete-CurrentStep }
     if ($Clean -match '^(VERBOSE|DEBUG): |^\s*\[detail\]') { return $null }
 
     if ($Clean -match $DismProgressPattern -or $Clean -match $SfcProgressPattern) {
@@ -912,10 +918,6 @@ function Convert-OutputLine([string]$Line) {
             # Other timestamped lines are progress notes within the current step.
             $Ui.StepNote.Text = $Message
         }
-    }
-    if ($Clean -match $DividerPattern) {
-        Complete-CurrentStep
-        $Clean = '-' * 100
     }
     if ($Clean -eq '') {
         if ($script:LastLineBlank) { return $null }
@@ -988,7 +990,7 @@ function Start-FixUp {
         Show-Message "Could not start the repairs.`n`n$($_.Exception.Message)" -Icon Error | Out-Null
         return
     }
-    $script:Readers = @((Start-Reader $script:Proc.StandardOutput), (Start-Reader $script:Proc.StandardError))
+    $script:Readers = @((Start-Reader $script:Proc.StandardOutput $script:Queue), (Start-Reader $script:Proc.StandardError $script:Queue))
 
     [void][FixUpGui.Native]::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED)
 
@@ -1242,6 +1244,379 @@ if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdent
 # Add a Window Title (there is no window when the GUI runs this script)
 try { $Host.UI.RawUI.WindowTitle = "Windows Fix Up - Running as Administrator - $env:COMPUTERNAME" } catch { }
 
+#region ============================ Console view ============================
+# In a console window the repairs run as a second, hidden copy of this script whose output is read here, the
+# same way the GUI does it. The window shows one tidy line per step, the notes and findings under it and a
+# summary at the end; everything else (tool output, the verbose detail, the inventory) goes to the log file only.
+# When the output is redirected (the GUI, a remote management tool, "> file.txt") there is no console view:
+# the script prints everything as plain lines, as before.
+
+# Characters for the console view. Fancy ones only when the console's code page can show them.
+function Get-ConsoleGlyph {
+    $Fancy = @{ Rule = [char]0x2500; Done = [char]0x221A; Skip = [char]0x00B7; Run = [char]0x00BB; Bar = [char]0x2588; BarEmpty = [char]0x2591; Dot = [char]0x00B7 }
+    try {
+        $Encoding = [Console]::OutputEncoding
+        $Sample = -join $Fancy.Values
+        if ($Encoding.GetString($Encoding.GetBytes($Sample)) -eq $Sample) { return $Fancy }
+    } catch { }
+    return @{ Rule = '-'; Done = '+'; Skip = '-'; Run = '>'; Bar = '#'; BarEmpty = '.'; Dot = '-' }
+}
+$Glyph = Get-ConsoleGlyph
+$FindingLook = [ordered]@{
+    Problem = @{ Mark = 'x'; Color = 'Red' }
+    Warning = @{ Mark = '!'; Color = 'Yellow' }
+    Note    = @{ Mark = 'i'; Color = 'Cyan' }
+    OK      = @{ Mark = $Glyph.Done; Color = 'Green' }
+}
+
+function Get-ViewWidth {
+    $Width = try { [Console]::WindowWidth - 1 } catch { 99 }
+    return [Math]::Max(50, [Math]::Min(110, $Width))
+}
+
+function Format-Duration([TimeSpan]$Span) {
+    if ($Span.TotalHours -ge 1) { return '{0}:{1:mm}:{1:ss}' -f [int][Math]::Floor($Span.TotalHours), $Span }
+    return '{0}:{1:ss}' -f [int][Math]::Floor($Span.TotalMinutes), $Span
+}
+
+# Splits text into lines that fit the window, for printing with an indent.
+function Split-ToWidth([string]$Text, [int]$Width) {
+    $Lines = @()
+    $Line = ''
+    foreach ($Word in ($Text -split '\s+' | Where-Object { $_ })) {
+        if ($Line -and ($Line.Length + 1 + $Word.Length) -gt $Width) { $Lines += $Line; $Line = $Word }
+        elseif ($Line) { $Line += " $Word" }
+        else { $Line = $Word }
+        while ($Line.Length -gt $Width) { $Lines += $Line.Substring(0, $Width); $Line = $Line.Substring($Width) }
+    }
+    if ($Line) { $Lines += $Line }
+    return $Lines
+}
+
+# Prints text with a first-line prefix and the rest indented under it.
+function Write-Wrapped([string]$Prefix, [string]$PrefixColor, [string]$Text, [string]$Color) {
+    $Indent = ' ' * $Prefix.Length
+    $First = $true
+    foreach ($Line in (Split-ToWidth $Text ((Get-ViewWidth) - $Prefix.Length))) {
+        if ($First) { Write-Host $Prefix -ForegroundColor $PrefixColor -NoNewline; $First = $false }
+        else { Write-Host $Indent -NoNewline }
+        Write-Host $Line -ForegroundColor $Color
+    }
+}
+
+function Write-Rule { Write-Host ('  ' + ([string]$Glyph.Rule * ((Get-ViewWidth) - 2))) -ForegroundColor DarkGray }
+
+function Write-ViewHeader {
+    Write-Host ''
+    if ((Get-Date).Month -eq 12) {
+        # December is also the console's Christmas month (see the GUI's Christmas theme).
+        Write-Host '  Windows Fix-Up' -ForegroundColor Red -NoNewline
+        Write-Host "  $($Glyph.Dot)  Merry Christmas!" -ForegroundColor Green
+    } else {
+        Write-Host '  Windows Fix-Up' -ForegroundColor Cyan
+    }
+    $Os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
+    $Engine = if ($IsPwsh) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
+    Write-Host "  $env:COMPUTERNAME  $($Glyph.Dot)  $($Os.Caption) (build $($Os.BuildNumber))  $($Glyph.Dot)  $Engine" -ForegroundColor DarkGray
+    Write-Rule
+}
+
+# The optional fixes as a numbered list, grouped like the GUI. Returns the names of the ones switched on.
+function Read-OptionMenu([object[]]$MenuOptions) {
+    $Ordered = @($MenuOptions | Sort-Object { [array]::IndexOf($GroupOrder, $_.Group) }, { $_.Order })
+    $SafeMode = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).BootupState -like 'Fail*'
+    while ($true) {
+        Clear-Host
+        Write-ViewHeader
+        Write-Host ''
+        Write-Wrapped '  ' Gray 'Runs the standard repairs (WMI, system files, the system image, Microsoft Store apps, search and more) plus the optional fixes you switch on below. It can take several hours, and some Windows components are reset to their default settings. A second run sometimes fixes what the first could not.' Gray
+        if ($SafeMode) { Write-Host ''; Write-Wrapped '  ! ' Red 'You are in Safe Mode. Some repairs may not work.' Red }
+        $Group = $null
+        for ($i = 0; $i -lt $Ordered.Count; $i++) {
+            $Option = $Ordered[$i]
+            if ($Option.Group -ne $Group) {
+                $Group = $Option.Group
+                Write-Host ''
+                Write-Host "  $Group" -ForegroundColor White
+            }
+            $Number = ('{0,4}' -f ($i + 1))
+            if ($Option.Selected) {
+                Write-Host "$Number  [x] " -ForegroundColor Green -NoNewline
+                Write-Host $Option.Label -ForegroundColor Green
+                if ($Option.Caution) { Write-Wrapped '            ' Yellow $Option.Caution DarkYellow }
+            } else {
+                Write-Host "$Number  [ ] " -ForegroundColor DarkGray -NoNewline
+                Write-Host $Option.Label
+            }
+        }
+        Write-Host ''
+        Write-Wrapped '  ' Gray 'Type numbers to switch options on or off (for example 1,3), A for all, N for none, or press Enter to start.' DarkGray
+        $Selection = Read-Host '  Choice'
+        if ([string]::IsNullOrWhiteSpace($Selection)) { break }
+        foreach ($Item in ($Selection -split '[,\s]+' | Where-Object { $_ })) {
+            if ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { $Option.Selected = $true } }
+            elseif ($Item -match '^(n|none)$') { foreach ($Option in $Ordered) { $Option.Selected = $false } }
+            elseif ($Item -match '^(\d+)-(\d+)$') {
+                foreach ($Index in ([int]$Matches[1])..([int]$Matches[2])) { if ($Index -ge 1 -and $Index -le $Ordered.Count) { $Ordered[$Index - 1].Selected = -not $Ordered[$Index - 1].Selected } }
+            }
+            elseif ($Item -match '^\d+$' -and [int]$Item -ge 1 -and [int]$Item -le $Ordered.Count) { $Ordered[[int]$Item - 1].Selected = -not $Ordered[[int]$Item - 1].Selected }
+        }
+    }
+    return @($Ordered | Where-Object Selected | ForEach-Object Name)
+}
+
+# The switches that have a HelpMessage are the optional fixes (in param() order).
+$MenuOptions = @()
+foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
+    $Help = ($MyInvocation.MyCommand.Parameters[$Key].Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] }).HelpMessage
+    if ([string]::IsNullOrWhiteSpace($Help)) { continue }
+    $Info = $OptionInfo[$Key]
+    if (-not $Info) { $Info = @{ Group = 'Other'; Label = $Help } }
+    $MenuOptions += [PSCustomObject]@{
+        Name = $Key; Order = $MenuOptions.Count; Group = $Info.Group; Label = $Info.Label; Caution = $Info.Caution
+        Selected = [bool](Get-Variable -Name $Key -ValueOnly -ErrorAction SilentlyContinue)
+    }
+}
+
+if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
+    # --- Choose the options ---
+    $Chosen = @($PSBoundParameters.Keys)
+    if (-not $Unattended -and -not $SkipInteractive) {
+        $Picked = @(Read-OptionMenu $MenuOptions)
+        $Chosen = @($Chosen | Where-Object { $MenuOptions.Name -notcontains $_ }) + $Picked
+    }
+    $On = if ($Chosen -contains 'All') { @($MenuOptions.Name) + $Chosen } else { $Chosen }
+
+    Clear-Host
+    Write-ViewHeader
+    $Labels = @($MenuOptions | Where-Object { $On -contains $_.Name } | ForEach-Object Label)
+    if ($Labels) { Write-Wrapped '  Optional fixes: ' DarkGray ($Labels -join ', ') DarkGray }
+    else { Write-Host '  Standard repairs only (no optional fixes).' -ForegroundColor DarkGray }
+
+    # --- A restart Windows is already waiting for: offer it first ---
+    $PendingReasons = @(Get-PendingRestartReason)
+    if ($PendingReasons -and -not $Unattended) {
+        Write-Host ''
+        Write-Wrapped '  ! ' Yellow "Windows is waiting to restart ($($PendingReasons -join ', ')). Repairs and updates may fail until it does." Yellow
+        $Answer = Read-Host '  Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
+        if ($Answer -match '^\s*r') {
+            shutdown.exe /r /t 5 /c 'Restarting before Windows Fix-Up. Run it again afterwards.'
+            exit
+        }
+    }
+    Write-Host ''
+
+    # --- The steps that will run, read from this file like the GUI does ---
+    $ScriptAst = [System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$null, [ref]$null)
+    $SwitchNames = @($ScriptAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+    $Steps = @(Get-PlannedSteps (@($On) + @('SkipInteractive')))
+
+    # --- Start the repairs: this same file, its output read here ---
+    $WorkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") +
+        @($Chosen | Where-Object { $_ -ne 'Cli' } | Select-Object -Unique | ForEach-Object { "-$_" }) + @('-SkipInteractive')
+    $Psi = New-Object System.Diagnostics.ProcessStartInfo
+    $Psi.FileName = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $Psi.Arguments = $WorkerArgs -join ' '
+    $Psi.WorkingDirectory = $PSScriptRoot
+    $Psi.UseShellExecute = $false
+    $Psi.RedirectStandardOutput = $true
+    $Psi.RedirectStandardError = $true
+    try {
+        $OemEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+        $Psi.StandardOutputEncoding = $OemEncoding
+        $Psi.StandardErrorEncoding = $OemEncoding
+    } catch { }
+    $Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $Worker = [System.Diagnostics.Process]::Start($Psi)
+    $Readers = @((Start-Reader $Worker.StandardOutput $Queue), (Start-Reader $Worker.StandardError $Queue))
+
+    # --- Show its progress ---
+    $View = @{
+        Index = -1; StepStart = $null; Percent = $null; Live = $false; LogFile = $null; InInventory = $false
+        Completed = $false; Summary = @(); AfterNotes = @(); Countdown = $null; Done = 0; Skipped = 0
+        Notes = @(); LastNote = $null   # The running step's notes: printed under its line once it is done
+    }
+    $RunStart = Get-Date
+
+    function Clear-LiveLine {
+        if ($View.Live) { Write-Host ("`r" + (' ' * (Get-ViewWidth)) + "`r") -NoNewline; $View.Live = $false }
+    }
+
+    # One step line: "  <mark>  Text  middle ........ right", cut to fit the window: the text first, then the middle
+    # part (a progress bar or the latest note). It never fills the last column: the console would wrap and the
+    # live line could not be redrawn in place.
+    function Write-StepLine([string]$Mark, [string]$MarkColor, [string]$Text, [string]$TextColor, [string]$Middle, [string]$MiddleColor, [string]$Right, [switch]$Live) {
+        $Room = (Get-ViewWidth) - 5 - $Right.Length - 3
+        if ($Text.Length -gt $Room) { $Text = $Text.Substring(0, [Math]::Max(0, $Room - 3)) + '...' }
+        $Left = $Room - $Text.Length
+        if ($Middle -and $Left -lt 10) { $Middle = '' }
+        if ($Middle) {
+            if ($Middle.Length -gt $Left - 2) { $Middle = $Middle.Substring(0, $Left - 5) + '...' }
+            $Left -= $Middle.Length + 2
+        }
+        $Leader = ' ' + ('.' * ($Left + 1)) + ' '
+        if ($Live) { Write-Host "`r" -NoNewline }
+        Write-Host "  $Mark  " -ForegroundColor $MarkColor -NoNewline
+        Write-Host $Text -ForegroundColor $TextColor -NoNewline
+        if ($Middle) { Write-Host "  $Middle" -ForegroundColor $MiddleColor -NoNewline }
+        Write-Host $Leader -ForegroundColor DarkGray -NoNewline
+        if ($Live) { Write-Host $Right -ForegroundColor DarkGray -NoNewline; $View.Live = $true }
+        else { Write-Host $Right -ForegroundColor DarkGray }
+    }
+
+    function Show-LiveLine {
+        if ($View.Countdown) {
+            Write-Host ("`r  " + $View.Countdown).PadRight((Get-ViewWidth)) -ForegroundColor Yellow -NoNewline
+            $View.Live = $true
+            return
+        }
+        if ($View.Index -lt 0 -or -not $View.StepStart) { return }
+        if ($null -ne $View.Percent) {
+            $Filled = [int][Math]::Round([Math]::Min(100, $View.Percent) / 10)
+            $Middle = ([string]$Glyph.Bar * $Filled) + ([string]$Glyph.BarEmpty * (10 - $Filled)) + (' {0,3}%' -f [int]$View.Percent)
+            $MiddleColor = 'Cyan'
+        } else {
+            $Middle = $View.LastNote
+            $MiddleColor = 'DarkGray'
+        }
+        $Counter = "$($View.Index + 1)/$($Steps.Count)  "
+        Write-StepLine $Glyph.Run Cyan $Steps[$View.Index].Text Cyan $Middle $MiddleColor ($Counter + (Format-Duration ((Get-Date) - $View.StepStart))) -Live
+    }
+
+    # Prints a note or a finding ("Warning: ..."), indented under its step.
+    function Write-ViewNote([string]$Message) {
+        Clear-LiveLine
+        if ($Message -match '^(Problem|Warning|Note|OK): (.+)$') {
+            $Look = $FindingLook[$Matches[1]]
+            Write-Wrapped "       $($Look.Mark)  " $Look.Color $Matches[2] $Look.Color
+        } else {
+            Write-Wrapped '          ' DarkGray $Message DarkGray
+        }
+    }
+
+    function Complete-ViewStep {
+        if ($View.Index -lt 0 -or -not $View.StepStart) { return }
+        Clear-LiveLine
+        Write-StepLine $Glyph.Done Green $Steps[$View.Index].Text Gray '' '' (Format-Duration ((Get-Date) - $View.StepStart))
+        foreach ($Note in $View.Notes) { Write-ViewNote $Note }
+        $View.Notes = @()
+        $View.LastNote = $null
+        $View.StepStart = $null
+        $View.Percent = $null
+        $View.Done++
+    }
+
+    function Start-ViewStep([string]$Message) {
+        for ($j = $View.Index + 1; $j -lt $Steps.Count; $j++) {
+            if ($Message -notmatch $Steps[$j].Pattern) { continue }
+            Complete-ViewStep
+            Clear-LiveLine
+            for ($k = $View.Index + 1; $k -lt $j; $k++) {
+                Write-StepLine $Glyph.Skip DarkGray $Steps[$k].Text DarkGray '' '' 'not needed'
+                $View.Skipped++
+            }
+            $View.Index = $j
+            $View.StepStart = Get-Date
+            return $true
+        }
+        return $false
+    }
+
+    function Receive-WorkerLine([string]$Line) {
+        $Clean = ($Line -replace "`0", '' -replace '\x1B\[[0-9;?]*[A-Za-z]', '').TrimEnd()
+        if ($View.InInventory) {
+            if ($Clean -like '*END OF SYSTEM INVENTORY*') { $View.InInventory = $false }
+            return
+        }
+        if ($Clean -like '*SYSTEM INVENTORY (before any changes)*') { $View.InInventory = $true; return }
+        if (-not $View.LogFile -and $Clean -match '^\s*\[detail\] Log file: (.+)$') {
+            $View.LogFile = $Matches[1].Trim()
+            Clear-LiveLine
+            Write-Host "  Log file: $($View.LogFile)" -ForegroundColor DarkGray
+            Write-Host ''
+            return
+        }
+        if ($Clean -match $StepEndPattern) { Complete-ViewStep; return }
+        if ($Clean -match $DismProgressPattern -or $Clean -match $SfcProgressPattern) { $View.Percent = [double]$Matches[1]; return }
+        if ($Clean -match $SummaryPattern) { $View.Summary += [PSCustomObject]@{ Level = $Matches[1]; Text = $Matches[2] }; return }
+        if ($Clean -notmatch $StepPattern) { return } # Tool output, verbose detail, errors: log file only
+        $Message = $Matches[1]
+        if ($Message -like 'Windows Fix Up completed!*') { Complete-ViewStep; $View.Completed = $true; return }
+        if ($View.Completed) {
+            if ($Message -match '^Restart in \d+') { $View.Countdown = $Message } else { $View.AfterNotes += $Message }
+            return
+        }
+        if (Start-ViewStep $Message) { return }
+        if ($View.StepStart) {
+            # During a step: the latest note shows on its live line; all of them go under the step when it is done.
+            $View.Notes += $Message
+            $View.LastNote = $Message -replace '^(Problem|Warning|Note|OK): ', ''
+        } else {
+            Write-ViewNote $Message
+        }
+    }
+
+    $ExitCode = $null
+    try {
+        try { [Console]::CursorVisible = $false } catch { }
+        while ($true) {
+            $Line = $null
+            while ($Queue.TryDequeue([ref]$Line)) { Receive-WorkerLine $Line }
+            if ($Worker.HasExited -and $Queue.IsEmpty -and -not ($Readers | Where-Object { -not $_.Handle.IsCompleted })) { break }
+            Show-LiveLine
+            Start-Sleep -Milliseconds 250
+        }
+        $ExitCode = $Worker.ExitCode
+    } finally {
+        Clear-LiveLine
+        foreach ($Note in $View.Notes) { Write-ViewNote $Note } # A step that never finished
+        try { [Console]::CursorVisible = $true } catch { }
+        if (-not $Worker.HasExited) {
+            # Stopped with Ctrl+C: stop the repairs too, with everything they started.
+            & taskkill.exe /PID $Worker.Id /T /F 2>&1 | Out-Null
+            Write-Host ''
+            Write-Host '  Stopped. The repairs were cancelled.' -ForegroundColor Yellow
+        }
+        foreach ($Reader in $Readers) { try { $Reader.Shell.Dispose(); $Reader.Runspace.Dispose() } catch { } }
+    }
+
+    # --- The end: what was found, and what to do next ---
+    Write-Host ''
+    Write-Rule
+    $Tally = "$($View.Done) steps done" + $(if ($View.Skipped) { ", $($View.Skipped) not needed" })
+    if ($View.Completed) {
+        Write-Host "  Finished in $(Format-Duration ((Get-Date) - $RunStart))  $($Glyph.Dot)  $Tally" -ForegroundColor Green
+    } else {
+        $CodeText = if ($null -ne $ExitCode) { " (exit code $ExitCode)" } else { '' }
+        Write-Host "  Windows Fix-Up stopped before it finished$CodeText  $($Glyph.Dot)  $Tally" -ForegroundColor Red
+    }
+    if ($View.Summary) {
+        Write-Host ''
+        Write-Host '  What Windows Fix-Up found' -ForegroundColor White
+        foreach ($Level in $FindingLook.Keys) {
+            foreach ($Item in @($View.Summary | Where-Object Level -eq $Level)) {
+                Write-Wrapped "    $($FindingLook[$Level].Mark)  " $FindingLook[$Level].Color $Item.Text $FindingLook[$Level].Color
+            }
+        }
+    }
+    if ($View.AfterNotes) {
+        Write-Host ''
+        foreach ($Note in $View.AfterNotes) { Write-Wrapped '  ' Yellow $Note Yellow }
+    }
+    if ($View.LogFile) { Write-Host ''; Write-Wrapped '  Log file: ' DarkGray $View.LogFile DarkGray }
+    Write-Host ''
+    if (-not $Unattended) {
+        Write-Host '  Press Enter to close, or L to open the log file.' -ForegroundColor DarkGray
+        while ($true) {
+            $Key = [Console]::ReadKey($true)
+            if ($Key.Key -eq 'L' -and $View.LogFile -and (Test-Path -LiteralPath $View.LogFile)) { Start-Process notepad.exe -ArgumentList "`"$($View.LogFile)`"" }
+            elseif ($Key.Key -in 'Enter', 'Escape') { break }
+        }
+    }
+    exit $(if ($View.Completed) { 0 } else { 1 })
+}
+#endregion
+
 # --- Start Logging ---
 # Create a log file in the same directory as the script
 $LogFile = Join-Path -Path $PSScriptRoot -ChildPath "Windows-Fix-Up_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
@@ -1267,10 +1642,6 @@ Write-Host "  [detail] Process: $PID, $([Diagnostics.Process]::GetCurrentProcess
 Write-Host "  [detail] Culture: $((Get-Culture).Name), console encoding: $([Console]::OutputEncoding.WebName)"
 
 $ProgressPreference = 'SilentlyContinue'
-$LineBreakCharacter = '-'
-$LineBreakWidth = try { [int]$Host.UI.RawUI.BufferSize.Width } catch { 0 }
-if ($LineBreakWidth -lt 20) { $LineBreakWidth = 100 } # No console (e.g. run from the GUI)
-$LineBreak = $LineBreakCharacter * $LineBreakWidth
 
 function Get-TimeStamp {
     return (Get-Date -Format '[MM/dd/yyyy|HH:mm:ss]')
@@ -1331,10 +1702,11 @@ function Invoke-Task {
     & $ScriptBlock
     $Watch.Stop()
     $ErrorLimit = if ($MaximumErrorCount) { $MaximumErrorCount } else { 256 } # (fixed at 256 in PowerShell 7)
+    Write-StepError
+    # This line marks the end of the step: the GUI and the console view move on when they read it.
     Write-Host ('  [detail] Step "{0}" took {1:hh\:mm\:ss}; last exit code {2}; {3} error(s) recorded{4}.' -f $Description.TrimEnd('.'), $Watch.Elapsed, $LASTEXITCODE, $Error.Count,
         $(if ($Error.Count -ge $ErrorLimit) { " (only the last $ErrorLimit are kept)" }))
-    Write-StepError
-    Write-Host $LineBreak
+    Write-Host ''
 }
 
 # Every error recorded during a step, oldest first, including the ones the script deliberately ignores
@@ -1403,90 +1775,28 @@ function Get-SfcOutcome([datetime]$Since) {
     return 'Unknown'
 }
 
-# Start of the Fix Up Script
-if (-not $Unattended -and -not $SkipInteractive) {
-    $Options = @()
-    foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
-        $Param = $MyInvocation.MyCommand.Parameters[$Key]
-        $HelpMessage = ($Param.Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] }).HelpMessage
-        if (-not [string]::IsNullOrWhiteSpace($HelpMessage)) {
-            $Options += [PSCustomObject]@{ 
-                Name = $Key
-                Description = $HelpMessage
-                Selected = (Get-Variable -Name $Key -ErrorAction SilentlyContinue).Value
-            }
-        }
-    }
+# Prompts only when someone is at a console window: not with -Unattended and not when the output is read by
+# the GUI or the console view (they ask their own questions).
+$Interactive = -not $Unattended -and -not [Console]::IsOutputRedirected
 
-    $Done = $false
-    $PadWidth = "$($Options.Count)".Length
-    while (-not $Done) {
-        Clear-Host
-        Write-HostTimestamp "Running Windows Fix Up on $($env:ComputerName)..." -Foreground Yellow
-        Write-Host "This script automates a sequence of common Windows repair and maintenance tasks."
-        Write-Host "It is designed to resolve system instability, update failures, and file system corruption."
-        Write-Host "This Can take SEVERAL hours to complete and maybe required to be ran twice to completely fix issues."
-        Write-Host "NOTE: This script will reset some Windows components to default settings."
-        Write-Host ""
-        if ((Get-CimInstance Win32_ComputerSystem).BootupState -like "Fail*") {
-            Write-Host "> You are currently in Safe Mode. Some parts of this script may fail to run." -ForegroundColor Red
-        }
-        Write-Host "Type the number(s) to toggle optional parameters (comma-separated), 'A' to enable all, or press Enter to continue."
-        Write-Host ""
-        for ($i = 0; $i -lt $Options.Count; $i++) {
-            $opt = $Options[$i]
-            $mark = if ($opt.Selected) { "[X]" } else { "[ ]" }
-            $color = if ($opt.Selected) { "Green" } else { "White" }
-            $IndexStr = ($i + 1).ToString().PadLeft($PadWidth)
-            Write-Host "$IndexStr. $mark $($opt.Name) - $($opt.Description)" -ForegroundColor $color
-        }
-        Write-Host ""
-        $Selection = Read-Host "Selection"
-        if ([string]::IsNullOrWhiteSpace($Selection)) { $Done = $true }
-        else {
-            $Inputs = $Selection -split ','
-            foreach ($InputItem in $Inputs) {
-                $CleanInput = $InputItem.Trim()
-                if ($CleanInput -eq 'a' -or $CleanInput -eq 'all') {
-                    foreach ($opt in $Options) { $opt.Selected = $true }
-                }
-                elseif ($CleanInput -match '^\d+$') {
-                    $Index = [int]$CleanInput - 1
-                    if ($Index -ge 0 -and $Index -lt $Options.Count) {
-                        $Options[$Index].Selected = -not $Options[$Index].Selected
-                    }
-                }
-            }
-        }
-    }
-    foreach ($opt in $Options) {
-        Set-Variable -Name $opt.Name -Value $opt.Selected
-        if ($opt.Selected) { $PSBoundParameters[$opt.Name] = $true } elseif ($PSBoundParameters.ContainsKey($opt.Name)) { $PSBoundParameters.Remove($opt.Name) }
-    }
-}; $LineBreak
-
-if ($All){
-    Write-HostTimestamp 'ALL parameters are enabled...' -ForegroundColor Cyan
-    forEach ($Parameter in ($MyInvocation.MyCommand.Parameters.Keys)) {
-        if ($Parameter -ne "All") {
-            Write-Host "- $Parameter"
-            Set-Variable -Name $Parameter -Value $true
-        }
-    }
-} else {
-    if ($PSBoundParameters.Count -gt 0){
-        Write-HostTimestamp 'The following parameters are enabled...' -ForegroundColor Cyan
-        ForEach ($Parameter in $PSBoundParameters.Keys) {
-            Write-Host "- $Parameter"
-        }
+# The text menu, when the console view could not start (for example when this script was pasted into a window).
+if ($Interactive -and -not $SkipInteractive) {
+    $Picked = @(Read-OptionMenu $MenuOptions)
+    foreach ($Option in $MenuOptions) {
+        $IsOn = $Picked -contains $Option.Name
+        Set-Variable -Name $Option.Name -Value ([switch]$IsOn)
+        if ($IsOn) { $PSBoundParameters[$Option.Name] = $true } elseif ($PSBoundParameters.ContainsKey($Option.Name)) { [void]$PSBoundParameters.Remove($Option.Name) }
     }
 }
 
-Write-Host $LineBreak
-
-if ($Unattended) {
-    Write-HostTimestamp 'Running in Unattended mode. User prompts will be skipped.' -ForegroundColor Cyan
+# -All switches on every optional fix.
+if ($All) {
+    foreach ($Option in $MenuOptions) { Set-Variable -Name $Option.Name -Value ([switch]$true) }
+    Write-Host "All optional fixes are switched on: $(($MenuOptions | ForEach-Object Name) -join ', ')"
+} elseif ($PSBoundParameters.Count -gt 0) {
+    Write-Host "Options: $(($PSBoundParameters.Keys | ForEach-Object { '-' + $_ }) -join ' ')"
 }
+if ($Unattended) { Write-Host 'Running in Unattended mode. User prompts will be skipped.' }
 
 # Change directory to System32 in case path is not set correctly
 try {
@@ -1519,7 +1829,7 @@ Invoke-Task -Description 'Checking for a pending restart...' -ScriptBlock {
         return
     }
     Write-HostTimestamp "Windows is waiting to restart ($($Reasons -join ', ')). Repairs and updates may fail until it does." -ForegroundColor Yellow
-    if (-not $Unattended) {
+    if ($Interactive) {
         $Answer = Read-Host 'Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
         if ($Answer -match '^\s*r') {
             Stop-Transcript | Out-Null
@@ -1581,7 +1891,7 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
     }
 
     function Start-BuildWMI {
-        Write-Host "Rebuilding WMI repository."
+        Write-HostTimestamp "Rebuilding the WMI repository."
         $mofcompPath = "$System32Path\wbem\mofcomp.exe"
         if (Test-Path $mofcompPath) {
             if (-not (Reset-WmiRepository)) { return }
@@ -1603,7 +1913,7 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
             }
         }
         else {
-            Write-Host "Unable to start WMI repository reset. Missing mofcomp.exe." -ForegroundColor Red
+            Write-HostTimestamp "Unable to start WMI repository reset. Missing mofcomp.exe." -ForegroundColor Red
         }
     }
     
@@ -1614,17 +1924,17 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
     else {
         $WinMgmtOutput = winmgmt.exe /verifyrepository
         if ($WinMgmtOutput -eq 'WMI repository is consistent') {
-            Write-Host 'WMI repository appears to be healthy.'
+            Write-HostTimestamp 'WMI repository appears to be healthy.'
         }
         else {
-            Write-Host 'WMI repository may have issues. Trying to salvage it.'
+            Write-HostTimestamp 'WMI repository may have issues. Trying to salvage it.'
             $null = winmgmt.exe /salvagerepository # Run salvage twice for good measure
             $WinMgmtOutput = winmgmt.exe /salvagerepository
             if ($WinMgmtOutput -eq 'WMI repository is consistent') {
-                Write-Host 'WMI repository has been salvaged.'
+                Write-HostTimestamp 'WMI repository has been salvaged.'
             }
             else {
-                Write-Host 'WMI repository salvage was unsuccessful.'
+                Write-HostTimestamp 'WMI repository salvage was unsuccessful.'
                 Start-BuildWMI
             }
         }
@@ -1632,8 +1942,7 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
 }
 
 # Inventory of the computer, every running process and everything that starts automatically, written to the log
-# before anything is changed. Nothing here changes the system. (Lines of only dashes are avoided on purpose: the
-# GUI reads those as "step finished".)
+# before anything is changed. Nothing here changes the system. The GUI and the console view show none of it.
 function Write-SystemInventory {
     $Width = 4096
     function Write-Section([string]$Title) { Write-Host ''; Write-Host "==== $Title ====" }
@@ -2027,7 +2336,7 @@ Invoke-Task -Description 'Re-enabling core Windows services that were turned off
                 Set-ItemProperty -LiteralPath $Key -Name Start -Value $RegistryStart[$StartType] -Type DWord -ErrorAction Stop
                 if ($StartType -eq 'delayed-auto') { Set-ItemProperty -LiteralPath $Key -Name DelayedAutostart -Value 1 -Type DWord -ErrorAction SilentlyContinue }
             } catch {
-                Write-Host "- Could not re-enable $($Service.DisplayName): $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-HostTimestamp "Could not re-enable $($Service.DisplayName): $($_.Exception.Message)" -ForegroundColor Yellow
                 continue
             }
         }
@@ -2147,7 +2456,7 @@ Invoke-Task -Description 'Checking if we can connect to Microsoft.com...' -Scrip
         Write-HostTimestamp "Successfully connected to Microsoft.com."
     } else {
         Write-HostTimestamp "Unable to successfully to connect to Microsoft.com. Some parts of this script may fail to run." -ForegroundColor Red
-        Write-Host "If you believe this is an error with the network, re-run with `"-ResetNetwork`" flag enabled."
+        Write-HostTimestamp "If you believe this is an error with the network, re-run with `"-ResetNetwork`" flag enabled."
         Add-Finding Warning "Could not reach Microsoft.com, so repairs that download files (DISM, Windows Update, the Store) may have failed. Check the internet connection, or run again with 'Reset network settings' switched on."
     }
 }
@@ -2250,7 +2559,7 @@ if ($ResetGroupPolicy) {
                 $Backups += $Backup
             } catch {
                 # Something has a file open: copy it as the backup, then empty the folder.
-                Write-Host "- Could not rename $Folder ($($_.Exception.Message)); copying it and clearing it instead." -ForegroundColor Yellow
+                Write-HostTimestamp "Could not rename $Folder ($($_.Exception.Message)); copying it and clearing it instead." -ForegroundColor Yellow
                 Copy-Item -LiteralPath $Folder -Destination $Backup -Recurse -Force -ErrorAction SilentlyContinue
                 Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
                 $Backups += $Backup
@@ -2363,8 +2672,7 @@ Invoke-Task -Description 'Cleaning up the component store (WinSxS) with DISM...'
         }
     }
     catch {
-        Write-HostTimestamp "DISM error: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "Ignore this error..." -ForegroundColor Yellow
+        Write-HostTimestamp "DISM error: $($_.Exception.Message). This is often harmless: the next steps repair the image." -ForegroundColor Yellow
     }
 }
 
@@ -2376,8 +2684,7 @@ Invoke-Task -Description 'Checking system image health with DISM (/CheckHealth).
         }
     }
     catch {
-        Write-HostTimestamp "DISM error: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "Ignore this error..." -ForegroundColor Yellow
+        Write-HostTimestamp "DISM error: $($_.Exception.Message). This is often harmless: the next steps repair the image." -ForegroundColor Yellow
     }
 }
 
@@ -2389,8 +2696,7 @@ Invoke-Task -Description 'Scanning for component store corruption with DISM (/Sc
         }
     }
     catch {
-        Write-HostTimestamp "DISM error: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "Ignore this error..." -ForegroundColor Yellow
+        Write-HostTimestamp "DISM error: $($_.Exception.Message). This is often harmless: the next steps repair the image." -ForegroundColor Yellow
     }
 }
 
@@ -2563,7 +2869,7 @@ if ($ResetWindowsUpdate) {
                 $Service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
                 Write-Host "- Stopped $($Service.DisplayName)"
             } catch {
-                Write-Host "- $($Service.DisplayName) did not stop within 60 seconds; continuing." -ForegroundColor Yellow
+                Write-HostTimestamp "$($Service.DisplayName) did not stop within 60 seconds; continuing." -ForegroundColor Yellow
             }
         }
 
@@ -2585,7 +2891,7 @@ if ($ResetWindowsUpdate) {
                 Rename-Item -LiteralPath $Folder -NewName $BackupName -ErrorAction Stop
                 Write-Host "- Renamed $Folder to $BackupName"
             } catch {
-                Write-Host "- $Folder is in use; clearing its contents instead." -ForegroundColor Yellow
+                Write-HostTimestamp "$Folder is in use; clearing its contents instead." -ForegroundColor Yellow
                 Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue |
                     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
             }
@@ -2596,7 +2902,7 @@ if ($ResetWindowsUpdate) {
             $Service = Get-Service -Name $Name -ErrorAction SilentlyContinue
             if (-not $Service) { continue }
             if ($Service.StartType -eq 'Disabled') {
-                Write-Host "- $($Service.DisplayName) was disabled; setting it to $($WuServices[$Name])." -ForegroundColor Yellow
+                Write-HostTimestamp "$($Service.DisplayName) was disabled; setting it to $($WuServices[$Name])." -ForegroundColor Yellow
                 Set-Service -Name $Name -StartupType $WuServices[$Name] -ErrorAction SilentlyContinue
             }
         }
@@ -2720,7 +3026,7 @@ if ($InstallWindowsUpdates) {
                 $Update = $SearchResult.Updates.Item($i)
                 if ($Failed.ContainsKey($Update.Identity.UpdateID)) { continue }
                 if ($Update.InstallationBehavior.CanRequestUserInput) {
-                    Write-Host "- Skipping (needs someone at the screen): $($Update.Title)" -ForegroundColor Yellow
+                    Write-HostTimestamp "Skipping (needs someone at the screen): $($Update.Title)" -ForegroundColor Yellow
                     continue
                 }
                 $ToInstall += $Update
@@ -2782,12 +3088,12 @@ if ($InstallWindowsUpdates) {
                     }
                     $InstalledCount++
                     if ($Install.RebootRequired -or $Outcome.RebootRequired) { $RebootNeeded = $true }
-                    Write-Host "  $($ResultNames[[int]$Outcome.ResultCode]): $Title" -ForegroundColor Green
+                    Write-HostTimestamp "$($ResultNames[[int]$Outcome.ResultCode]): $Title" -ForegroundColor Green
                 } catch {
                     $FailedCount++
                     $Failed[$Update.Identity.UpdateID] = $true
                     $Why = if ($_.Exception -is [System.Runtime.InteropServices.COMException]) { Format-HResult $_.Exception.HResult } else { $_.Exception.Message }
-                    Write-Host "  Failed: $Title - $Why" -ForegroundColor Red
+                    Write-HostTimestamp "Failed: $Title - $Why" -ForegroundColor Red
                 }
             }
             # After a restart Windows may offer more; searching again now would only find the same pending ones.
@@ -3090,8 +3396,8 @@ if ($script:Findings.Count) {
 
 # Done, restart when necessary
 Write-HostTimestamp 'Windows Fix Up completed!' -Foreground Green
-if ($script:DiskCheckScheduled) { Write-Host 'A restart is required to complete the repairs and the disk check (CHKDSK).' }
-else { Write-Host 'A restart is recommended to complete the repairs.' }
+if ($script:DiskCheckScheduled) { Write-HostTimestamp 'A restart is required to complete the repairs and the disk check (CHKDSK).' }
+else { Write-HostTimestamp 'A restart is recommended to complete the repairs.' }
 if ($AutoReboot) {
     (60..1) | ForEach-Object {
         if ($_ -lt 10) {
@@ -3108,7 +3414,7 @@ if ($AutoReboot) {
 }
 else {
     Write-HostTimestamp 'Restart not initiated. Please remember to restart your computer manually to complete the repairs.' -ForegroundColor Yellow
-    if (-not $Unattended) {
+    if ($Interactive) {
         Read-Host -Prompt 'Close window or press enter to exit.'
     }
 }

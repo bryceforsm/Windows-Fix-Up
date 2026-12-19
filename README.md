@@ -49,7 +49,7 @@ The same file runs without the GUI when you give it any switch. Open Command Pro
 .\Windows-Fix-Up.bat -Unattended -AutoReboot -DisableBrandBloat   # no prompts
 ```
 
-It asks for administrator rights (click **Yes**) and runs in a new window. Logs are saved in `%LOCALAPPDATA%\Windows-Fix-Up`. Because the file is also a PowerShell script, you can save a copy as `Windows-Fix-Up.ps1` and run that from PowerShell with the same switches.
+It asks for administrator rights (click **Yes**) and runs in a new window. That window shows one line per step with a check mark and how long it took, a progress bar for the long steps (SFC, DISM), the notes and findings under each step, and a summary at the end. The tool output and detail go to the log file only. Logs are saved in `%LOCALAPPDATA%\Windows-Fix-Up`; press **L** at the end to open the log. When the output is redirected (for example `> output.txt` or a remote management tool), the script prints plain lines instead. Because the file is also a PowerShell script, you can save a copy as `Windows-Fix-Up.ps1` and run that from PowerShell with the same switches.
 
 ## Command-Line Parameters
 
@@ -74,7 +74,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-CleanupNetworking` | Performs a deep cleanup of networking devices (`netcfg -d`). This removes all network adapters and requires a reboot to reinstall them. **Forces a reboot.** |
 | `-ResetGroupPolicy` | Resets local Group Policy and the policy cache (the folders are kept as `*.old_<timestamp>` backups), then refreshes policy with `gpupdate /force`. Removes settings made with the Local Group Policy Editor. On a domain-joined computer it only runs when the domain can be reached. |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
-| `-All` | **CAUTION:** Enables all available optional parameters. |
+| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). |
 | `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
 | `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
@@ -86,7 +86,7 @@ Every run writes a very detailed log to `%LOCALAPPDATA%\Windows-Fix-Up` (the GUI
 * Every change the script makes: each service started or stopped, file or folder removed, and setting changed (PowerShell's `VERBOSE` messages).
 * For every step: how long it took, the last exit code, and the full details of every error, including ones the script deliberately ignores (message, error type, target, and the line that raised it).
 
-The GUI keeps its on-screen log readable by hiding the inventory and these detail lines; the log file has all of them.
+The GUI and the console window stay readable by hiding the inventory and these detail lines; the log file has all of them.
 
 > **Before sharing a log:** it includes the computer's name and serial number, user names, network (MAC and IP) addresses and the list of installed programs.
 
