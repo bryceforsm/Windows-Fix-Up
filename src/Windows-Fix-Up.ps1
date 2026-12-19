@@ -61,7 +61,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.6'
+$ScriptVersion = '2026.12.19.7'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -752,6 +752,8 @@ if (-not $Options) {
           <DockPanel>
             <Button x:Name="DetailsButton" DockPanel.Dock="Right" Content="System details" Padding="12,5" MinWidth="0" VerticalAlignment="Top"
                     ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"/>
+            <Button x:Name="HistoryButton" DockPanel.Dock="Right" Content="Previous runs" Padding="12,5" MinWidth="0" VerticalAlignment="Top" Visibility="Collapsed"
+                    ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"/>
             <TextBlock x:Name="SystemInfo" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </DockPanel>
           <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6"
@@ -1305,22 +1307,7 @@ function Show-Summary {
     $Ui.SummaryList.Children.Clear()
     foreach ($Level in $SummaryLook.Keys) {
         foreach ($Item in @($script:SummaryItems | Where-Object { $_.Level -eq $Level })) {
-            $Row = New-Object System.Windows.Controls.DockPanel
-            $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
-            $Icon = New-Object System.Windows.Controls.TextBlock
-            $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
-            $Icon.Text = $SummaryLook[$Level].Glyph
-            $Icon.Foreground = New-Brush $SummaryLook[$Level].Color
-            $Icon.Width = 22
-            $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
-            $Icon.VerticalAlignment = 'Top'
-            [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
-            $Text = New-Object System.Windows.Controls.TextBlock
-            $Text.Text = $Item.Text
-            $Text.TextWrapping = 'Wrap'
-            [void]$Row.Children.Add($Icon)
-            [void]$Row.Children.Add($Text)
-            [void]$Ui.SummaryList.Children.Add($Row)
+            [void]$Ui.SummaryList.Children.Add((New-FindingRow $Level $Item.Text))
         }
     }
     $Ui.SummaryPanel.Visibility = 'Visible'
@@ -2237,6 +2224,182 @@ function Show-DefaultSteps {
     [void]$StepsWindow.ShowDialog()
 }
 
+# --- "Previous runs" window: earlier runs, read from their log files ---
+function Get-RunLogs {
+    return @(Get-ChildItem -LiteralPath $ScriptRoot -Filter 'Windows-Fix-Up_*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 50)
+}
+
+# What a log says about its run: when, how long, which version and options, whether it finished, and its findings.
+function Read-RunLog([IO.FileInfo]$Log) {
+    $Run = [PSCustomObject]@{ File = $Log.FullName; Start = $null; End = $null; Version = ''; Engine = ''; Options = @(); AllOptions = $false; Completed = $false; Findings = @() }
+    if ($Log.Name -match '_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.log$') {
+        $Run.Start = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd_HH-mm-ss', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $Patterns = '^Start time: \d{14}', '^End time: \d{14}', '^Windows Fix-Up \d{4}\.', '^PSVersion: ', '^Options: ', '^All optional fixes are switched on', '^\[Summary\] ', 'Windows Fix Up completed!'
+    $Findings = New-Object System.Collections.Generic.List[object]
+    foreach ($Hit in @(Select-String -LiteralPath $Log.FullName -Pattern $Patterns -ErrorAction SilentlyContinue)) {
+        $Line = $Hit.Line.Trim()
+        if ($Line -match '^Start time: (\d{14})' -and -not $Run.Start) { $Run.Start = [datetime]::ParseExact($Matches[1], 'yyyyMMddHHmmss', $null) }
+        elseif ($Line -match '^End time: (\d{14})') { $Run.End = [datetime]::ParseExact($Matches[1], 'yyyyMMddHHmmss', $null) }
+        elseif ($Line -match '^Windows Fix-Up (\d{4}\.\S+)$') { $Run.Version = $Matches[1] }
+        elseif ($Line -match '^PSVersion: (\d+\.\d+)' -and -not $Run.Engine) { $Run.Engine = "PowerShell $($Matches[1])" }
+        elseif ($Line -match '^Options: (.+)$') {
+            $Run.Options = @($Matches[1] -split '\s+' | ForEach-Object { $_.TrimStart('-') } | Where-Object { $OptionInfo.ContainsKey($_) } | ForEach-Object { $OptionInfo[$_].Label })
+        }
+        elseif ($Line -match '^All optional fixes are switched on') { $Run.AllOptions = $true }
+        elseif ($Line -match $SummaryPattern) { $Findings.Add([PSCustomObject]@{ Level = $Matches[1]; Text = $Matches[2] }) }
+        elseif ($Line -match 'Windows Fix Up completed!') { $Run.Completed = $true }
+    }
+    $Run.Findings = $Findings.ToArray()
+    return $Run
+}
+
+function Format-RunLength($Run) {
+    if (-not $Run.Start -or -not $Run.End) { return '' }
+    $Minutes = [int][Math]::Round(($Run.End - $Run.Start).TotalMinutes)
+    if ($Minutes -lt 1) { return 'under a minute' }
+    if ($Minutes -lt 60) { return "$Minutes min" }
+    return '{0} h {1} min' -f [int][Math]::Floor($Minutes / 60), ($Minutes % 60)
+}
+
+# One finding: icon and text, as on the finished screen.
+function New-FindingRow([string]$Level, [string]$Text) {
+    $Row = New-Object System.Windows.Controls.DockPanel
+    $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+    $Icon = New-Object System.Windows.Controls.TextBlock
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
+    $Icon.Text = $SummaryLook[$Level].Glyph
+    $Icon.Foreground = New-Brush $SummaryLook[$Level].Color
+    $Icon.Width = 22
+    $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
+    $Icon.VerticalAlignment = 'Top'
+    [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
+    $Body = New-Object System.Windows.Controls.TextBlock
+    $Body.Text = $Text
+    $Body.TextWrapping = 'Wrap'
+    [void]$Row.Children.Add($Icon)
+    [void]$Row.Children.Add($Body)
+    return $Row
+}
+
+function Show-RunHistory {
+    [xml]$HistoryXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up - Previous runs" Width="900" Height="640" MinWidth="640" MinHeight="400"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Grid Margin="18,16,18,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="270"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+    <Border Grid.Column="0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4">
+      <ListBox x:Name="RunList" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+    </Border>
+    <Border Grid.Column="1" Margin="12,0,0,0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14,6,14">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,12,0">
+          <TextBlock x:Name="RunTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="RunFacts" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          <TextBlock x:Name="RunOptions" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          <TextBlock Text="What it found" FontWeight="SemiBold" FontSize="14" Margin="0,16,0,4"/>
+          <StackPanel x:Name="RunFindings"/>
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+    <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,14,0,0" LastChildFill="False">
+      <TextBlock x:Name="LogsFolder" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextTrimming="CharacterEllipsis" MaxWidth="420"/>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="OpenRunLog" Content="Open log"/>
+        <Button x:Name="OpenLogsFolder" Content="Open folder"/>
+        <Button x:Name="HistoryClose" Content="Close" IsCancel="True"/>
+      </StackPanel>
+    </DockPanel>
+  </Grid>
+</Window>
+'@
+    $History = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $HistoryXaml))
+    # The main window's button style, so both look the same.
+    $History.Resources.MergedDictionaries.Add($Window.Resources)
+    $History.Owner = $Window
+    $History.Icon = $Window.Icon
+    $script:Hist = @{ Window = $History }
+    foreach ($Name in 'RunList', 'RunTitle', 'RunFacts', 'RunOptions', 'RunFindings', 'LogsFolder') { $script:Hist[$Name] = $History.FindName($Name) }
+    $script:Hist.LogsFolder.Text = "Logs are saved in $ScriptRoot"
+    $script:Hist.LogsFolder.ToolTip = $ScriptRoot
+
+    foreach ($Log in Get-RunLogs) {
+        $Run = Read-RunLog $Log
+        $Problems = @($Run.Findings | Where-Object { $_.Level -eq 'Problem' }).Count
+        $Warnings = @($Run.Findings | Where-Object { $_.Level -eq 'Warning' }).Count
+        $Parts = @($(if ($Run.Completed) { 'Finished' } else { 'Did not finish' }))
+        $Length = Format-RunLength $Run
+        if ($Length) { $Parts += $Length }
+        if ($Problems) { $Parts += "$Problems problem$(if ($Problems -ne 1) { 's' })" }
+        if ($Warnings) { $Parts += "$Warnings warning$(if ($Warnings -ne 1) { 's' })" }
+        $Item = New-Object System.Windows.Controls.ListBoxItem
+        $Item.Padding = New-Object System.Windows.Thickness(10, 7, 10, 7)
+        $Item.Tag = $Run
+        $Stack = New-Object System.Windows.Controls.StackPanel
+        $When = New-Object System.Windows.Controls.TextBlock
+        $When.Text = if ($Run.Start) { $Run.Start.ToString('g') } else { $Log.Name }
+        $When.FontWeight = 'SemiBold'
+        $Sub = New-Object System.Windows.Controls.TextBlock
+        $Sub.Text = $Parts -join "  $([char]0x2022)  "
+        $Sub.FontSize = 12
+        $Sub.Foreground = New-Brush $(if ($Problems) { '#B42318' } elseif ($Warnings) { '#B54708' } elseif (-not $Run.Completed) { '#6B7280' } else { '#4B5563' })
+        [void]$Stack.Children.Add($When)
+        [void]$Stack.Children.Add($Sub)
+        $Item.Content = $Stack
+        [void]$script:Hist.RunList.Items.Add($Item)
+    }
+    $script:Hist.RunList.Add_SelectionChanged({ Show-RunDetail })
+    $History.FindName('OpenRunLog').Add_Click({
+        $Selected = $script:Hist.RunList.SelectedItem
+        if ($Selected) { Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$($Selected.Tag.File)`"" }
+    })
+    $History.FindName('OpenLogsFolder').Add_Click({ Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$ScriptRoot`"" })
+    $History.FindName('HistoryClose').Add_Click({ $script:Hist.Window.Close() })
+    if ($script:Hist.RunList.Items.Count) { $script:Hist.RunList.SelectedIndex = 0 }
+    [void]$History.ShowDialog()
+}
+
+function Show-RunDetail {
+    $Selected = $script:Hist.RunList.SelectedItem
+    if (-not $Selected) { return }
+    $Run = $Selected.Tag
+    $script:Hist.RunTitle.Text = if ($Run.Start) { $Run.Start.ToString('f') } else { [IO.Path]::GetFileName($Run.File) }
+    $Facts = @()
+    if ($Run.Completed) { $Length = Format-RunLength $Run; $Facts += "Finished$(if ($Length) { " in $Length" })" }
+    else { $Facts += 'Did not finish (it was stopped, or the computer restarted or lost power)' }
+    if ($Run.Version) { $Facts += "version $($Run.Version)" }
+    if ($Run.Engine) { $Facts += $Run.Engine }
+    $script:Hist.RunFacts.Text = $Facts -join "  $([char]0x2022)  "
+    $script:Hist.RunOptions.Text = if ($Run.AllOptions) { 'Optional fixes: all of them' }
+        elseif ($Run.Options.Count) { "Optional fixes: $($Run.Options -join ', ')" }
+        else { 'Standard repairs only (no optional fixes)' }
+    $script:Hist.RunFindings.Children.Clear()
+    $Shown = 0
+    foreach ($Level in $SummaryLook.Keys) {
+        foreach ($Finding in @($Run.Findings | Where-Object { $_.Level -eq $Level })) {
+            [void]$script:Hist.RunFindings.Children.Add((New-FindingRow $Level $Finding.Text))
+            $Shown++
+        }
+    }
+    if (-not $Shown) {
+        $None = New-Object System.Windows.Controls.TextBlock
+        $None.Text = if ($Run.Completed) { 'Nothing was recorded. Older versions of Windows Fix-Up did not list their findings; the log has the details.' } else { 'Nothing was recorded, because the run did not reach the end. The log shows how far it got.' }
+        $None.Foreground = New-Brush '#6B7280'
+        $None.TextWrapping = 'Wrap'
+        [void]$script:Hist.RunFindings.Children.Add($None)
+    }
+}
+
 function Show-SystemDetails {
     if ($script:Det -and $script:Det.Window.IsVisible) { [void]$script:Det.Window.Activate(); return }
     [xml]$DetailsXaml = @'
@@ -2463,6 +2626,8 @@ function Get-DetailReport {
     return ($Lines -join "`r`n")
 }
 $Ui.DetailsButton.Add_Click({ Show-SystemDetails })
+$Ui.HistoryButton.Add_Click({ Show-RunHistory })
+if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
 $Ui.RunDetailsButton.Add_Click({ Show-SystemDetails })
 
 

@@ -101,7 +101,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 
 ## The Log File
 
-Every run writes a very detailed log to `%LOCALAPPDATA%\Windows-Fix-Up` (the GUI's **Open log file** button opens it). Besides everything shown on screen, it contains:
+Every run writes a very detailed log to `%LOCALAPPDATA%\Windows-Fix-Up` (the GUI's **Open log file** button opens it). When there are logs from earlier runs, the GUI's **Previous runs** button lists them: when each one ran, how long it took, whether it finished, the version, the optional fixes that were on and what it found, with a button to open its log. Besides everything shown on screen, it contains:
 
 * The system inventory described below (step 3), taken before anything is changed.
 * Every change the script makes: each service started or stopped, file or folder removed, and setting changed (PowerShell's `VERBOSE` messages).
