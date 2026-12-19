@@ -45,6 +45,14 @@
     [switch]$ResetIconCache,
     [Parameter(HelpMessage = 'Resets local Group Policy and its cache, then refreshes policy (a backup is kept)')]
     [switch]$ResetGroupPolicy,
+    [Parameter(HelpMessage = 'Resets proxy settings and the hosts file (a backup of the hosts file is kept)')]
+    [switch]$ResetProxyAndHosts,
+    [Parameter(HelpMessage = 'Runs a Microsoft Defender quick scan (5 to 15 minutes)')]
+    [switch]$RunDefenderScan,
+    [Parameter(HelpMessage = 'Schedules Windows Memory Diagnostic for the next restart')]
+    [switch]$ScheduleMemoryTest,
+    [Parameter(HelpMessage = 'Restores the default Windows power plans')]
+    [switch]$RestorePowerPlans,
     [switch]$All, # CAUTION: Overrides all parameters and enables them
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
@@ -53,7 +61,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.4'
+$ScriptVersion = '2026.12.19.5'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -215,8 +223,20 @@ $OptionInfo = @{
     ResetGroupPolicy      = @{ Group = 'Advanced'; Label = 'Reset local Group Policy'
                                Detail = 'Clears policies set on this computer (often left by "tweak" tools or old jobs and schools) that block updates, the Store or settings, clears the policy cache and refreshes policy. A backup copy is kept.'
                                Caution = 'Settings made with the Local Group Policy Editor are removed. Work or school computers download their organization''s policies again.' }
+    ResetProxyAndHosts    = @{ Group = 'Network'; Label = 'Reset proxy settings and the hosts file'
+                               Detail = 'Removes proxy settings and hosts-file entries left by adware, "privacy" tweaks or an old job, which block websites, Windows Update or the Store. A backup of the hosts file is kept.'
+                               Caution = 'A proxy that a work or school network needs must be set again, and custom hosts entries are removed.' }
+    RunDefenderScan       = @{ Group = 'Security'; Label = 'Scan for malware (quick scan)'
+                               Detail = 'Runs a Microsoft Defender quick scan of the places malware usually hides, and lists anything it finds.'
+                               Caution = 'Adds 5 to 15 minutes.' }
+    ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
+                               Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
+                               Caution = 'The next restart takes 10 to 30 minutes longer. Let it finish.' }
+    RestorePowerPlans     = @{ Group = 'Power'; Label = 'Restore the default power plans'
+                               Detail = 'Brings back Windows'' own power plans. Fixes missing plans and broken sleep, screen-off or battery settings.'
+                               Caution = 'Custom power plans, and plans added by the computer maker, are removed.' }
 }
-$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Power', 'Advanced', 'Other')
+$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Security', 'Power', 'Advanced', 'Other')
 $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
 
 # Patterns for the lines the repairs print.
@@ -2042,6 +2062,8 @@ $DetailLook = [ordered]@{
 $DefaultStepInfo = @(
     @{ Match = '^Checking for a pending restart'; What = 'Sees whether Windows is waiting to restart to finish an update or an installation.'
        Why = 'Repairs and updates often fail, or report misleading results, until that restart has happened, so it warns you first.' }
+    @{ Match = '^Creating a System Restore point'; What = 'Makes a restore point before anything changes. If System Protection is off, it turns it on for the Windows drive (using up to 5% of it) when there is room.'
+       Why = 'If a repair, or an update that was waiting, makes things worse, System Restore can put Windows back the way it was. Your files are not affected either way.' }
     @{ Match = '^Checking and repairing the WMI'; What = 'Checks WMI, the database Windows and many programs use to read information about the computer, and rebuilds it if it is damaged.'
        Why = 'A damaged WMI breaks pages in Settings, device information, updates and management tools, and several later steps rely on it.' }
     @{ Match = '^Saving a system inventory'; What = 'Writes the computer model, Windows version, running programs and startup items to the log file.'
@@ -2050,12 +2072,20 @@ $DefaultStepInfo = @(
        Why = '"Speed-up" tools and some malware switch these off, which quietly breaks updates, the Store and more.' }
     @{ Match = '^Synchronizing the system clock'; What = 'Sets the clock from the internet time server.'
        Why = 'A wrong clock breaks secure connections, so Windows Update, the Store and websites fail with certificate errors.' }
+    @{ Match = '^Clearing the DNS cache'; What = 'Clears the list of website addresses Windows has remembered.'
+       Why = 'Old or wrong entries make websites fail to load ("this site can''t be reached") even when the internet works.' }
     @{ Match = '^Checking if we can connect to Microsoft'; What = 'Tests the internet connection to Microsoft.'
        Why = 'Several repairs download files from Microsoft. If it cannot connect, it says so, so that a later failure makes sense.' }
     @{ Match = '^Checking drive health'; What = 'Reads the drives'' own health reports (SMART), wear and error counts.'
        Why = 'A failing drive causes crashes, damaged files and slowness that no repair can fix, so it is better to know first.' }
     @{ Match = '^Checking free space'; What = 'Checks the free space on the Windows drive, and clears old temporary files if there is less than 10 GB.'
        Why = 'DISM and Windows Update need room to work and fail with confusing errors when the drive is nearly full.' }
+    @{ Match = '^Checking the Windows Recovery Environment'; What = 'Checks that the Windows Recovery Environment is turned on, and turns it on if it is not.'
+       Why = '"Reset this PC", startup repair and some updates need it, and they fail with unclear errors when it is off.' }
+    @{ Match = '^Checking Microsoft Defender'; What = 'Checks that an antivirus is on (and that only one is), turns Defender''s real-time protection back on if it was switched off, and updates its definitions.'
+       Why = 'Out-of-date or switched-off protection leaves the computer open to malware, and two antivirus programs at once slow it down and fight each other.' }
+    @{ Match = '^Checking the page file'; What = 'Checks the page file, the space on the drive Windows uses when memory is full, and lets Windows manage it again if it was turned off.'
+       Why = '"Speed-up" guides often say to turn it off, which makes programs crash and Windows blue-screen when memory runs low.' }
     @{ Match = '^Checking for a leftover Windows Update server'; What = 'Looks for a setting that sends Windows Update to a company''s own update server. If the computer is not managed by an organization and that server cannot be reached, it removes the setting.'
        Why = 'Leftovers from a former work computer or a tweaking tool make Windows Update ask a server that no longer exists, so updates never arrive.' }
     @{ Match = '^Scanning and repairing system files with SFC'; What = 'System File Checker compares Windows'' own files with known-good copies and replaces any that are damaged.'
@@ -2078,6 +2108,8 @@ $DefaultStepInfo = @(
        Why = 'Built-in apps such as Photos, Calculator and the Store itself get their fixes through the Store.' }
     @{ Match = '^Re-registering all Windows AppX packages'; What = 'Registers the built-in apps again (Start menu, Settings, Photos and the rest) for every user.'
        Why = 'It fixes apps and parts of the Start menu that will not open, or have gone missing, after an update or a profile problem.' }
+    @{ Match = '^Finishing .NET Framework optimization'; What = 'Compiles the .NET Framework parts that updates leave waiting (ngen executeQueuedItems).'
+       Why = 'Until that is done, programs built on .NET start slowly, and the "Native Image Generator" keeps the processor busy in the background.' }
     @{ Match = '^Checking whether the Windows drive needs a disk check'; What = 'Checks whether Windows has found damage to the file system on the Windows drive, and if so schedules a disk check (CHKDSK) for the next restart.'
        Why = 'That kind of damage can only be repaired while Windows is not running. The check is only scheduled when it is needed, because it can take a long time.' }
     @{ Match = '^Clearing Windows Search Index'; What = 'Deletes the Windows Search index so that Windows builds it again.'
@@ -3104,6 +3136,48 @@ Invoke-Task -Description 'Checking for a pending restart...' -ScriptBlock {
     }
 }
 
+# A System Restore point before anything changes, so the computer can be put back if something goes wrong.
+# (Through WMI rather than Checkpoint-Computer, which PowerShell 7 does not have.)
+Invoke-Task -Description 'Creating a System Restore point...' -ScriptBlock {
+    if ((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore' -ErrorAction SilentlyContinue).DisableSR -eq 1) {
+        Add-Finding Note 'No restore point was made: System Restore is turned off by a policy (common on work and school computers).'
+        return
+    }
+    $Drive = "$WindowsDriveLetter\"
+    $IsOn = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).RPSessionInterval -eq 1
+    if (-not $IsOn) {
+        # Turn System Protection on for the Windows drive, capped at 5% of it, but only with room to spare.
+        $Free = (Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$WindowsDriveLetter'" -ErrorAction SilentlyContinue).FreeSpace
+        if ($Free -lt 20GB) {
+            Add-Finding Note "No restore point was made: System Protection is off, and with $([Math]::Round($Free / 1GB, 1)) GB free there is not enough room to turn it on (it needs about 20 GB free)."
+            return
+        }
+        Write-HostTimestamp "System Protection is off. Turning it on for $WindowsDriveLetter (up to 5% of the drive)..."
+        $Result = Invoke-CimMethod -Namespace root/default -ClassName SystemRestore -MethodName Enable -Arguments @{ Drive = $Drive } -ErrorAction SilentlyContinue
+        if (-not $Result -or $Result.ReturnValue -ne 0) {
+            Add-Finding Warning "Could not turn on System Protection (code $($Result.ReturnValue)), so no restore point was made. It can be turned on in Control Panel > System > System Protection."
+            return
+        }
+        & vssadmin.exe resize shadowstorage /for=$WindowsDriveLetter /on=$WindowsDriveLetter /maxsize=5% 2>&1 | Out-Host
+        Add-Finding Note "Turned on System Protection for $WindowsDriveLetter (it uses up to 5% of the drive), so restore points can be made."
+    }
+
+    # Windows makes at most one restore point a day this way: if there is a recent one, that one is the safety net.
+    $Newest = Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue |
+        ForEach-Object { [PSCustomObject]@{ Time = [Management.ManagementDateTimeConverter]::ToDateTime($_.CreationTime); Name = $_.Description } } |
+        Sort-Object Time | Select-Object -Last 1
+    if ($Newest -and $Newest.Time -gt (Get-Date).AddHours(-24)) {
+        Write-HostTimestamp "A restore point from $($Newest.Time.ToString('g')) already exists ($($Newest.Name)). Windows allows one a day, so that one will be used."
+        return
+    }
+    $Result = Invoke-CimMethod -Namespace root/default -ClassName SystemRestore -MethodName CreateRestorePoint -Arguments @{ Description = 'Before Windows Fix-Up'; RestorePointType = [uint32]12; EventType = [uint32]100 } -ErrorAction SilentlyContinue
+    if ($Result -and $Result.ReturnValue -eq 0) {
+        Write-HostTimestamp 'Created the restore point "Before Windows Fix-Up". To go back: search the Start menu for "Create a restore point" > System Restore.'
+    } else {
+        Add-Finding Warning "Could not create a restore point (code $($Result.ReturnValue)). The repairs still run; the Volume Shadow Copy service may be broken, which the DISM repair can fix."
+    }
+}
+
 # Verify and Salvage WMI Repository
 Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptBlock {
     try {
@@ -3708,6 +3782,12 @@ Invoke-Task -Description 'Synchronizing the system clock...' -ScriptBlock {
         Add-Finding Warning "Could not reach the time server ($TimeServer) to check the clock. A firewall or the network may be blocking it. If the date or time is wrong, set it in Settings > Time & language > Date & time."
     }
 }
+
+# Forget remembered website addresses, so sites that moved (or answers cached while the internet was down) work again.
+Invoke-Task -Description 'Clearing the DNS cache...' -ScriptBlock {
+    & ipconfig.exe /flushdns 2>&1 | Out-Host
+}
+
 # Check if we can connect to Microsoft.com
 Invoke-Task -Description 'Checking if we can connect to Microsoft.com...' -ScriptBlock {
     try {
@@ -3791,6 +3871,87 @@ Invoke-Task -Description "Checking free space on $WindowsDriveLetter..." -Script
         $Tip = if ($RunDiskCleanup) { 'Junk-file cleanup runs later in this run; if space is still low, move photos and videos to another drive and uninstall apps you do not use.' }
                else { "Run again with 'Clean up junk files' switched on, move photos and videos to another drive, and uninstall apps you do not use." }
         Add-Finding Warning ('Only {0:N1} GB is free on {1}. Windows needs about 10 GB for updates and repairs. {2}' -f ($After / 1GB), $WindowsDriveLetter, $Tip)
+    }
+}
+
+# The Windows Recovery Environment: needed for "Reset this PC", startup repair and some updates.
+Invoke-Task -Description 'Checking the Windows Recovery Environment...' -ScriptBlock {
+    # When it is enabled, reagentc lists its location (\\?\GLOBALROOT\...), in every language.
+    $Info = (& reagentc.exe /info 2>&1 | Out-String)
+    Write-Host $Info.Trim()
+    if ($LASTEXITCODE -ne 0) { Write-HostTimestamp "Could not read the recovery environment's status (exit code $LASTEXITCODE). Skipping." -ForegroundColor Yellow; return }
+    if ($Info -match 'GLOBALROOT') { Write-HostTimestamp 'The recovery environment is turned on.'; return }
+    Write-HostTimestamp 'The recovery environment is turned off. Turning it on...' -ForegroundColor Yellow
+    & reagentc.exe /enable 2>&1 | Out-Host
+    if ((& reagentc.exe /info 2>&1 | Out-String) -match 'GLOBALROOT') {
+        Add-Finding Note 'Turned the Windows Recovery Environment back on. "Reset this PC", startup repair and some updates need it.'
+    } else {
+        Add-Finding Warning "The Windows Recovery Environment is off and could not be turned on (its files may be missing). ""Reset this PC"" and some updates may fail. $InPlaceUpgradeHint"
+    }
+}
+
+# Antivirus: is something protecting the computer, and are its definitions current?
+Invoke-Task -Description 'Checking Microsoft Defender and updating its definitions...' -ScriptBlock {
+    # Security Center knows every antivirus; productState's middle byte has 0x10 set when it is switched on.
+    $Products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue)
+    $Active = @($Products | Where-Object { (($_.productState -shr 8) -band 0x10) -ne 0 })
+    $Others = @($Active | Where-Object { $_.displayName -notmatch 'Defender' })
+    foreach ($P in $Products) { Write-Host "- Antivirus: $($P.displayName) ($(if ($Active -contains $P) { 'on' } else { 'off' }))" }
+    if ($Others.Count -gt 1) {
+        Add-Finding Warning "More than one antivirus is switched on ($(($Others | ForEach-Object displayName) -join ', ')). They slow the computer down and can block each other: keep one and uninstall the rest."
+    }
+    if ($Others) {
+        Write-HostTimestamp "Protected by $(($Others | ForEach-Object displayName) -join ', '). Microsoft Defender steps aside while it is installed."
+        return
+    }
+    if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+        Add-Finding Warning 'No antivirus could be found. Turn on Microsoft Defender in Windows Security, or install another antivirus.'
+        return
+    }
+    $Status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+    if (-not $Status -or -not $Status.AntivirusEnabled) {
+        Add-Finding Problem 'No antivirus is protecting this computer: Microsoft Defender is off and no other antivirus is installed. Open Windows Security > Virus & threat protection to turn it on.'
+        return
+    }
+    if (-not $Status.RealTimeProtectionEnabled) {
+        Write-HostTimestamp 'Real-time protection is off. Turning it back on...' -ForegroundColor Yellow
+        Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue
+        if ((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled) {
+            Add-Finding Note 'Turned Microsoft Defender real-time protection back on.'
+        } else {
+            Add-Finding Warning 'Microsoft Defender real-time protection is off and could not be turned on (a policy or another program may be keeping it off). Check Windows Security > Virus & threat protection.'
+        }
+    }
+    $Before = $Status.AntivirusSignatureLastUpdated
+    Write-HostTimestamp "Definitions from $($Before.ToString('g')). Updating..."
+    Update-MpSignature -ErrorAction SilentlyContinue
+    $After = (Get-MpComputerStatus -ErrorAction SilentlyContinue).AntivirusSignatureLastUpdated
+    if ($After -and $After -gt (Get-Date).AddDays(-2)) {
+        Write-HostTimestamp "Definitions are up to date ($($After.ToString('g')))."
+    } else {
+        Add-Finding Warning "Microsoft Defender's definitions could not be updated (last updated $($Before.ToString('d'))). Windows Update may be broken: switch on 'Reset Windows Update' and run again."
+    }
+}
+
+# The page file: with none, programs crash and Windows can blue-screen when memory runs low.
+Invoke-Task -Description 'Checking the page file...' -ScriptBlock {
+    $System = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+    $Settings = @(Get-CimInstance -ClassName Win32_PageFileSetting -ErrorAction SilentlyContinue)
+    if ($System.AutomaticManagedPagefile) { Write-HostTimestamp 'Windows manages the page file size automatically.'; return }
+    foreach ($S in $Settings) { Write-Host "- Page file: $($S.Name), $($S.InitialSize)-$($S.MaximumSize) MB" }
+    if (-not $Settings) {
+        Write-HostTimestamp 'There is no page file. Letting Windows manage it again...' -ForegroundColor Yellow
+        try {
+            Set-CimInstance -InputObject $System -Property @{ AutomaticManagedPagefile = $true } -ErrorAction Stop
+            Add-Finding Note 'The page file was turned off, which makes programs crash when memory runs low. Windows manages it again from the next restart.'
+        } catch {
+            Add-Finding Warning "There is no page file, and it could not be turned back on ($($_.Exception.Message)). Set it in System > Advanced system settings > Performance > Advanced > Virtual memory."
+        }
+        return
+    }
+    $Small = @($Settings | Where-Object { $_.MaximumSize -gt 0 -and $_.MaximumSize -lt 2048 })
+    if ($Small) {
+        Add-Finding Note "The page file is limited to $(($Small | ForEach-Object { "$($_.MaximumSize) MB" }) -join ', '), which can make programs crash when memory runs low. Letting Windows manage it is safest: System > Advanced system settings > Performance > Advanced > Virtual memory."
     }
 }
 
@@ -3916,6 +4077,61 @@ if ($ResetNetwork) {
         netsh.exe winsock reset
         netsh.exe int ip reset
         ipconfig.exe /release; ipconfig.exe /renew
+    }
+}
+
+# Proxy settings and the hosts file: leftovers from adware, "privacy" tweaks or an old job can block the internet,
+# Windows Update or the Store. The hosts file is backed up first; the old proxy settings are written to the log.
+if ($ResetProxyAndHosts) {
+    Invoke-Task -Description 'Resetting proxy settings and the hosts file...' -ScriptBlock {
+        & netsh.exe winhttp show proxy 2>&1 | Out-Host
+        & netsh.exe winhttp reset proxy 2>&1 | Out-Host
+
+        # The signed-in user's proxy (this window may run as a different administrator account).
+        $Hive = 'HKCU:'
+        $ShellUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+        if ($ShellUser) {
+            try {
+                $Sid = (New-Object System.Security.Principal.NTAccount($ShellUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+                if (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid") { $Hive = "Registry::HKEY_USERS\$Sid" }
+            } catch { }
+        }
+        $Key = "$Hive\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        $Old = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+        if ($Old -and ($Old.ProxyEnable -eq 1 -or $Old.AutoConfigURL)) {
+            Write-Host "Previous proxy for $(if ($ShellUser) { $ShellUser } else { 'this account' }): enabled=$($Old.ProxyEnable) server=$($Old.ProxyServer) setup script=$($Old.AutoConfigURL)"
+            Set-ItemProperty -LiteralPath $Key -Name ProxyEnable -Value 0 -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath $Key -Name AutoConfigURL -ErrorAction SilentlyContinue
+            Add-Finding Note "Turned off the proxy settings$(if ($Old.ProxyServer) { " ($($Old.ProxyServer))" })$(if ($Old.AutoConfigURL) { " and the setup script ($($Old.AutoConfigURL))" }). If a work or school network needs them, set them again in Settings > Network & internet > Proxy."
+        } else {
+            Write-HostTimestamp 'No proxy was set for the signed-in user.'
+        }
+
+        $Hosts = "$env:windir\System32\drivers\etc\hosts"
+        $Custom = @(Get-Content -LiteralPath $Hosts -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*[^#\s]' })
+        if ($Custom) {
+            $Backup = "$Hosts.bak-$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss')"
+            try {
+                Copy-Item -LiteralPath $Hosts -Destination $Backup -Force -ErrorAction Stop
+                (Get-Item -LiteralPath $Hosts -Force).Attributes = 'Normal'
+                $Default = @(
+                    '# Hosts file reset to the Windows default by Windows Fix-Up.'
+                    "# The previous file was saved as $Backup"
+                    '#'
+                    '# localhost name resolution is handled within DNS itself.'
+                    '#	127.0.0.1       localhost'
+                    '#	::1             localhost'
+                ) -join "`r`n"
+                [IO.File]::WriteAllText($Hosts, $Default + "`r`n", (New-Object Text.ASCIIEncoding))
+                foreach ($Line in $Custom) { Write-Host "- Removed from hosts: $(($Line -replace '\s+', ' ').Trim())" }
+                Add-Finding Note "Reset the hosts file: removed $($Custom.Count) custom entr$(if ($Custom.Count -eq 1) { 'y' } else { 'ies' }). The old file is saved as $Backup."
+            } catch {
+                Add-Finding Warning "Could not reset the hosts file ($($_.Exception.Message)). An antivirus may be protecting it."
+            }
+        } else {
+            Write-HostTimestamp 'The hosts file has no custom entries.'
+        }
+        & ipconfig.exe /flushdns 2>&1 | Out-Null
     }
 }
 
@@ -4396,10 +4612,37 @@ if ($UpdateAllWinGet) {
     }
 }
 
+# .NET Framework: compile the native images that .NET updates queue up. Until that is done, .NET programs start
+# slowly and the "Native Image Generator" keeps using the processor in the background.
+Invoke-Task -Description 'Finishing .NET Framework optimization...' -ScriptBlock {
+    $Ran = 0
+    foreach ($Folder in 'Framework\v4.0.30319', 'Framework64\v4.0.30319', 'Framework\v2.0.50727', 'Framework64\v2.0.50727') {
+        $Ngen = Join-Path "$env:windir\Microsoft.NET" "$Folder\ngen.exe"
+        if (-not (Test-Path -LiteralPath $Ngen)) { continue }
+        Write-HostTimestamp "Running $Folder\ngen.exe executeQueuedItems..."
+        # Its output lists every assembly; keep the full list in the log only.
+        $Output = @(& $Ngen executeQueuedItems /nologo 2>&1 | ForEach-Object { "$_" })
+        $Output | ForEach-Object { Write-Host "  [detail] $_" }
+        Write-HostTimestamp "Done (exit code $LASTEXITCODE, $($Output.Count) line(s) of output)."
+        $Ran++
+    }
+    if (-not $Ran) { Write-HostTimestamp '.NET Framework was not found. Skipping.' }
+}
+
 # Disable Hibernation and Fast Boot
 if ($DisableHibernation) {
     Invoke-Task -Description 'Disabling hibernation and fast boot...' -ScriptBlock {
         powercfg.exe /hibernate off
+    }
+}
+
+# Bring back Windows' own power plans: fixes missing plans and broken sleep or screen settings.
+if ($RestorePowerPlans) {
+    Invoke-Task -Description 'Restoring the default power plans...' -ScriptBlock {
+        & powercfg.exe /list 2>&1 | Out-Host
+        & powercfg.exe -restoredefaultschemes 2>&1 | Out-Host
+        if ($LASTEXITCODE -eq 0) { Add-Finding Note 'Restored the default power plans. Custom plans, and plans added by the computer maker, were removed.' }
+        else { Add-Finding Warning "Could not restore the default power plans (exit code $LASTEXITCODE)." }
     }
 }
 
@@ -4479,6 +4722,19 @@ Invoke-Task -Description 'Checking whether the Windows drive needs a disk check 
     }
     $script:DiskCheckScheduled = $true
 }
+# Windows Memory Diagnostic at the next restart: the way to tell whether blue screens come from faulty memory.
+if ($ScheduleMemoryTest) {
+    Invoke-Task -Description 'Scheduling a memory test for the next restart...' -ScriptBlock {
+        # The same as mdsched.exe's "check for problems the next time I start my computer": boot into it once.
+        & bcdedit.exe /bootsequence '{memdiag}' 2>&1 | Out-Host
+        if ($LASTEXITCODE -eq 0) {
+            Add-Finding Note 'A memory test will run at the next restart (it takes 10 to 30 minutes; let it finish). The result appears after signing in, and in System details under "Crashes and stability".'
+        } else {
+            Add-Finding Warning "Could not schedule the memory test (exit code $LASTEXITCODE). Run it yourself: search the Start menu for Windows Memory Diagnostic."
+        }
+    }
+}
+
 # Optimize Windows disk
 if ($RunDiskOptimization) {
     Invoke-Task -Description "Optimizing drive $WindowsDriveLetter..." -ScriptBlock {
@@ -4566,7 +4822,7 @@ Invoke-Task -Description 'Looking for recent crashes and device problems...' -Sc
     if ($Bugchecks) {
         $Codes = @($Bugchecks | ForEach-Object { if ($_.Message -match 'bugcheck was:\s*(0x[0-9a-fA-F]+)') { $Matches[1] } } | Select-Object -Unique)
         $CodeText = if ($Codes) { " (stop code $($Codes -join ', '))" } else { '' }
-        Add-Finding Warning "Windows crashed with a blue screen $($Bugchecks.Count) time(s) in the last 30 days$CodeText. If it keeps happening, update the drivers from the computer maker's website; search the stop code to see what it usually means."
+        Add-Finding Warning "Windows crashed with a blue screen $($Bugchecks.Count) time(s) in the last 30 days$CodeText. If it keeps happening, update the drivers from the computer maker's website; search the stop code to see what it usually means.$(if (-not $ScheduleMemoryTest) { " To rule out faulty memory, run again with 'Test the memory at the next restart' switched on." })"
     }
 
     # Restarts without a clean shutdown (power loss, freezes, holding the power button)
@@ -4589,6 +4845,26 @@ Invoke-Task -Description 'Looking for recent crashes and device problems...' -Sc
 
     if (-not $Bugchecks -and $PowerLosses.Count -lt 3 -and -not $BadDevices) {
         Add-Finding OK 'No recent crashes or device problems found.'
+    }
+}
+
+# A Microsoft Defender quick scan (5 to 15 minutes): the places malware usually hides.
+if ($RunDefenderScan) {
+    Invoke-Task -Description 'Running a Microsoft Defender quick scan...' -ScriptBlock {
+        $Status = if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) { Get-MpComputerStatus -ErrorAction SilentlyContinue }
+        if (-not $Status -or -not $Status.AntivirusEnabled) {
+            Add-Finding Note 'Skipped the quick scan: Microsoft Defender is not the active antivirus. Run a scan from the antivirus that is installed.'
+            return
+        }
+        $Started = Get-Date
+        Start-MpScan -ScanType QuickScan -ErrorAction SilentlyContinue
+        $Found = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $Started.AddMinutes(-1) })
+        if ($Found) {
+            $Names = @($Found | ForEach-Object { (Get-MpThreat -ThreatID $_.ThreatID -ErrorAction SilentlyContinue).ThreatName } | Where-Object { $_ } | Select-Object -Unique)
+            Add-Finding Warning "The quick scan found $($Found.Count) threat(s)$(if ($Names) { ': ' + ($Names -join ', ') }). Open Windows Security > Virus & threat protection > Protection history to see what was done, and consider a full scan."
+        } else {
+            Add-Finding OK 'The Microsoft Defender quick scan found no threats.'
+        }
     }
 }
 
