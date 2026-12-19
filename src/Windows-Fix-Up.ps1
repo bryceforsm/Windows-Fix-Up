@@ -53,7 +53,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.3'
+$ScriptVersion = '2026.12.19.4'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -67,6 +67,112 @@ function Get-PendingRestartReason {
     if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $Reasons += 'Windows Update' }
     if (Test-Path -LiteralPath "$env:windir\WinSxS\pending.xml") { $Reasons += 'pending system file changes' }
     return $Reasons
+}
+
+# The same, in detail: for each reason, what it is for (update or package names), since when, and whether it was
+# already there before the last restart. Then restarting again will not clear it ("Stuck"). Each result has a
+# one-line Summary and Advice. (Used by the GUI's start screen, System details, the console and the repairs.)
+function Get-PendingRestartInfo {
+    function Get-KeyTime([string]$SubKey) {
+        # The registry only keeps a key's last change time; .NET has no way to read it, so ask Windows directly.
+        try {
+            if (-not ('FixUpRegistryTime' -as [type])) {
+                Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FixUpRegistryTime {
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    static extern int RegOpenKeyEx(IntPtr hKey, string subKey, int options, int samDesired, out IntPtr result);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    static extern int RegQueryInfoKey(IntPtr hKey, IntPtr cls, IntPtr clsLen, IntPtr reserved, IntPtr subKeys, IntPtr maxSubKeyLen,
+        IntPtr maxClassLen, IntPtr values, IntPtr maxValueNameLen, IntPtr maxValueLen, IntPtr securityDescriptor, out long lastWriteTime);
+    [DllImport("advapi32.dll")]
+    static extern int RegCloseKey(IntPtr hKey);
+    public static DateTime? Get(string subKey) {
+        IntPtr key;
+        if (RegOpenKeyEx(new IntPtr(unchecked((int)0x80000002)), subKey, 0, 0x20019, out key) != 0) return null;
+        try {
+            long time;
+            if (RegQueryInfoKey(key, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out time) != 0) return null;
+            return DateTime.FromFileTime(time);
+        } finally { RegCloseKey(key); }
+    }
+}
+"@
+            }
+            return [FixUpRegistryTime]::Get($SubKey)
+        } catch { return $null }
+    }
+    function Get-Names([string]$Path) {
+        # Value and subkey names (package names or update IDs).
+        $Item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+        if (-not $Item) { return @() }
+        return @(@($Item.Property) + @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) | Where-Object { $_ -and $_ -ne '(default)' })
+    }
+    function Format-Package([string]$Name) {
+        # "Package_for_RollupFix~31bf3856ad364e35~amd64~~26100.2605.1.11" -> "cumulative update 26100.2605"
+        $Parts = $Name -split '~'
+        $Base = $Parts[0]; $Version = if ($Parts.Count -ge 5) { $Parts[4] } else { '' }
+        if ($Base -match 'RollupFix') { return "cumulative update $(($Version -split '\.')[0..1] -join '.')".Trim() }
+        if ($Base -match '(KB\d{6,7})') { return $Matches[1] }
+        if ($Base -match 'Package_for_ServicingStack') { return 'servicing stack update' }
+        if ($Base -match '^\{?[0-9A-Fa-f-]{36}\}?$') { return $null }
+        return ($Base -replace '^Package_for_', '' -replace '-Package$', '')
+    }
+
+    $Results = @()
+    $LastBoot = $null
+    try { $LastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { }
+    $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1
+    $RestartHow = if ($FastStartup) { 'Use Start > Power > Restart: with Fast Startup on, Shut down does not finish updates.' } else { 'Restart the computer (Start > Power > Restart).' }
+    $RollbackAdvice = 'An update is probably failing while the computer restarts and being undone each time (look for "Undoing changes" during the restart, and for failed updates in Settings > Windows Update > Update history). Run Windows Fix-Up anyway: its system file and DISM repairs often fix what stops the update from finishing.'
+    $Cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+
+    $Found = @()
+    if (Test-Path -LiteralPath "$Cbs\RebootPending") {
+        $Names = @(Get-Names "$Cbs\RebootPending") + @(Get-Names "$Cbs\PackagesPending")
+        $Found += @{ Reason = 'Windows component servicing'; Items = @($Names | ForEach-Object { Format-Package $_ } | Where-Object { $_ } | Select-Object -Unique)
+                     Since = Get-KeyTime 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'; StuckAdvice = $RollbackAdvice }
+    }
+    $WuKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+    if (Test-Path -LiteralPath $WuKey) {
+        # Its values are the IDs of the updates waiting for the restart: look their names up in the update history.
+        $Ids = @(Get-Names $WuKey | ForEach-Object { $_.Trim('{}').ToLower() })
+        $Titles = @()
+        if ($Ids) {
+            try {
+                $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+                $Count = [Math]::Min($Searcher.GetTotalHistoryCount(), 200)
+                if ($Count -gt 0) {
+                    $Titles = @($Searcher.QueryHistory(0, $Count) | Where-Object { $Ids -contains "$($_.UpdateIdentity.UpdateID)".ToLower() } |
+                        ForEach-Object { ($_.Title -replace '\s+for x64-based Systems', '').Trim() } | Select-Object -Unique)
+                }
+            } catch { }
+        }
+        if (-not $Titles -and $Ids.Count) { $Titles = @("$($Ids.Count) update$(if ($Ids.Count -ne 1) { 's' })") }
+        $Found += @{ Reason = 'Windows Update'; Items = $Titles; Since = Get-KeyTime 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+                     StuckAdvice = 'Open Settings > Windows Update: if it offers "Restart now", use that button. If the message keeps coming back, switch on "Reset Windows Update components" and run Windows Fix-Up.' }
+    }
+    $PendingXml = Get-Item -LiteralPath "$env:windir\WinSxS\pending.xml" -ErrorAction SilentlyContinue
+    if ($PendingXml) {
+        $Found += @{ Reason = 'pending system file changes'; Items = @(); Since = $PendingXml.LastWriteTime; StuckAdvice = $RollbackAdvice }
+    }
+
+    foreach ($F in $Found) {
+        $Stuck = [bool]($F.Since -and $LastBoot -and $F.Since -lt $LastBoot.AddMinutes(-1))
+        $Text = $F.Reason
+        if ($F.Items.Count) { $Text += ': ' + (@($F.Items | Select-Object -First 3) -join ', ') + $(if ($F.Items.Count -gt 3) { " and $($F.Items.Count - 3) more" }) }
+        if ($F.Since) { $Text += " (since $($F.Since.ToString('g'))$(if ($Stuck) { ', before the last restart' }))" }
+        $Results += [PSCustomObject]@{
+            Reason  = $F.Reason
+            Items   = $F.Items
+            Since   = $F.Since
+            Stuck   = $Stuck
+            Summary = $Text
+            Advice  = if ($Stuck) { $F.StuckAdvice } else { $RestartHow }
+        }
+    }
+    return $Results
 }
 
 #region ======================= Shared by the GUI and the console view =======================
@@ -632,7 +738,7 @@ if (-not $Options) {
                   Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
             <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
           </Border>
-          <TextBlock TextWrapping="Wrap" Foreground="#4B5563" Margin="0,8,0,0"><Run x:Name="AlwaysRunsText"/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
+          <TextBlock TextWrapping="Wrap" Foreground="#4B5563" Margin="0,8,0,0"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
         </StackPanel>
       </Border>
 
@@ -826,7 +932,15 @@ if ([int]$Os.BuildNumber -lt 10240) {
     $Warnings += 'Windows Fix-Up is designed for Windows 10 and newer and will refuse to run on this version.'
 }
 if (@(Get-PendingRestartReason).Count) {
-    $Warnings += 'Windows is waiting to restart to finish installing something. Restart the computer first, then run Windows Fix-Up, or some repairs may fail.'
+    $Pending = @(Get-PendingRestartInfo)
+    $Waiting = ($Pending | ForEach-Object { "  - $($_.Summary)" }) -join "`n"
+    $Fresh = @($Pending | Where-Object { -not $_.Stuck })
+    if ($Fresh.Count) {
+        $Warnings += "Windows is waiting to restart to finish installing something. Restart the computer first, then run Windows Fix-Up, or some repairs may fail. $($Fresh[0].Advice)`nWaiting for:`n$Waiting"
+    } else {
+        # Every marker was already there before the last restart: restarting again will not clear it.
+        $Warnings += "Windows still says it is waiting to restart, even though the computer has restarted since, so restarting again probably will not help. $($Pending[0].Advice)`nWaiting for:`n$Waiting"
+    }
 }
 if ($SystemDrive -and $SystemDrive.FreeSpace -lt 10GB) {
     $Warnings += "Only $FreeText. Repairs and updates need about 10 GB: switch on 'Clean up junk files' (and 'Remove old Windows upgrade folders' if you can)."
@@ -836,7 +950,7 @@ if ($Warnings) {
     $Ui.WarningsPanel.Visibility = 'Visible'
 }
 
-$Ui.AlwaysRunsText.Text = "Every run does $(@(Get-PlannedSteps @('Unattended', 'SkipInteractive')).Count) standard checks and repairs, such as repairing system files and the Windows image, and lists what it found at the end. "
+$Ui.AlwaysRunsText.Text = 'Every run does standard checks and repairs, such as repairing system files and the Windows image, and lists what it found at the end.'
 $Ui.DefaultStepsLink.Add_Click({ Show-DefaultSteps })
 
 # --- Option checkboxes ---
@@ -1393,9 +1507,12 @@ Invoke-Check 'Windows' {
     } else {
         Add-Item 'Time since restart' $UpText 'Info' $(if ($FastStartup) { 'Fast Startup is on: only Restart fully restarts Windows; Shut down does not.' } else { '' })
     }
-    $Reasons = @(Get-PendingRestartReason)
-    if ($Reasons) { Add-Item 'Pending restart' "Waiting to restart ($($Reasons -join ', '))" 'Warning' 'Restart first: updates and repairs may not finish until then.' }
-    else { Add-Item 'Pending restart' 'None' 'OK' }
+    $Pending = @(Get-PendingRestartInfo)
+    foreach ($P in $Pending) {
+        $Value = if ($P.Stuck) { "Still waiting after a restart: $($P.Summary)" } else { "Waiting to restart: $($P.Summary)" }
+        Add-Item 'Pending restart' $Value $(if ($P.Stuck) { 'Problem' } else { 'Warning' }) $P.Advice
+    }
+    if (-not $Pending) { Add-Item 'Pending restart' 'None' 'OK' }
 }
 Invoke-Check 'Activation' {
     $Lic = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" | Select-Object -First 1
@@ -2152,7 +2269,7 @@ function Start-DetailCollection {
     $Runspace.Open()
     $Shell = [powershell]::Create()
     $Shell.Runspace = $Runspace
-    [void]$Shell.AddScript("function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`n$DiagnosticsScript").AddArgument($script:Det.Queue)
+    [void]$Shell.AddScript("function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`n$DiagnosticsScript").AddArgument($script:Det.Queue)
     [void]$Shell.BeginInvoke()
     $script:Det.Shell = $Shell
     $script:Det.Poll.Start()
@@ -2526,8 +2643,17 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
     # --- A restart Windows is already waiting for: offer it first ---
     $PendingReasons = @(Get-PendingRestartReason)
     if ($PendingReasons -and -not $Unattended) {
+        $Pending = @(Get-PendingRestartInfo)
+        $Fresh = @($Pending | Where-Object { -not $_.Stuck })
+        $AllStuck = -not $Fresh.Count
         Write-Host ''
-        Write-Wrapped '  ! ' Yellow "Windows is waiting to restart ($($PendingReasons -join ', ')). Repairs and updates may fail until it does." Yellow
+        if ($AllStuck) {
+            Write-Wrapped '  ! ' Yellow 'Windows still says it is waiting to restart, even though the computer has restarted since, so restarting again probably will not help.' Yellow
+        } else {
+            Write-Wrapped '  ! ' Yellow 'Windows is waiting to restart. Repairs and updates may fail until it does.' Yellow
+        }
+        foreach ($P in $Pending) { Write-Wrapped '    - ' DarkGray $P.Summary Gray }
+        Write-Wrapped '    ' DarkGray $(if ($AllStuck) { $Pending[0].Advice } else { $Fresh[0].Advice }) Gray
         $Answer = Read-Host '  Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
         if ($Answer -match '^\s*r') {
             shutdown.exe /r /t 5 /c 'Restarting before Windows Fix-Up. Run it again afterwards.'
@@ -2959,7 +3085,10 @@ Invoke-Task -Description 'Checking for a pending restart...' -ScriptBlock {
         Write-HostTimestamp 'No restart is pending.'
         return
     }
+    $Pending = @(Get-PendingRestartInfo)
+    $Stuck = @($Pending | Where-Object { $_.Stuck })
     Write-HostTimestamp "Windows is waiting to restart ($($Reasons -join ', ')). Repairs and updates may fail until it does." -ForegroundColor Yellow
+    foreach ($P in $Pending) { Write-HostTimestamp "Waiting for $($P.Summary). $($P.Advice)" }
     if ($Interactive) {
         $Answer = Read-Host 'Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
         if ($Answer -match '^\s*r') {
@@ -2968,7 +3097,11 @@ Invoke-Task -Description 'Checking for a pending restart...' -ScriptBlock {
             exit
         }
     }
-    Add-Finding Warning "Windows was already waiting to restart when Windows Fix-Up started ($($Reasons -join ', ')). If problems remain after restarting, run Windows Fix-Up again."
+    if ($Stuck) {
+        Add-Finding Warning "Windows is still waiting to restart even though it has restarted since: $(($Stuck | ForEach-Object { $_.Summary }) -join '; '). $($Stuck[0].Advice)"
+    } else {
+        Add-Finding Warning "Windows was already waiting to restart when Windows Fix-Up started ($($Reasons -join ', ')). If problems remain after restarting, run Windows Fix-Up again."
+    }
 }
 
 # Verify and Salvage WMI Repository
