@@ -65,6 +65,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-ResetNetwork` | Resets the network stack (Winsock, TCP/IP), flushes the DNS cache, and renews the IP address. |
 | `-RunDiskCleanup` | Runs the Windows Disk Cleanup utility (all categories except `Downloads`), then additionally clears system and per-user Temp folders, Windows Error Reporting archives, CBS/DISM logs, Panther setup logs, crash dumps, and the Delivery Optimization cache. |
 | `-CleanupUpgradeFolders` | Removes leftover Windows upgrade folders (`Windows.old`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, `$GetCurrent`). These can reclaim 10–30 GB after an in-place upgrade but are not needed once the new OS is confirmed stable. |
+| `-ScheduleDiskCheck` | Always schedules a disk check (CHKDSK) of the Windows drive for the next restart: a file system check on an SSD, plus a bad-sector scan on a hard drive. Without it, the check is scheduled only when the drive shows signs of damage (see step 24). **The next restart takes longer** (an hour or more on a large hard drive). |
 | `-RunDiskOptimization` | Performs a disk optimization on the C: drive. It will run a re-trim on an SSD or a defragmentation on an HDD. |
 | `-ResetWindowsUpdate` | Resets the components of Windows Update by stopping services and renaming the `SoftwareDistribution` and `catroot2` folders. |
 | `-InstallWindowsUpdates` | Installs all available updates from Microsoft Update (including other Microsoft products such as Office) using the Windows Update Agent built into Windows. No extra modules are downloaded. |
@@ -174,8 +175,9 @@ The script performs the following actions in sequence to repair and optimize you
 23.  **Disable Hibernation (Optional)**
     *   If the `-DisableHibernation` parameter is used, this step will turn off hibernation, delete the `hiberfil.sys` file, and disable Windows Fast Startup.
 
-24.  **Disk Check (CHKDSK)**
-    *   Schedules a disk check to run on the system drive during the next restart: a file system check (`chkdsk /f /x`) on an SSD, or a full check including a bad-sector scan (`chkdsk /f /r /x`) on a hard drive.
+24.  **Disk Check (CHKDSK) (When Needed)**
+    *   Looks for signs that the file system on the Windows drive is damaged: the drive's "dirty" flag (`fsutil dirty query`), problems found by NTFS self-healing (`fsutil repair state`), and, from the System event log of the last 30 days, NTFS corruption (event 55), NTFS asking for an offline check (event 98) and bad blocks on the Windows disk (disk event 7). Reading these changes nothing.
+    *   If it finds any, or if the `-ScheduleDiskCheck` parameter is used, it schedules a disk check for the next restart: a file system check (`chkdsk /f /x`) on an SSD, or a full check including a bad-sector scan (`chkdsk /f /r /x`) on a hard drive or a disk that reported bad blocks. The summary says why it was scheduled. Otherwise nothing is scheduled.
 
 25.  **Disk Optimization (Optional)**
     *   This step only runs if the `-RunDiskOptimization` parameter is used.

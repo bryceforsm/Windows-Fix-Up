@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Runs a sequence of common Windows repair and maintenance tasks (WMI, SFC, DISM, print spooler,
-    Microsoft Store, built-in apps, search index, CHKDSK) plus any optional fixes you switch on.
+    Microsoft Store, built-in apps, search index) plus any optional fixes you switch on, such as a disk check.
 
     Double-click Windows-Fix-Up.bat to open the GUI. With any of the switches below it runs in the
     console instead (-Cli shows the text menu). Works in PowerShell 7 if it is installed and falls back
@@ -23,6 +23,8 @@
     [switch]$DisableHibernation,
     [Parameter(HelpMessage = 'Disables services for Dell, HP, etc.')]
     [switch]$DisableBrandBloat, 
+    [Parameter(HelpMessage = 'Always schedules a disk check (CHKDSK) of the Windows drive for the next restart (it is also scheduled when the drive shows signs of damage)')]
+    [switch]$ScheduleDiskCheck,
     [Parameter(HelpMessage = 'Trims or defrags C: drive')]
     [switch]$RunDiskOptimization,
     [Parameter(HelpMessage = 'Runs Disk Cleanup, clears temp/log/WER/crash/Delivery Optimization cache (excludes Downloads)')]
@@ -192,6 +194,9 @@ $OptionInfo = @{
     DisableHibernation    = @{ Group = 'Power'; Label = 'Turn off hibernation and Fast Startup'
                                Detail = 'Makes shutdowns real shutdowns (fixes many driver glitches) and frees the space used by hiberfil.sys.'
                                Caution = 'Laptops will no longer be able to hibernate.' }
+    ScheduleDiskCheck     = @{ Group = 'Cleanup and performance'; Label = 'Always check the disk for errors at the next restart'
+                               Detail = 'Schedules CHKDSK for the Windows drive: a file system check on an SSD, plus a scan for bad sectors on a hard drive. It runs while Windows starts. Without this, it is scheduled only when Windows has recorded signs of damage.'
+                               Caution = 'The next restart takes longer: minutes on an SSD, an hour or more on a large hard drive. Let it finish.' }
     ResetWMI              = @{ Group = 'Advanced'; Label = 'Force a WMI rebuild'
                                Detail = 'Rebuilds the WMI repository from scratch instead of only repairing it when it is broken.'
                                Caution = 'Only needed for deep WMI corruption.' }
@@ -1027,7 +1032,7 @@ function Complete-FixUp {
             $script:FinishedTitle = 'Windows Fix-Up finished.'
         }
         $Ui.StatusTitle.Text = $script:FinishedTitle
-        $Ui.StatusDetail.Text = 'Restart the computer to finish the repairs (the disk check runs during the restart).'
+        $Ui.StatusDetail.Text = if (@($script:SummaryItems | Where-Object { $_.Text -match 'CHKDSK' }).Count) { 'Restart the computer to finish the repairs (the disk check runs during the restart).' } else { 'Restart the computer to finish the repairs.' }
         $Ui.RestartNowButton.Visibility = 'Visible'
         $Window.Title = 'Windows Fix-Up - Finished'
         if ($script:WantRestart) { Start-RestartCountdown }
@@ -2776,25 +2781,82 @@ if ($DisableHibernation) {
     }
 }
 
-# Run check disk on need startup
-Invoke-Task -Description 'Scheduling a disk check (CHKDSK) for the next restart...' -ScriptBlock {
-    $DriveLetterNoColon = $WindowsDriveLetter.Trim(':')
+# Disk check (CHKDSK) at the next restart: when chosen, or when Windows has recorded signs that the file system
+# on the Windows drive is damaged. Reading these signs is instant and changes nothing.
+Invoke-Task -Description 'Checking whether the Windows drive needs a disk check (CHKDSK)...' -ScriptBlock {
+    $Letter = $WindowsDriveLetter.Trim(':')
+    $Reasons = @()
+    $BadBlocks = $false
+
+    # 1. The "dirty" flag: set by Windows when it finds damage it could not repair while running.
+    $Dirty = (& fsutil.exe dirty query $WindowsDriveLetter 2>&1 | Out-String).Trim()
+    Write-Host "fsutil dirty query: $Dirty"
+    if ($Dirty -match 'is dirty' -and $Dirty -notmatch 'not dirty') { $Reasons += 'Windows has marked the drive as needing repair (dirty)' }
+
+    # 2. NTFS self-healing: any state other than 0 means it found problems.
+    $Repair = (& fsutil.exe repair state $WindowsDriveLetter 2>&1 | Out-String).Trim()
+    Write-Host "fsutil repair state: $Repair"
+    if ($Repair -match '0x([0-9a-fA-F]+)' -and [Convert]::ToInt64($Matches[1], 16) -ne 0) { $Reasons += "NTFS self-healing has found problems (state 0x$($Matches[1]))" }
+
+    # 3. The System event log, last 30 days: file system corruption on this drive, NTFS asking for an offline
+    #    check, and bad blocks on the disk Windows is on.
+    $VolumeId = try { (Get-Volume -DriveLetter $Letter -ErrorAction Stop).Path.TrimEnd('\') } catch { $null }
+    $DiskNumber = try { (Get-Partition -DriveLetter $Letter -ErrorAction Stop).DiskNumber } catch { $null }
+    $Since = (Get-Date).AddDays(-30)
+    $OnThisVolume = { param($Message) $Message -match "(^|[^A-Za-z])$Letter\:" -or ($VolumeId -and $Message.Contains($VolumeId)) }
+    foreach ($Provider in 'Ntfs', 'Microsoft-Windows-Ntfs') {
+        try {
+            Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = $Provider; Id = 55, 98; StartTime = $Since } -ErrorAction Stop | ForEach-Object {
+                $Message = ($_.Message -replace '\s+', ' ').Trim()
+                if ($_.Id -eq 98 -and $Message -match 'is healthy|No action is needed') { return }
+                if (-not (& $OnThisVolume $Message)) { return }
+                Write-Host "Event $($_.Id) ($($_.TimeCreated)): $Message"
+                $Reasons += "the event log reports file system damage on $(Get-Date $_.TimeCreated -Format 'yyyy-MM-dd') (NTFS event $($_.Id))"
+            }
+        } catch { }
+    }
+    if ($null -ne $DiskNumber) {
+        try {
+            $Bad = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'disk'; Id = 7; StartTime = $Since } -ErrorAction Stop |
+                Where-Object { $_.Message -match "\\Harddisk$DiskNumber\\" })
+            if ($Bad) {
+                Write-Host "Disk event 7 (bad block) on Harddisk$DiskNumber`: $($Bad.Count) time(s), last $($Bad[0].TimeCreated)"
+                $Reasons += "the disk reported bad blocks $($Bad.Count) time(s) (last $(Get-Date $Bad[0].TimeCreated -Format 'yyyy-MM-dd'))"
+                $BadBlocks = $true
+            }
+        } catch { }
+    }
+    $Reasons = @($Reasons | Select-Object -Unique)
+
+    if (-not $ScheduleDiskCheck -and -not $Reasons) {
+        Write-HostTimestamp "No signs of file system damage on $WindowsDriveLetter. No disk check needed."
+        return
+    }
+    if ($Reasons) { Write-HostTimestamp "Signs of damage on $WindowsDriveLetter`: $($Reasons -join '; ')." -ForegroundColor Yellow }
+
+    # Schedule it: a file system check on an SSD; on a hard drive (or when the disk reported bad blocks) also
+    # a scan for bad sectors.
+    $IsSsd = $false
     try {
-        $PhysicalDisk = Get-Partition -DriveLetter $DriveLetterNoColon -ErrorAction Stop | Get-Disk -ErrorAction Stop | Get-PhysicalDisk -ErrorAction Stop
-        if ('SSD' -in $PhysicalDisk.MediaType) {
-            Write-HostTimestamp "SSD detected. Scheduling file system check only (/F)..."
-            'y' | CHKDSK.exe $WindowsDriveLetter /F /X
-        } else {
-            Write-HostTimestamp "HDD detected. Scheduling full surface scan (/R)..."
-            'y' | CHKDSK.exe $WindowsDriveLetter /F /R /X
-        }
+        $PhysicalDisk = Get-Partition -DriveLetter $Letter -ErrorAction Stop | Get-Disk -ErrorAction Stop | Get-PhysicalDisk -ErrorAction Stop
+        $IsSsd = 'SSD' -in $PhysicalDisk.MediaType
     } catch {
         Write-HostTimestamp "Could not determine media type. Defaulting to full scan." -ForegroundColor Yellow
+    }
+    if ($IsSsd -and -not $BadBlocks) {
+        Write-HostTimestamp "SSD detected. Scheduling file system check only (/F)..."
+        'y' | CHKDSK.exe $WindowsDriveLetter /F /X
+    } else {
+        Write-HostTimestamp "Scheduling a file system check with a bad-sector scan (/F /R)..."
         'y' | CHKDSK.exe $WindowsDriveLetter /F /R /X
     }
-    Add-Finding Note 'A disk check (CHKDSK) will run during the next restart. Let it finish: on a hard drive it can take an hour or more.'
+    if ($Reasons) {
+        Add-Finding Warning "The Windows drive shows signs of damage ($($Reasons -join '; ')). A disk check (CHKDSK) will run during the next restart to repair it. Let it finish: on a hard drive it can take an hour or more."
+    } else {
+        Add-Finding Note 'A disk check (CHKDSK) will run during the next restart. Let it finish: on a hard drive it can take an hour or more.'
+    }
+    $script:DiskCheckScheduled = $true
 }
-
 # Optimize Windows disk
 if ($RunDiskOptimization) {
     Invoke-Task -Description "Optimizing drive $WindowsDriveLetter..." -ScriptBlock {
@@ -2976,7 +3038,8 @@ if ($script:Findings.Count) {
 
 # Done, restart when necessary
 Write-HostTimestamp 'Windows Fix Up completed!' -Foreground Green
-Write-Host 'A restart is required to complete the disk check (CHKDSK).'
+if ($script:DiskCheckScheduled) { Write-Host 'A restart is required to complete the repairs and the disk check (CHKDSK).' }
+else { Write-Host 'A restart is recommended to complete the repairs.' }
 if ($AutoReboot) {
     (60..1) | ForEach-Object {
         if ($_ -lt 10) {
