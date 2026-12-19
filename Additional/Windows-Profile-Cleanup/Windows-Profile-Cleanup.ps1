@@ -112,6 +112,10 @@ param(
     [switch]$UseWindowsPowerShell
 )
 
+# Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
+# The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
+$ScriptVersion = '2026.12.19.1'
+
 #region ============================ Shared ============================
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
 $CurrentExe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
@@ -660,7 +664,7 @@ if (-not $GuiMode -and $ComputerName) {
         return [int]$Code
     }
 
-    Write-Log "Windows Profile Cleanup (remote) started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME for: $($ComputerName -join ', ')"
+    Write-Log "Windows Profile Cleanup $ScriptVersion (remote) started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME for: $($ComputerName -join ', ')"
     $Checks = @(foreach ($Computer in $ComputerName) { Test-RemoteComputer $Computer $Remote })
     $Ready = @($Checks | Where-Object Ok | ForEach-Object Computer)
     if ($TestConnection -or -not $Ready) {
@@ -734,7 +738,7 @@ if (-not $GuiMode) {
         exit 2
     }
 
-    Write-Log "Windows Profile Cleanup started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME. Options: $(($PSBoundParameters.Keys | ForEach-Object { '-' + $_ }) -join ' ')"
+    Write-Log "Windows Profile Cleanup $ScriptVersion started by $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME. Options: $(($PSBoundParameters.Keys | ForEach-Object { '-' + $_ }) -join ' ')"
     $Profiles = @(Get-ProfileList | Sort-Object @{ Expression = { if ($null -ne $_.DaysUnused) { $_.DaysUnused } else { [int]::MaxValue } }; Descending = $true }, UserName)
     if ($IncludeSize) {
         $i = 0
@@ -872,6 +876,41 @@ function Show-Message([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'I
     return [System.Windows.MessageBox]::Show($Text, 'Windows Profile Cleanup', $Buttons, $Icon)
 }
 
+# The icon for the title bar and taskbar (instead of PowerShell's): a glyph on a rounded gradient square, drawn
+# here so no image file is needed. The glyph is centered by its outline, so it sits exactly in the middle.
+function New-AppIcon {
+    param(
+        [string]$Glyph = [string][char]0xE716,
+        [string]$FontName = 'Segoe MDL2 Assets',
+        [string[]]$Colors = @('#0B3A82', '#0067C0', '#1A9BE8')
+    )
+    try {
+        $Size = 64
+        $Background = New-Object System.Windows.Media.LinearGradientBrush
+        $Background.StartPoint = New-Object System.Windows.Point 0, 0
+        $Background.EndPoint = New-Object System.Windows.Point 1, 1
+        for ($i = 0; $i -lt $Colors.Count; $i++) {
+            $Background.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($Colors[$i])), ($i / [Math]::Max(1, $Colors.Count - 1))))
+        }
+        $Text = New-Object System.Windows.Media.FormattedText ($Glyph, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
+            (New-Object System.Windows.Media.Typeface $FontName), 38, [System.Windows.Media.Brushes]::White, 1.0)
+        $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
+        $Bounds = $Shape.Bounds
+        $Shape.Transform = New-Object System.Windows.Media.TranslateTransform ((($Size - $Bounds.Width) / 2) - $Bounds.X), ((($Size - $Bounds.Height) / 2) - $Bounds.Y)
+        $Visual = New-Object System.Windows.Media.DrawingVisual
+        $Context = $Visual.RenderOpen()
+        $Context.DrawRoundedRectangle($Background, $null, (New-Object System.Windows.Rect 0, 0, $Size, $Size), 14, 14)
+        $Context.DrawGeometry([System.Windows.Media.Brushes]::White, $null, $Shape)
+        $Context.Close()
+        $Bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+        $Bitmap.Render($Visual)
+        $Bitmap.Freeze()
+        return $Bitmap
+    } catch {
+        return $null # Keep the default icon rather than fail
+    }
+}
+
 # STA (for WPF), and the right PowerShell: 7 when it is installed (also when the .ps1 was opened directly,
 # which starts Windows PowerShell 5.1), unless -UseWindowsPowerShell. Administrator rights are NOT asked for
 # here: other computers don't need them on this one, and this computer asks only when you choose to
@@ -893,7 +932,10 @@ Add-Type -Namespace ProfileCleanupGui -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
 [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] processList, uint processCount);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 '@
+# Our own app ID, so the taskbar shows this window's icon instead of PowerShell's.
+try { [void][ProfileCleanupGui.Native]::SetCurrentProcessExplicitAppUserModelID('WindowsFixUp.ProfileCleanup') } catch { }
 $ConsoleHandle = [ProfileCleanupGui.Native]::GetConsoleWindow()
 if ($ConsoleHandle -ne [IntPtr]::Zero) {
     $ConsoleProcs = New-Object 'uint32[]' 4
@@ -1032,12 +1074,18 @@ namespace ProfileCleanupGui {
       </Border.Background>
       <DockPanel>
         <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
-          <TextBlock Text="&#xE716;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
+          <TextBlock Text="&#xE716;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White" Margin="0,2,0,0"
                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
-        <Border DockPanel.Dock="Right" VerticalAlignment="Top" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
-          <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
-        </Border>
+        <StackPanel DockPanel.Dock="Right" VerticalAlignment="Top">
+          <Border HorizontalAlignment="Right" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+            <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
+          </Border>
+          <TextBlock HorizontalAlignment="Right" Margin="0,10,2,0" FontSize="11">
+            <Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up/tree/main/Additional/Windows-Profile-Cleanup" Foreground="#DCEBFA"
+                       ToolTip="Open Windows Profile Cleanup on GitHub">github.com/bryceforsm/Windows-Fix-Up</Hyperlink>
+          </TextBlock>
+        </StackPanel>
         <StackPanel VerticalAlignment="Center">
           <TextBlock Text="Windows Profile Cleanup" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
           <TextBlock Text="Finds user profiles that have not been used in a while and removes the ones you choose." Foreground="#DCEBFA" Margin="0,2,0,0"/>
@@ -1141,9 +1189,13 @@ namespace ProfileCleanupGui {
 </Window>
 '@
 $Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $Xaml))
+$Window.Icon = New-AppIcon
 $Ui = @{}
 $Xaml.SelectNodes('//*[@*[local-name()="Name"]]') | ForEach-Object { $Ui[$_.Name] = $Window.FindName($_.Name) }
 $Ui.EngineBadge.Text = if ($IsPwsh) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
+$Ui.VersionRun.Text = "Version $ScriptVersion  $([char]0x2022)  "
+# Opened through Explorer so the browser runs as the signed-in user, not as administrator.
+$Ui.RepoLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePath 'explorer.exe' -ArgumentList $E.Uri.AbsoluteUri; $E.Handled = $true })
 
 $Rows = New-Object 'System.Collections.ObjectModel.ObservableCollection[ProfileCleanupGui.ProfileRow]'
 $Ui.Grid.ItemsSource = $Rows
@@ -1327,7 +1379,7 @@ function Add-ConnectStep([string]$State, [string]$Text) {
     $Icon.Text = $Look[0]
     $Icon.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($Look[1])
     $Icon.Width = 24
-    $Icon.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+    $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0) # lines up with the middle of the text beside it
     [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
     $Label = New-Object System.Windows.Controls.TextBlock
     $Label.Text = $Text
@@ -1417,6 +1469,7 @@ function Show-AccountDialog {
 '@
     $script:Dialog = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $DialogXaml))
     $script:Dialog.Owner = $Window
+    $script:Dialog.Icon = $Window.Icon
     $script:UserBox = $script:Dialog.FindName('UserBox')
     $script:PassBox = $script:Dialog.FindName('PassBox')
     if ($script:RemoteCredential) { $script:UserBox.Text = $script:RemoteCredential.UserName }

@@ -51,6 +51,10 @@
     [switch]$UseWindowsPowerShell # Always uses Windows PowerShell 5.1, even if PowerShell 7 is installed
 )
 
+# Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
+# The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
+$ScriptVersion = '2026.12.19.1'
+
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
 $WinPowerShellExe = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -285,6 +289,43 @@ function Show-Message {
     return [System.Windows.MessageBox]::Show($Text, 'Windows Fix-Up', $Buttons, $Icon)
 }
 
+# The icon for the title bar and taskbar (instead of PowerShell's): a glyph on a rounded gradient square, drawn
+# here so no image file is needed. The glyph is centered by its outline, so it sits exactly in the middle.
+function New-AppIcon {
+    param(
+        [string]$Glyph = [string][char]0xE90F,
+        [string]$FontName = 'Segoe MDL2 Assets',
+        [string[]]$Colors = @('#0B3A82', '#0067C0', '#1A9BE8')
+    )
+    try {
+        $Size = 64
+        $Background = New-Object System.Windows.Media.LinearGradientBrush
+        $Background.StartPoint = New-Object System.Windows.Point 0, 0
+        $Background.EndPoint = New-Object System.Windows.Point 1, 1
+        for ($i = 0; $i -lt $Colors.Count; $i++) {
+            $Background.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($Colors[$i])), ($i / [Math]::Max(1, $Colors.Count - 1))))
+        }
+        $Text = New-Object System.Windows.Media.FormattedText ($Glyph, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
+            (New-Object System.Windows.Media.Typeface $FontName), 38, [System.Windows.Media.Brushes]::White, 1.0)
+        $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
+        $Bounds = $Shape.Bounds
+        $Shape.Transform = New-Object System.Windows.Media.TranslateTransform ((($Size - $Bounds.Width) / 2) - $Bounds.X), ((($Size - $Bounds.Height) / 2) - $Bounds.Y)
+        $Visual = New-Object System.Windows.Media.DrawingVisual
+        $Context = $Visual.RenderOpen()
+        $Context.DrawRoundedRectangle($Background, $null, (New-Object System.Windows.Rect 0, 0, $Size, $Size), 14, 14)
+        $Context.DrawGeometry([System.Windows.Media.Brushes]::White, $null, $Shape)
+        $Context.Close()
+        $Bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+        $Bitmap.Render($Visual)
+        $Bitmap.Freeze()
+        return $Bitmap
+    } catch {
+        return $null # Keep the default icon rather than fail
+    }
+}
+# December's version, to go with the holiday header.
+function New-HolidayIcon { return New-AppIcon -Glyph ([string][char]0x2744) -FontName 'Segoe UI Symbol' -Colors @('#7A1414', '#B3261E', '#1E6B3A') }
+
 # --- Asking for administrator rights, explained ---
 # A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
 # Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
@@ -323,6 +364,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
 </Window>
 '@
     $Perm = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $PermissionXaml))
+    $Perm.Icon = if ((Get-Date).Month -eq 12) { New-HolidayIcon } else { New-AppIcon }
     $El = @{}
     foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
     $State = @{ Choice = $null; Frame = $null }
@@ -398,7 +440,10 @@ Add-Type -Namespace FixUpGui -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] processList, uint processCount);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 '@
+# Our own app ID, so the taskbar shows this window's icon instead of PowerShell's.
+try { [void][FixUpGui.Native]::SetCurrentProcessExplicitAppUserModelID('WindowsFixUp.Gui') } catch { }
 $ConsoleHandle = [FixUpGui.Native]::GetConsoleWindow()
 if ($ConsoleHandle -ne [IntPtr]::Zero) {
     # Only hide the console if we own it; never hide a terminal the user launched us from.
@@ -551,9 +596,15 @@ if (-not $Options) {
             <TextBlock x:Name="HeaderIcon" Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
-          <Border DockPanel.Dock="Right" VerticalAlignment="Top" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
-            <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
-          </Border>
+          <StackPanel DockPanel.Dock="Right" VerticalAlignment="Top">
+            <Border HorizontalAlignment="Right" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+              <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
+            </Border>
+            <TextBlock HorizontalAlignment="Right" Margin="0,10,2,0" FontSize="11">
+              <Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up" Foreground="#DCEBFA"
+                         ToolTip="Open the Windows Fix-Up page on GitHub">github.com/bryceforsm/Windows-Fix-Up</Hyperlink>
+            </TextBlock>
+          </StackPanel>
           <StackPanel VerticalAlignment="Center">
             <TextBlock Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
             <TextBlock x:Name="HeaderSubtitle" Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0"/>
@@ -572,7 +623,11 @@ if (-not $Options) {
 
       <Border Grid.Row="0" Style="{StaticResource Card}">
         <StackPanel>
-          <TextBlock x:Name="SystemInfo" TextWrapping="Wrap" FontWeight="SemiBold"/>
+          <DockPanel>
+            <Button x:Name="DetailsButton" DockPanel.Dock="Right" Content="System details" Padding="12,5" MinWidth="0" VerticalAlignment="Top"
+                    ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"/>
+            <TextBlock x:Name="SystemInfo" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
           <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6"
                   Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
             <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
@@ -674,6 +729,7 @@ if (-not $Options) {
         <Button x:Name="ClearButton" Content="Clear"/>
       </StackPanel>
       <Button x:Name="OpenLogButton" DockPanel.Dock="Left" Content="Open log file" Margin="0" Visibility="Collapsed"/>
+      <Button x:Name="RunDetailsButton" DockPanel.Dock="Left" Content="System details" Visibility="Collapsed"/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button x:Name="StopButton" Content="Stop" Visibility="Collapsed"/>
         <Button x:Name="CancelRestartButton" Content="Cancel restart" Visibility="Collapsed"/>
@@ -687,6 +743,7 @@ if (-not $Options) {
 '@
 
 $Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $Xaml))
+$Window.Icon = New-AppIcon
 $Ui = @{}
 foreach ($Node in $Xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $ElementName = $Node.Attributes | Where-Object { $_.LocalName -eq 'Name' } | Select-Object -ExpandProperty Value -First 1
@@ -710,7 +767,10 @@ if ((Get-Date).Month -eq 12) {
     $Ui.HeaderBorder.Background = $Festive
     $Ui.HeaderIcon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe UI Symbol'
     $Ui.HeaderIcon.Text = [string][char]0x2744   # snowflake
-    $Ui.HeaderSubtitle.Text = 'Repairs the most common Windows problems in one go. Merry Christmas!'
+    $HolidayIcon = New-HolidayIcon
+    if ($HolidayIcon) { $Window.Icon = $HolidayIcon }
+    $Ui.HeaderIcon.Margin = New-Object System.Windows.Thickness 0, 0, 0, 3 # this font draws it 1.5 px low
+    $Ui.HeaderSubtitle.Text = 'Repairs the most common Windows problems in one go. Happy Holidays!'
     $Ui.HeaderSubtitle.Foreground = New-Brush '#FDECEC'
 
     # Snow: small flakes falling at their own speed and drifting a little, forever. Spread over the whole
@@ -751,6 +811,9 @@ $FreeText = if ($SystemDrive) { '{0:N1} GB free on {1}' -f ($SystemDrive.FreeSpa
 $Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
 $Ui.EngineBadge.Text = "Running on $EngineLabel"
 $Ui.EngineBadge.ToolTip = $CurrentExe
+$Ui.VersionRun.Text = "Version $ScriptVersion  $([char]0x2022)  "
+# Opened through Explorer so the browser runs as the signed-in user, not as administrator like this window.
+$Ui.RepoLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePath 'explorer.exe' -ArgumentList $E.Uri.AbsoluteUri; $E.Handled = $true })
 
 $Warnings = @()
 if ((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState -like 'Fail*') {
@@ -903,7 +966,8 @@ function Show-StepList {
         $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
         $Icon.FontSize = 12
         $Icon.Width = 22
-        $Icon.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+        # 4 px down lines the icon up with the middle of the 13 px text beside it (measured).
+        $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
         $Icon.VerticalAlignment = 'Top'
         [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
         $Label = New-Object System.Windows.Controls.TextBlock
@@ -1088,6 +1152,7 @@ function Start-FixUp {
     $Ui.RunView.Visibility = 'Visible'
     $Ui.StopButton.Visibility = 'Visible'
     $Ui.OpenLogButton.Visibility = 'Visible'
+    $Ui.RunDetailsButton.Visibility = 'Visible'
     $Ui.LogBox.AppendText("Started $($script:StartTime.ToString('g')) with: $($ArgList[5..($ArgList.Count - 1)] -join ' ')`r`n`r`n")
     $Window.Title = 'Windows Fix-Up - Running'
     $PollTimer.Start()
@@ -1112,7 +1177,7 @@ function Show-Summary {
             $Icon.Text = $SummaryLook[$Level].Glyph
             $Icon.Foreground = New-Brush $SummaryLook[$Level].Color
             $Icon.Width = 22
-            $Icon.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+            $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
             $Icon.VerticalAlignment = 'Top'
             [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
             $Text = New-Object System.Windows.Controls.TextBlock
@@ -1268,6 +1333,808 @@ $Ui.RestartNowButton.Add_Click({ Invoke-Restart })
 $Ui.CancelRestartButton.Add_Click({ Stop-RestartCountdown })
 $Ui.CloseButton.Add_Click({ $Window.Close() })
 
+# --- System details: a read-only look at what could be breaking Windows ---
+# Collected in the background (nothing is changed) and shown section by section in its own window. Each item is
+# OK, Info, Note, Warning or Problem with a plain explanation; warnings and problems are also listed at the top.
+$DiagnosticsScript = @'
+$Queue = $args[0] # (not param(): a function is put in front of this script)
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$script:Section = ''
+function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(@{ Kind = 'Section'; Section = $Name }) }
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '') {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim() })
+}
+function Invoke-Check([string]$Name, [scriptblock]$Block) {
+    try { & $Block } catch { Add-Item $Name "Could not be read ($($_.Exception.Message))" 'Info' }
+}
+function Format-Size([double]$Bytes) {
+    if ($Bytes -ge 1TB) { return '{0:N1} TB' -f ($Bytes / 1TB) }
+    if ($Bytes -ge 1GB) { return '{0:N1} GB' -f ($Bytes / 1GB) }
+    return '{0:N0} MB' -f ($Bytes / 1MB)
+}
+function Format-Age([datetime]$When) {
+    $Days = ((Get-Date) - $When).TotalDays
+    if ($Days -lt 1) { return 'today' }
+    if ($Days -lt 2) { return 'yesterday' }
+    if ($Days -lt 60) { return "$([int][Math]::Floor($Days)) days ago" }
+    if ($Days -lt 730) { return "$([int]($Days / 30.4)) months ago" }
+    return "$([Math]::Round($Days / 365.25, 1)) years ago"
+}
+function Get-Events([hashtable]$Filter, [int]$Max = 500) { return @(Get-WinEvent -FilterHashtable $Filter -MaxEvents $Max -ErrorAction SilentlyContinue) }
+function Get-TopList($Groups, [int]$First = 6) { return (($Groups | Sort-Object Count -Descending | Select-Object -First $First | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ') }
+$Since30 = (Get-Date).AddDays(-30); $Since14 = (Get-Date).AddDays(-14); $Since7 = (Get-Date).AddDays(-7)
+
+# ---------------------------------------------------------------------------
+Start-Section 'Computer and Windows'
+Invoke-Check 'Computer' {
+    $Cs = Get-CimInstance Win32_ComputerSystem
+    $Member = if ($Cs.PartOfDomain) { "domain $($Cs.Domain)" } else { "workgroup $($Cs.Workgroup)" }
+    Add-Item 'Computer' "$($Cs.Manufacturer) $($Cs.Model)".Trim() 'Info' "Name $env:COMPUTERNAME, $Member"
+    $Bios = Get-CimInstance Win32_BIOS
+    $Date = $Bios.ReleaseDate
+    if ($Date -and $Date -lt (Get-Date).AddYears(-4)) {
+        Add-Item 'BIOS / firmware' "$($Bios.SMBIOSBIOSVersion), from $($Date.ToString('yyyy-MM-dd')) ($(Format-Age $Date))" 'Note' 'Firmware this old can lack fixes for sleep, battery and stability problems. The computer maker''s website or support app has updates.'
+    } else {
+        Add-Item 'BIOS / firmware' "$($Bios.SMBIOSBIOSVersion)$(if ($Date) { ', from ' + $Date.ToString('yyyy-MM-dd') })" 'Info'
+    }
+}
+Invoke-Check 'Windows' {
+    $Os = Get-CimInstance Win32_OperatingSystem
+    $Cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $Version = if ($Cv.DisplayVersion) { $Cv.DisplayVersion } else { $Cv.ReleaseId }
+    Add-Item 'Windows' "$($Os.Caption) $Version (build $($Cv.CurrentBuild).$($Cv.UBR), $($Os.OSArchitecture))" 'Info' "Installed $($Os.InstallDate.ToString('yyyy-MM-dd')) ($(Format-Age $Os.InstallDate))"
+    $Up = (Get-Date) - $Os.LastBootUpTime
+    $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power').HiberbootEnabled -eq 1
+    $UpText = '{0} days {1} hours (since {2})' -f [int][Math]::Floor($Up.TotalDays), $Up.Hours, $Os.LastBootUpTime.ToString('g')
+    if ($Up.TotalDays -ge 14) {
+        Add-Item 'Time since restart' $UpText 'Warning' ('Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down' + $(if ($FastStartup) { ': with Fast Startup on, shutting down does not fully restart Windows.' } else { '.' }))
+    } else {
+        Add-Item 'Time since restart' $UpText 'Info' $(if ($FastStartup) { 'Fast Startup is on: only Restart fully restarts Windows; Shut down does not.' } else { '' })
+    }
+    $Reasons = @(Get-PendingRestartReason)
+    if ($Reasons) { Add-Item 'Pending restart' "Waiting to restart ($($Reasons -join ', '))" 'Warning' 'Restart first: updates and repairs may not finish until then.' }
+    else { Add-Item 'Pending restart' 'None' 'OK' }
+}
+Invoke-Check 'Activation' {
+    $Lic = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" | Select-Object -First 1
+    if ($Lic) {
+        if ($Lic.LicenseStatus -eq 1) { Add-Item 'Activation' 'Activated' 'OK' }
+        else { Add-Item 'Activation' "Not activated (status $($Lic.LicenseStatus))" 'Warning' 'Some settings are locked and Windows shows reminders until it is activated.' }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Microsoft's Windows 11 requirements, one by one. On Windows 10 a failed one blocks the upgrade; on Windows 11
+# (installed with a workaround) it can mean feature updates are not offered.
+Start-Section 'Windows 11 compatibility'
+Invoke-Check 'Windows 11' {
+    $Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
+    $IsWin11 = $Build -ge 22000
+    $FailLevel = if ($IsWin11) { 'Note' } else { 'Warning' }
+    $Failed = New-Object System.Collections.Generic.List[string]
+    $Unsure = New-Object System.Collections.Generic.List[string]
+    function Add-Requirement([string]$Name, [string]$Value, [string]$Result, [string]$Detail = '') {
+        # $Result: Pass, Fail or Unsure
+        if ($Result -eq 'Fail') { $Failed.Add($Name); Add-Item $Name $Value $FailLevel $Detail }
+        elseif ($Result -eq 'Unsure') { $Unsure.Add($Name); Add-Item $Name $Value 'Note' $Detail }
+        else { Add-Item $Name $Value 'OK' $Detail }
+    }
+
+    if (-not $IsWin11) {
+        Add-Item 'Windows 10 support' 'Ended' 'Warning' 'Windows 10 stopped getting free security updates on 14 October 2025, and the paid one-year extension ended on 13 October 2026. Upgrade to Windows 11 if the checks below pass; otherwise this computer keeps working but is no longer protected by updates.'
+    }
+
+    # Processor: Microsoft lists supported models; this judges by generation (Intel 8th gen / AMD Ryzen 2000 and newer).
+    $Cpu = @(Get-CimInstance Win32_Processor)
+    $Name = "$($Cpu[0].Name)".Trim()
+    $Verdict = 'Unsure'
+    if ($Name -match 'Core\(TM\) Ultra|Core Ultra|Ryzen AI|Core\(TM\) [3579] \d{3}') { $Verdict = 'Pass' }
+    elseif ($Name -match '\bi[3579]-(\d{4,5})') {
+        $Number = $Matches[1]
+        # i7-8650U is 8th generation; i5-1135G7 (laptop) is 11th and i9-13900K is 13th: two digits when it starts with 1.
+        $Generation = if ($Number.Length -eq 5 -or $Number.StartsWith('1')) { [int]$Number.Substring(0, 2) } else { [int]$Number.Substring(0, 1) }
+        $Verdict = if ($Generation -ge 8) { 'Pass' } else { 'Fail' }
+    } elseif ($Name -match 'Ryzen (?:Threadripper )?(?:\d+ )?(?:PRO )?(\d)(\d{3})([A-Z]*)') {
+        $Series = [int]$Matches[1]; $Suffix = $Matches[3]
+        if ($Series -ge 3) { $Verdict = 'Pass' }
+        elseif ($Series -eq 2) { $Verdict = if ($Suffix -match '^(G|GE|U|H)$') { 'Unsure' } else { 'Pass' } }
+        else { $Verdict = 'Fail' }
+    }
+    $CpuDetail = switch ($Verdict) {
+        'Pass' { 'A generation Microsoft supports (Intel 8th generation or AMD Ryzen 2000 and newer).' }
+        'Fail' { 'Older than the processors Microsoft supports for Windows 11. Windows 11 can be installed anyway, but Microsoft does not support it and may not offer it updates.' }
+        default { 'Could not tell from the name. Look it up on Microsoft''s "Windows 11 supported processors" list.' }
+    }
+    Add-Requirement 'Processor' $Name $Verdict $CpuDetail
+    $Cores = ($Cpu | Measure-Object NumberOfCores -Sum).Sum
+    $Ghz = [Math]::Round(($Cpu | Measure-Object MaxClockSpeed -Maximum).Maximum / 1000, 1)
+    $Is64 = (Get-CimInstance Win32_OperatingSystem).OSArchitecture -match '64'
+    Add-Requirement 'Cores, speed, 64-bit' "$Cores cores, $Ghz GHz, $(if ($Is64) { '64-bit' } else { '32-bit Windows' })" $(if ($Cores -ge 2 -and $Ghz -ge 1 -and $Is64) { 'Pass' } else { 'Fail' }) 'Needs 2 or more cores at 1 GHz or faster, and 64-bit.'
+
+    $Memory = [double](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+    Add-Requirement 'Memory' (Format-Size $Memory) $(if ($Memory -ge 3.8GB) { 'Pass' } else { 'Fail' }) 'Needs 4 GB or more.'
+
+    $Partition = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue
+    $Disk = if ($Partition) { Get-Disk -Number $Partition.DiskNumber -ErrorAction SilentlyContinue } else { $null }
+    if ($Disk) { Add-Requirement 'Windows disk size' (Format-Size $Disk.Size) $(if ($Disk.Size -ge 60GB) { 'Pass' } else { 'Fail' }) 'Needs 64 GB or more.' }
+
+    $Firmware = "$(& cmd.exe /d /c 'echo %firmware_type%')".Trim()
+    if ($Firmware -eq 'UEFI') { Add-Requirement 'Firmware' 'UEFI' 'Pass' }
+    elseif ($Firmware -eq 'Legacy') { Add-Requirement 'Firmware' 'Legacy BIOS' 'Fail' 'Windows 11 needs UEFI. Most computers from 2012 on can switch: convert the disk first (see the next item), then choose UEFI in the firmware settings.' }
+    if ($Disk) {
+        $Style = "$($Disk.PartitionStyle)"
+        Add-Requirement 'Disk layout' $Style $(if ($Style -eq 'GPT') { 'Pass' } else { 'Fail' }) $(if ($Style -ne 'GPT') { 'UEFI needs a GPT disk. Windows'' MBR2GPT tool converts it without erasing anything (back up first).' } else { '' })
+    }
+
+    $SecureBoot = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -ErrorAction SilentlyContinue).UEFISecureBootEnabled
+    if ($SecureBoot -eq 1) { Add-Requirement 'Secure Boot' 'On' 'Pass' }
+    elseif ($Firmware -eq 'UEFI') { Add-Requirement 'Secure Boot' 'Off (supported)' 'Pass' 'The computer supports it, which is what Windows 11 requires. Turning it on in the firmware settings is recommended.' }
+    else { Add-Requirement 'Secure Boot' 'Not available' 'Fail' 'Needs UEFI firmware.' }
+
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $Tpm = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
+    if (-not $Tpm -and -not $IsAdmin) {
+        Add-Requirement 'TPM' 'Could not be read' 'Unsure' 'Reading the TPM needs administrator rights.'
+    } elseif (-not $Tpm) {
+        Add-Requirement 'TPM' 'Not found' 'Fail' 'Windows 11 needs TPM 2.0. Many computers have one that is switched off: look for TPM, PTT (Intel) or fTPM (AMD) in the firmware settings.'
+    } else {
+        $Version = ("$($Tpm.SpecVersion)" -split ',')[0].Trim()
+        $Enabled = $Tpm.IsEnabled_InitialValue -ne $false
+        if ($Version -like '2*' -and $Enabled) { Add-Requirement 'TPM' "Version $Version" 'Pass' }
+        elseif ($Version -like '2*') { Add-Requirement 'TPM' "Version $Version, turned off" 'Fail' 'Turn the TPM on in the firmware settings.' }
+        else { Add-Requirement 'TPM' "Version $Version" 'Fail' 'Windows 11 needs TPM 2.0. Some computers can be updated from 1.2 to 2.0 with a firmware update from the maker.' }
+    }
+
+    # Windows Update's own verdict, if it has checked: the newest entry under TargetVersionUpgradeExperienceIndicators.
+    $Indicators = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators'
+    $Latest = Get-ChildItem $Indicators -ErrorAction SilentlyContinue | ForEach-Object { $P = Get-ItemProperty $_.PSPath; if ($P.UpgEx) { [PSCustomObject]@{ Name = $_.PSChildName; UpgEx = "$($P.UpgEx)"; Reason = "$($P.RedReason)".Trim() } } } |
+        Sort-Object Name | Select-Object -Last 1
+    if ($Latest) {
+        $Level = switch ($Latest.UpgEx) { 'Green' { 'OK' } 'Red' { $FailLevel } default { 'Note' } }
+        $Reason = if ($Latest.Reason -and $Latest.Reason -ne 'None') { "Reasons it gives: $($Latest.Reason)." } else { '' }
+        Add-Item "Windows Update's check ($($Latest.Name))" $(switch ($Latest.UpgEx) { 'Green' { 'Can upgrade' } 'Red' { 'Cannot upgrade' } default { $Latest.UpgEx } }) $Level $Reason
+    }
+
+    if ($Failed.Count) {
+        $Summary = if ($IsWin11) { "Windows 11 is installed, but this computer does not meet: $($Failed -join ', ')" } else { "Not ready: $($Failed -join ', ')" }
+        Add-Item 'Windows 11 requirements' $Summary $FailLevel $(if ($IsWin11) { 'Microsoft may not offer it feature updates. The Windows In-Place Upgrade tool (Additional folder on GitHub) can still update it.' } else { 'Some of these can be fixed in the firmware settings (TPM, Secure Boot, UEFI); an old processor cannot.' })
+    } elseif ($Unsure.Count) {
+        Add-Item 'Windows 11 requirements' "Probably ready (check: $($Unsure -join ', '))" 'Note'
+    } else {
+        Add-Item 'Windows 11 requirements' $(if ($IsWin11) { 'All met' } else { 'Ready to upgrade' }) 'OK' $(if (-not $IsWin11) { 'Settings > Windows Update offers the upgrade, or use Microsoft''s Windows 11 Installation Assistant.' } else { '' })
+    }
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Processor, memory and power'
+Invoke-Check 'Processor' {
+    $Cpu = @(Get-CimInstance Win32_Processor)
+    $Load = [int](($Cpu | Measure-Object LoadPercentage -Average).Average)
+    Add-Item 'Processor' "$($Cpu[0].Name)".Trim() 'Info' "$(($Cpu | Measure-Object NumberOfCores -Sum).Sum) cores, $(($Cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum) threads; $Load% busy right now"
+}
+Invoke-Check 'Memory (RAM)' {
+    $Os = Get-CimInstance Win32_OperatingSystem
+    $Total = [double]$Os.TotalVisibleMemorySize * 1KB
+    $Free = [double]$Os.FreePhysicalMemory * 1KB
+    $UsedPct = [int](100 * ($Total - $Free) / $Total)
+    $Level = 'Info'; $Detail = "$UsedPct% in use, $(Format-Size $Free) free."
+    if ($Total -lt 3.5GB) { $Level = 'Warning'; $Detail += ' Under 4 GB is too little for Windows 10 and 11 and makes everything slow.' }
+    elseif ($UsedPct -ge 90) { $Level = 'Warning'; $Detail += ' Memory is nearly full: see the programs using the most memory below.' }
+    $Modules = @(Get-CimInstance Win32_PhysicalMemory)
+    if ($Modules) { $Detail += ' Modules: ' + (($Modules | ForEach-Object { "$(Format-Size $_.Capacity)$(if ($_.Speed) { ' ' + $_.Speed + ' MT/s' })" }) -join ', ') + '.' }
+    Add-Item 'Memory (RAM)' (Format-Size $Total) $Level $Detail
+}
+Invoke-Check 'Page file' {
+    $Cs = Get-CimInstance Win32_ComputerSystem
+    $Pf = @(Get-CimInstance Win32_PageFileUsage)
+    if (-not $Pf -and -not $Cs.AutomaticManagedPagefile) {
+        Add-Item 'Page file' 'None' 'Warning' 'Without a page file, programs can crash when memory runs low and Windows cannot save crash details. Let Windows manage it: Settings > System > About > Advanced system settings > Performance > Advanced.'
+    } else {
+        $Text = if ($Pf) { ($Pf | ForEach-Object { "$($_.Name), $($_.AllocatedBaseSize) MB (peak use $($_.PeakUsage) MB)" }) -join '; ' } else { 'Managed by Windows' }
+        Add-Item 'Page file' $Text 'Info'
+    }
+}
+Invoke-Check 'Battery' {
+    $Bat = Get-CimInstance Win32_Battery | Select-Object -First 1
+    if ($Bat) {
+        $Design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Select-Object -First 1).DesignedCapacity
+        $Full = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
+        if ($Design -and $Full) {
+            $Health = [int](100 * $Full / $Design)
+            $Level = if ($Health -lt 50) { 'Warning' } elseif ($Health -lt 70) { 'Note' } else { 'OK' }
+            $Detail = if ($Health -lt 70) { 'A worn battery runs out quickly and can make a laptop switch off suddenly. It can be replaced.' } else { "Charged $($Bat.EstimatedChargeRemaining)% now." }
+            Add-Item 'Battery' "$([Math]::Min(100, $Health))% of its original capacity" $Level $Detail
+        } else {
+            Add-Item 'Battery' "Charged $($Bat.EstimatedChargeRemaining)%" 'Info'
+        }
+    }
+}
+Invoke-Check 'Power plan' {
+    $Scheme = (& powercfg.exe /getactivescheme) -join ' '
+    if ($Scheme -match '\(([^)]+)\)\s*\*?\s*$') { Add-Item 'Power plan' $Matches[1] 'Info' }
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Drives'
+Invoke-Check 'Drives' {
+    foreach ($V in @(Get-Volume | Where-Object { "$($_.DriveType)" -eq 'Fixed' -and $_.DriveLetter -and $_.Size } | Sort-Object DriveLetter)) {
+        $Free = [double]$V.SizeRemaining; $Size = [double]$V.Size
+        $Pct = [int](100 * $Free / $Size)
+        $IsSystem = "$($V.DriveLetter):" -eq $env:SystemDrive
+        $Level = 'OK'; $Detail = ''
+        if ($Free -lt 5GB -or $Pct -lt 5) {
+            $Level = if ($IsSystem) { 'Problem' } else { 'Warning' }
+            $Detail = 'Almost full. Windows Update, the Store and many programs fail when the Windows drive is this full.'
+        } elseif ($Free -lt 20GB -or $Pct -lt 15) {
+            $Level = if ($IsSystem) { 'Warning' } else { 'Note' }
+            $Detail = 'Getting full. "Clean up junk files" and "Remove old Windows upgrade folders" can free space.'
+        }
+        if ($V.HealthStatus -and "$($V.HealthStatus)" -ne 'Healthy') {
+            $Level = 'Problem'
+            $Detail = "File system status: $($V.HealthStatus). ""Always check the disk for errors"" schedules a repair."
+        }
+        $Name = "Drive $($V.DriveLetter)" + $(if ($V.FileSystemLabel) { " ($($V.FileSystemLabel))" })
+        Add-Item $Name "$(Format-Size $Free) free of $(Format-Size $Size) ($Pct%)" $Level $Detail
+    }
+}
+Invoke-Check 'Disks' {
+    foreach ($D in @(Get-PhysicalDisk | Sort-Object { [int]$_.DeviceId })) {
+        $R = $D | Get-StorageReliabilityCounter
+        $Bits = @("$($D.MediaType)", "$($D.BusType)", (Format-Size $D.Size)) | Where-Object { $_ -and $_ -ne 'Unspecified' }
+        $Notes = @(); $Level = 'OK'
+        if ("$($D.HealthStatus)" -ne 'Healthy') {
+            $Level = 'Problem'
+            $Notes += "Health: $($D.HealthStatus) ($(@($D.OperationalStatus) -join ', ')). Back up your files now: the drive may be failing."
+        }
+        if ($R) {
+            if ($R.Temperature) {
+                $Bits += "$($R.Temperature) C"
+                if ($R.Temperature -ge 70) { if ($Level -eq 'OK') { $Level = 'Warning' }; $Notes += 'Running hot.' }
+            }
+            if ($R.Wear) {
+                $Bits += "$($R.Wear)% worn"
+                if ($R.Wear -ge 80) { if ($Level -eq 'OK') { $Level = 'Warning' }; $Notes += 'Close to the end of its rated life: plan to replace it.' }
+            }
+            if ($R.ReadErrorsUncorrected -gt 0) { if ($Level -eq 'OK') { $Level = 'Warning' }; $Notes += "$($R.ReadErrorsUncorrected) read errors that could not be corrected." }
+            if ($R.PowerOnHours) { $Bits += "$($R.PowerOnHours) hours in use" }
+        }
+        Add-Item "Disk $($D.DeviceId): $($D.FriendlyName)" ($Bits -join ', ') $Level ($Notes -join ' ')
+    }
+}
+Invoke-Check 'Disk check' {
+    $Dirty = (& fsutil.exe dirty query $env:SystemDrive) -join ' '
+    if ($LASTEXITCODE -eq 0 -and $Dirty -match ' is dirty') {
+        Add-Item 'Disk check' "Windows has marked $env:SystemDrive for a disk check" 'Problem' 'The file system needs repair. "Always check the disk for errors" schedules it for the next restart.'
+    }
+}
+Invoke-Check 'Disk errors (30 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'Microsoft-Windows-Ntfs', 'stornvme', 'storahci', 'iaStorA', 'iaStorAC', 'iaStorAVC'; StartTime = $Since30 } 2000
+    $Ev = @($Ev | Where-Object { $_.Level -in 1, 2, 3 -and (($_.ProviderName -eq 'disk' -and $_.Id -in 7, 51, 153) -or ($_.ProviderName -like '*Ntfs' -and $_.Id -in 55, 98, 137, 140) -or $_.Id -eq 129) })
+    if (-not $Ev) { Add-Item 'Disk errors (30 days)' 'None' 'OK'; return }
+    # Which disk: "\Device\Harddisk1\DR1" in the message. Errors on the Windows disk matter most.
+    $WindowsDisk = (Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue).DiskNumber
+    $Labelled = @($Ev | ForEach-Object {
+        $Disk = if ($_.Message -match '\\Harddisk(\d+)\\') { [int]$Matches[1] } else { $null }
+        $What = switch ($_.Id) { 7 { 'bad block' } 51 { 'paging error' } 153 { 'retried read or write' } 129 { 'device reset' } 55 { 'file system damage' } 98 { 'volume needs repair' } default { "$($_.ProviderName -replace '^Microsoft-Windows-', '') event $($_.Id)" } }
+        [PSCustomObject]@{ Key = "$What (event $($_.Id))$(if ($null -ne $Disk) { " on disk $Disk" })"; Disk = $Disk; Id = $_.Id }
+    })
+    $Serious = @($Labelled | Where-Object { $_.Id -in 7, 51, 55 -and ($null -eq $_.Disk -or $_.Disk -eq $WindowsDisk) }).Count
+    $Hint = if ($Serious) { 'Bad blocks (disk 7), paging errors (disk 51) and file system damage (Ntfs 55) on the Windows disk point to a failing drive or cable: back up your files.' } else { 'Errors on another disk (often a USB stick or external drive that was unplugged without ejecting) do not affect Windows itself, but that disk may be failing.' }
+    Add-Item 'Disk errors (30 days)' (Get-TopList ($Labelled | Group-Object Key)) $(if ($Serious) { 'Problem' } else { 'Warning' }) "Last on $($Ev[0].TimeCreated.ToString('g')). The Windows disk is disk $WindowsDisk. $Hint Resets (129) and retries (153) often come from a storage driver or a loose cable."
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Crashes and stability'
+Invoke-Check 'Reliability index' {
+    $M = Get-CimInstance -ClassName Win32_ReliabilityStabilityMetrics -Property SystemStabilityIndex, TimeGenerated | Sort-Object TimeGenerated -Descending | Select-Object -First 1
+    if ($M) {
+        $I = [Math]::Round($M.SystemStabilityIndex, 1)
+        Add-Item 'Reliability index' "$I out of 10" $(if ($I -lt 3) { 'Warning' } elseif ($I -lt 6) { 'Note' } else { 'OK' }) 'From Reliability Monitor: search for "reliability history" in Start to see what failed on which day.'
+    }
+}
+Invoke-Check 'Blue screens (30 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since30 }
+    $Dumps = @(Get-ChildItem "$env:windir\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if ($Ev) {
+        $Codes = Get-TopList ($Ev | ForEach-Object { if ($_.Message -match '(0x[0-9a-fA-F]{8})') { $Matches[1] } else { 'unknown' } } | Group-Object)
+        $DumpText = if ($Dumps) { " Crash details: $($Dumps.Count) file(s) in $env:windir\Minidump." } else { '' }
+        Add-Item 'Blue screens (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" 'Problem' "Stop codes: $Codes. Search a stop code to see what usually causes it; drivers (graphics, network, storage) and failing memory are the most common.$DumpText"
+    } else {
+        Add-Item 'Blue screens (30 days)' 'None' 'OK' $(if ($Dumps) { "Older crash details: $($Dumps.Count) file(s) in $env:windir\Minidump, newest from $($Dumps[0].LastWriteTime.ToString('d'))." } else { '' })
+    }
+}
+Invoke-Check 'Unexpected shutdowns (30 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Since30 }
+    if ($Ev) { Add-Item 'Unexpected shutdowns (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" $(if ($Ev.Count -ge 3) { 'Warning' } else { 'Note' }) 'Windows restarted without shutting down cleanly: a power cut, a freeze, holding the power button, overheating, or a failing power supply or battery.' }
+    else { Add-Item 'Unexpected shutdowns (30 days)' 'None' 'OK' }
+}
+Invoke-Check 'Hardware errors (30 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $Since30 }
+    if ($Ev) {
+        $Serious = @($Ev | Where-Object { $_.Level -in 1, 2 }).Count
+        Add-Item 'Hardware errors (30 days)' "$($Ev.Count)$(if ($Serious) { ", $Serious serious" })" $(if ($Serious) { 'Problem' } else { 'Warning' }) "Reported by the processor, memory or an expansion card; last on $($Ev[0].TimeCreated.ToString('g')). Common causes: failing memory, overheating, overclocking or a faulty device. Run Windows Memory Diagnostic and make sure the fans and vents are clean."
+    } else { Add-Item 'Hardware errors (30 days)' 'None' 'OK' }
+}
+Invoke-Check 'Program crashes (7 days)' {
+    $Ev = Get-Events @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $Since7 } 1000
+    if ($Ev) {
+        $Groups = @($Ev | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
+        $Detail = if ($Groups.Name -contains 'explorer.exe') { 'File Explorer keeps crashing: often caused by an add-on from another program (right-click menu or preview extensions) or by damaged system files.' } else { 'A program that crashes again and again may need an update or a reinstall.' }
+        Add-Item 'Program crashes (7 days)' (Get-TopList $Groups) $(if ($Groups[0].Count -ge 3) { 'Warning' } else { 'Note' }) $Detail
+    } else { Add-Item 'Program crashes (7 days)' 'None' 'OK' }
+    $Hangs = Get-Events @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; StartTime = $Since7 } 1000
+    if ($Hangs) { Add-Item 'Programs not responding (7 days)' (Get-TopList ($Hangs | Group-Object { "$($_.Properties[0].Value)" })) 'Note' }
+}
+Invoke-Check 'Services that crashed (7 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since7 }
+    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' 'Background services that stopped unexpectedly. When Windows'' own services crash, damaged system files are a common cause (the standard repairs fix those).' }
+    else { Add-Item 'Services that crashed (7 days)' 'None' 'OK' }
+}
+Invoke-Check 'Memory test' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202 } 1
+    if (-not $Ev) { Add-Item 'Memory test' 'Never run' 'Info' 'If the computer crashes or freezes, run Windows Memory Diagnostic (search for it in Start; it restarts the computer to test).' }
+    elseif ($Ev[0].Id -eq 1202) { Add-Item 'Memory test' "Errors found on $($Ev[0].TimeCreated.ToString('d'))" 'Problem' 'Windows Memory Diagnostic found errors: a memory module is failing and needs replacing.' }
+    else { Add-Item 'Memory test' "No errors ($($Ev[0].TimeCreated.ToString('d')))" 'OK' }
+}
+Invoke-Check 'System errors (7 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; Level = 1, 2; StartTime = $Since7 } 3000
+    if ($Ev) { Add-Item 'System errors (7 days)' "$($Ev.Count)" 'Info' ('Most from: ' + (Get-TopList ($Ev | Group-Object ProviderName) 5) + '. Some errors are normal; repeats from the same source are worth searching for.') }
+    else { Add-Item 'System errors (7 days)' 'None' 'OK' }
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Updates and recent changes'
+Invoke-Check 'Windows Update' {
+    $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+    $Count = $Searcher.GetTotalHistoryCount()
+    $History = @()
+    if ($Count) {
+        $History = @($Searcher.QueryHistory(0, [Math]::Min($Count, 200)) | Where-Object { $_.Operation -eq 1 -and $_.Title } | ForEach-Object {
+            [PSCustomObject]@{ Title = $_.Title; Result = [int]$_.ResultCode; HResult = [int64]$_.HResult -band 4294967295; Date = [datetime]::SpecifyKind($_.Date, 'Utc').ToLocalTime() }
+        })
+    }
+    # Defender's daily definition updates arrive even when the rest of Windows Update is broken, so they are left out.
+    # Microsoft Store app updates (titles like "9NRZT3Q9R3DL-Microsoft...") are left out too.
+    $History = @($History | Where-Object { $_.Title -notmatch 'Security Intelligence Update|Definition Update|KB2267602' -and $_.Title -notmatch '^[0-9A-Z]{12}-' })
+    $Ok = @($History | Where-Object { $_.Result -in 2, 3 } | Sort-Object Date -Descending)
+    if ($Ok) {
+        $Age = ((Get-Date) - $Ok[0].Date).TotalDays
+        if ($Age -gt 60) { Add-Item 'Last update installed' "$($Ok[0].Date.ToString('d')) ($(Format-Age $Ok[0].Date))" 'Warning' 'Windows has not installed updates for a long time. "Reset Windows Update" and "Install all Windows Updates" can help.' }
+        else { Add-Item 'Last update installed' "$($Ok[0].Date.ToString('d')) ($(Format-Age $Ok[0].Date))" 'OK' $Ok[0].Title }
+    } else {
+        Add-Item 'Last update installed' 'None in the update history' 'Warning' 'Windows Update may not be working. "Reset Windows Update" and "Install all Windows Updates" can help.'
+    }
+    $Failed = @($History | Where-Object { $_.Result -in 4, 5 -and $_.Date -gt $Since30 } | Sort-Object Date -Descending)
+    if ($Failed) {
+        $List = ($Failed | Group-Object Title | Select-Object -First 5 | ForEach-Object { '{0} (error 0x{1:X8}{2})' -f $_.Name, $_.Group[0].HResult, $(if ($_.Count -gt 1) { ", $($_.Count) tries" }) }) -join '; '
+        Add-Item 'Failed updates (30 days)' "$($Failed.Count)" 'Warning' "$List. Search the error code for its usual cause; ""Reset Windows Update"" fixes many of them."
+    } else { Add-Item 'Failed updates (30 days)' 'None' 'OK' }
+    $Recent = @($Ok | Where-Object { $_.Date -gt $Since14 })
+    if ($Recent) { Add-Item 'Updates installed (14 days)' "$($Recent.Count)" 'Info' ('Did a problem start after one of these? ' + (($Recent | Select-Object -First 8 | ForEach-Object { "$($_.Date.ToString('d')): $($_.Title)" }) -join '; ')) }
+}
+Invoke-Check 'Update services' {
+    $Off = @(foreach ($N in 'wuauserv', 'BITS', 'CryptSvc', 'TrustedInstaller', 'UsoSvc') { $S = Get-Service -Name $N -ErrorAction SilentlyContinue; if ($S -and "$($S.StartType)" -eq 'Disabled') { $S.DisplayName } })
+    if ($Off) { Add-Item 'Update services' "Disabled: $($Off -join ', ')" 'Problem' 'Windows Update cannot work while these are disabled (often done by "tweak" tools). The standard repairs turn them back on.' }
+    else { Add-Item 'Update services' 'Normal' 'OK' }
+}
+Invoke-Check 'Update policies' {
+    $P = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+    $Au = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue
+    $Set = @()
+    if ($P.WUServer -or $Au.UseWUServer -eq 1) { $Set += "update server $(if ($P.WUServer) { $P.WUServer } else { '(set)' })" }
+    if ($Au.NoAutoUpdate -eq 1) { $Set += 'automatic updates turned off' }
+    if ($P.DisableWindowsUpdateAccess -eq 1) { $Set += 'access to Windows Update blocked' }
+    if ($P.TargetReleaseVersion -eq 1) { $Set += "held at version $($P.TargetReleaseVersionInfo)" }
+    if ($P.DeferFeatureUpdatesPeriodInDays) { $Set += "feature updates deferred $($P.DeferFeatureUpdatesPeriodInDays) days" }
+    if ($P.DoNotConnectToWindowsUpdateInternetLocations -eq 1) { $Set += 'online update locations blocked' }
+    if (-not $Set) { Add-Item 'Update policies' 'None' 'OK'; return }
+    if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) { Add-Item 'Update policies' ($Set -join '; ') 'Note' 'Set by policy, probably by your organization.' }
+    else { Add-Item 'Update policies' ($Set -join '; ') 'Warning' 'On a home computer these are usually left behind by "tweak" tools or a former job or school. "Reset local Group Policy" removes them.' }
+}
+Invoke-Check 'Programs installed (14 days)' {
+    $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $Cutoff = $Since14.ToString('yyyyMMdd')
+    $Apps = @(Get-ItemProperty $Keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and "$($_.InstallDate)" -match '^\d{8}$' -and "$($_.InstallDate)" -ge $Cutoff -and -not $_.SystemComponent } |
+        Sort-Object InstallDate -Descending | Select-Object -Property DisplayName, DisplayVersion, InstallDate -Unique)
+    if ($Apps) { Add-Item 'Programs installed (14 days)' "$($Apps.Count)" 'Info' ('Did a problem start after one of these? ' + (($Apps | Select-Object -First 10 | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)".Trim() }) -join '; ')) }
+    else { Add-Item 'Programs installed (14 days)' 'None' 'Info' }
+}
+Invoke-Check 'Drivers installed (14 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 } 1000
+    $Infs = @($Ev | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { $Matches[1] } } | Select-Object -Unique)
+    if ($Infs) {
+        $Names = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object { $Infs -contains $_.InfName -and $_.DeviceName } | ForEach-Object { "$($_.DeviceName) ($($_.DriverVersion))" } | Select-Object -Unique)
+        if (-not $Names) { $Names = $Infs }
+        Add-Item 'Drivers installed (14 days)' "$($Names.Count)" 'Info' ('Did a problem start after one of these? ' + (($Names | Select-Object -First 10) -join '; '))
+    } else { Add-Item 'Drivers installed (14 days)' 'None' 'Info' }
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Devices and drivers'
+Invoke-Check 'Devices' {
+    $Meaning = @{ 1 = 'not configured correctly'; 3 = 'driver may be damaged'; 10 = 'cannot start'; 12 = 'not enough resources'; 14 = 'needs a restart'
+                  18 = 'drivers need reinstalling'; 19 = 'settings damaged'; 24 = 'not present or not working'; 28 = 'no driver installed'; 31 = 'not working properly'
+                  32 = 'driver disabled'; 37 = 'driver failed to start'; 39 = 'driver missing or damaged'; 41 = 'hardware not found'; 43 = 'stopped after reporting a problem'
+                  48 = 'driver blocked'; 52 = 'driver signature could not be verified' }
+    $Bad = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 22, 45 })
+    if (-not $Bad) { Add-Item 'Devices' 'All working' 'OK'; return }
+    foreach ($Device in ($Bad | Select-Object -First 15)) {
+        $Code = [int]$Device.ConfigManagerErrorCode
+        $What = if ($Meaning[$Code]) { $Meaning[$Code] } else { 'problem' }
+        $Name = if ($Device.Name) { $Device.Name } else { $Device.PNPDeviceID }
+        Add-Item $Name "Code $Code`: $What" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager.'
+    }
+}
+Invoke-Check 'Graphics' {
+    foreach ($G in @(Get-CimInstance Win32_VideoController)) {
+        $Date = $G.DriverDate
+        $Detail = "Driver $($G.DriverVersion)$(if ($Date) { ', dated ' + $Date.ToString('yyyy-MM-dd') })."
+        $Level = 'Info'
+        if ($G.Name -match 'Basic Display|Basic Render') { $Level = 'Warning'; $Detail += ' No real graphics driver is installed: get it from the computer maker or the graphics maker (Intel, AMD or NVIDIA).' }
+        elseif ($Date -and $Date -lt (Get-Date).AddYears(-2)) { $Level = 'Note'; $Detail += ' An old graphics driver is a common cause of blue screens, flickering and crashes in games and browsers.' }
+        $Mode = if ($G.CurrentHorizontalResolution) { " ($($G.CurrentHorizontalResolution) x $($G.CurrentVerticalResolution))" } else { '' }
+        Add-Item 'Graphics' "$($G.Name)$Mode" $Level $Detail
+    }
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Security'
+Invoke-Check 'Antivirus' {
+    $Products = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object {
+        $Hex = '{0:X6}' -f [int]$_.productState
+        [PSCustomObject]@{ Name = $_.displayName; On = $Hex.Substring(2, 2) -in '10', '11'; Current = $Hex.Substring(4, 2) -eq '00' }
+    })
+    $On = @($Products | Where-Object On)
+    if ($On.Count -gt 1) { Add-Item 'Antivirus' (($On | ForEach-Object Name) -join ', ') 'Warning' 'More than one antivirus is active. Two at once slow Windows down and can make it unstable: keep one.' }
+    elseif ($On.Count -eq 1) {
+        if ($On[0].Current) { Add-Item 'Antivirus' $On[0].Name 'OK' }
+        else { Add-Item 'Antivirus' "$($On[0].Name) (out of date)" 'Warning' 'Its definitions are out of date: open it and update.' }
+    } elseif ($Products) { Add-Item 'Antivirus' "Off: $(($Products | ForEach-Object Name) -join ', ')" 'Problem' 'No antivirus is protecting this computer. Turn on Microsoft Defender in Windows Security > Virus & threat protection.' }
+}
+Invoke-Check 'Microsoft Defender' {
+    $Mp = Get-MpComputerStatus
+    if ($Mp -and $Mp.RealTimeProtectionEnabled) {
+        $Age = [int]$Mp.AntivirusSignatureAge
+        Add-Item 'Microsoft Defender' "Real-time protection on; definitions $Age day(s) old" $(if ($Age -gt 7) { 'Warning' } else { 'OK' }) $(if ($Age -gt 7) { 'Defender is not getting new definitions, which often means Windows Update is not working.' } else { '' })
+    } elseif ($Mp) { Add-Item 'Microsoft Defender' 'Real-time protection off' 'Info' 'Normal when another antivirus is active.' }
+}
+Invoke-Check 'Firewall' {
+    $Off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object Name)
+    $Other = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName FirewallProduct | ForEach-Object displayName)
+    if ($Other) { Add-Item 'Firewall' ($Other -join ', ') 'Info' }
+    elseif ($Off) { Add-Item 'Firewall' "Off for: $($Off -join ', ')" 'Warning' 'Turn it back on in Windows Security > Firewall & network protection.' }
+    else { Add-Item 'Firewall' 'On' 'OK' }
+}
+Invoke-Check 'User Account Control' {
+    $Lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+    if ($Lua -eq 0) { Add-Item 'User Account Control' 'Off' 'Warning' 'With User Account Control off, Store apps and some settings stop working, and any program gets full control of Windows. Turn it back on in Control Panel > User Accounts.' }
+    else { Add-Item 'User Account Control' 'On' 'OK' }
+}
+Invoke-Check 'Secure Boot and TPM' {
+    $Sb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -ErrorAction SilentlyContinue).UEFISecureBootEnabled
+    $SbText = if ($Sb -eq 1) { 'Secure Boot on' } elseif ($null -ne $Sb) { 'Secure Boot off' } else { 'Secure Boot not supported (older BIOS mode)' }
+    $Tpm = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $TpmText = if ($Tpm) { "TPM $(("$($Tpm.SpecVersion)" -split ',')[0].Trim())$(if (-not $Tpm.IsEnabled_InitialValue) { ' (disabled)' })" } elseif ($IsAdmin) { 'no TPM found' } else { 'TPM not readable without administrator rights' }
+    Add-Item 'Secure Boot and TPM' "$SbText, $TpmText" 'Info'
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Network'
+Invoke-Check 'Network adapters' {
+    $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' })
+    if (-not $Up) { Add-Item 'Network adapters' 'None connected' 'Problem' 'No network adapter is connected. Check the cable or Wi-Fi, and that airplane mode is off.'; return }
+    foreach ($C in $Up) {
+        $Ip = @($C.IPv4Address | ForEach-Object IPAddress) -join ', '
+        $Gw = @($C.IPv4DefaultGateway | ForEach-Object NextHop) -join ', '
+        $Dns = @($C.DNSServer | Where-Object AddressFamily -eq 2 | ForEach-Object ServerAddresses) -join ', '
+        $Level = 'OK'; $Hint = ''
+        if ($Ip -match '(^|, )169\.254\.') { $Level = 'Problem'; $Hint = ' The adapter got no address from the router (169.254.x.x): restart the router, or try "Reset network settings".' }
+        elseif (-not $Gw) { $Level = 'Info'; $Hint = ' No gateway: this connection does not lead to the internet.' }
+        Add-Item $C.InterfaceAlias "$($C.NetAdapter.InterfaceDescription), $($C.NetAdapter.LinkSpeed)" $Level "IPv4 $(if ($Ip) { $Ip } else { 'none' }); gateway $(if ($Gw) { $Gw } else { 'none' }); DNS $(if ($Dns) { $Dns } else { 'none' }).$Hint"
+    }
+}
+Invoke-Check 'Internet' {
+    try {
+        $R = Invoke-WebRequest -Uri 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 8
+        if ("$($R.Content)".Trim() -eq 'Microsoft Connect Test') { Add-Item 'Internet' 'Connected' 'OK' }
+        else { Add-Item 'Internet' 'Unexpected answer' 'Warning' 'Something is in the way: a Wi-Fi sign-in page (hotels, guest networks), a filter or a proxy.' }
+    } catch { Add-Item 'Internet' 'Not reachable' 'Problem' "Windows' own connection test failed ($($_.Exception.Message)). Updates, the Store and activation need the internet." }
+}
+Invoke-Check 'Proxy' {
+    $User = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    $Set = @()
+    if ($User.ProxyEnable -eq 1 -and $User.ProxyServer) { $Set += "proxy $($User.ProxyServer)" }
+    if ($User.AutoConfigURL) { $Set += "setup script $($User.AutoConfigURL)" }
+    $WinHttp = (& netsh.exe winhttp show proxy) -join ' '
+    if ($WinHttp -match 'Proxy Server\(s\)\s*:\s*(\S+)') { $Set += "system (WinHTTP) proxy $($Matches[1])" }
+    if ($Set) { Add-Item 'Proxy' ($Set -join '; ') 'Note' 'A proxy that no longer works blocks Windows Update, the Store and some programs. Check Settings > Network & internet > Proxy.' }
+    else { Add-Item 'Proxy' 'None' 'OK' }
+}
+Invoke-Check 'Hosts file' {
+    $Lines = @(Get-Content "$env:windir\System32\drivers\etc\hosts" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*[^#\s]' })
+    $Microsoft = @($Lines | Where-Object { $_ -match 'microsoft|windowsupdate|msftncsi|msftconnecttest|live\.com|bing\.com|msedge|xbox' })
+    if ($Microsoft) { Add-Item 'Hosts file' "$($Microsoft.Count) entries for Microsoft sites" 'Warning' ('Entries like these (often added by privacy "tweak" tools) block Windows Update, activation or the Store. File: ' + "$env:windir\System32\drivers\etc\hosts. First: " + (($Microsoft | Select-Object -First 3 | ForEach-Object { ($_ -replace '\s+', ' ').Trim() }) -join '; ')) }
+    elseif ($Lines) { Add-Item 'Hosts file' "$($Lines.Count) custom entries" 'Note' "$env:windir\System32\drivers\etc\hosts sends these names to fixed addresses." }
+    else { Add-Item 'Hosts file' 'No custom entries' 'OK' }
+}
+
+# ---------------------------------------------------------------------------
+Start-Section 'Startup and running programs'
+Invoke-Check 'Startup programs' {
+    $Names = @(Get-CimInstance Win32_StartupCommand | ForEach-Object Name | Select-Object -Unique)
+    if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) }
+    else { Add-Item 'Startup programs' "$($Names.Count)" 'Info' (($Names) -join ', ') }
+}
+Invoke-Check 'Busiest programs' {
+    $Memory = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6
+    Add-Item 'Using the most memory' (($Memory | ForEach-Object { "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" }) -join ', ') 'Info'
+    $Cpu = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.PercentProcessorTime -gt 0 } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
+    $Cores = [Environment]::ProcessorCount
+    if ($Cpu) { Add-Item 'Using the processor now' (($Cpu | ForEach-Object { "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" }) -join ', ') 'Info' }
+}
+Invoke-Check 'Services not running' {
+    $Skip = 'sppsvc', 'RemoteRegistry', 'MapsBroker', 'gupdate', 'gupdatem', 'edgeupdate', 'edgeupdatem', 'MicrosoftEdgeElevationService', 'BITS', 'wuauserv', 'UsoSvc', 'WbioSrvc', 'DoSvc', 'TrustedInstaller', 'CDPSvc', 'tiledatamodelsvc', 'ShellHWDetection', 'sedsvc', 'WaaSMedicSvc', 'TabletInputService', 'IntelAudioService'
+    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $Stopped = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" | Where-Object {
+        $Name = $_.Name
+        $Name -notin $Skip -and $Name -notlike 'GoogleUpdater*' -and $Name -notlike 'clr_optimization*' -and
+            -not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Name\TriggerInfo") -and
+            -not ($Uptime.TotalMinutes -lt 10 -and (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Name").DelayedAutostart -eq 1)
+    })
+    if (-not $Stopped) { Add-Item 'Services not running' 'None' 'OK'; return }
+    $Core = 'Winmgmt', 'EventLog', 'Dhcp', 'Dnscache', 'LanmanWorkstation', 'AudioSrv', 'Audiosrv', 'Spooler', 'Schedule', 'CryptSvc', 'BFE', 'mpssvc', 'WSearch', 'ProfSvc', 'Themes', 'nsi', 'Power', 'PlugPlay', 'RpcSs', 'Wcmsvc', 'WlanSvc', 'netprofm', 'NlaSvc', 'SENS', 'UserManager', 'StateRepository'
+    $IsCore = @($Stopped | Where-Object { $Core -contains $_.Name }).Count -gt 0
+    Add-Item 'Services not running' (($Stopped | Select-Object -First 10 | ForEach-Object { $_.DisplayName }) -join ', ') $(if ($IsCore) { 'Warning' } else { 'Note' }) 'Set to start automatically but not running. A stopped Windows service (for example Windows Audio, DHCP Client or the Print Spooler) breaks the feature that needs it; the standard repairs restart the core ones.'
+}
+Invoke-Check 'Temporary files' {
+    $Total = 0
+    foreach ($Folder in @($env:TEMP, "$env:windir\Temp") | Select-Object -Unique) { $Total += [double](Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+    if ($Total -ge 5GB) { Add-Item 'Temporary files' (Format-Size $Total) 'Note' '"Clean up junk files" removes them.' }
+    else { Add-Item 'Temporary files' (Format-Size $Total) 'Info' }
+}
+
+$Queue.Enqueue(@{ Kind = 'Done' })
+'@
+
+$DetailLook = [ordered]@{
+    Problem = @{ Glyph = [char]0xE783; Color = '#B42318'; Mark = 'x' }
+    Warning = @{ Glyph = [char]0xE7BA; Color = '#B54708'; Mark = '!' }
+    Note    = @{ Glyph = [char]0xE946; Color = '#0067C0'; Mark = 'i' }
+    OK      = @{ Glyph = [char]0xE73E; Color = '#107C10'; Mark = '+' }
+    Info    = @{ Glyph = [char]0xE946; Color = '#8A9099'; Mark = '-' }
+}
+
+function Show-SystemDetails {
+    if ($script:Det -and $script:Det.Window.IsVisible) { [void]$script:Det.Window.Activate(); return }
+    [xml]$DetailsXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up - System details" Width="900" Height="760" MinWidth="640" MinHeight="480"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Grid Margin="18,16,18,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Border Grid.Row="0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+      <StackPanel>
+        <TextBlock Text="System details" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" Margin="0,2,0,0" TextWrapping="Wrap" Text="Collecting..."/>
+        <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
+        <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
+          <TextBlock Text="Worth a look" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
+          <StackPanel x:Name="AttentionList"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+    <ScrollViewer x:Name="DetailsScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="SectionsPanel" Margin="0,0,6,0"/>
+    </ScrollViewer>
+    <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+      <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
+                 Text="Read-only: nothing is changed. A saved report includes the computer name and network addresses."/>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="DetailsRefresh" Content="Refresh" IsEnabled="False"/>
+        <Button x:Name="DetailsCopy" Content="Copy report" IsEnabled="False"/>
+        <Button x:Name="DetailsSave" Content="Save report..." IsEnabled="False"/>
+        <Button x:Name="DetailsClose" Content="Close" IsCancel="True"/>
+      </StackPanel>
+    </DockPanel>
+  </Grid>
+</Window>
+'@
+    $Details = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $DetailsXaml))
+    # The main window's button style, so both look the same.
+    $Details.Resources.MergedDictionaries.Add($Window.Resources)
+    $Details.Owner = $Window
+    $Details.Icon = $Window.Icon
+    $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
+    foreach ($Name in 'DetailsStatus', 'DetailsProgress', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    $script:Det.Poll = New-Object System.Windows.Threading.DispatcherTimer
+    $script:Det.Poll.Interval = [TimeSpan]::FromMilliseconds(150)
+    $script:Det.Poll.Add_Tick({ Receive-DetailItem })
+    $script:Det.DetailsRefresh.Add_Click({ Start-DetailCollection })
+    $script:Det.DetailsCopy.Add_Click({
+        [System.Windows.Clipboard]::SetText((Get-DetailReport))
+        $script:Det.DetailsStatus.Text = 'Copied the report. Paste it into an email or a message.'
+    })
+    $script:Det.DetailsSave.Add_Click({
+        $Dialog = New-Object Microsoft.Win32.SaveFileDialog
+        $Dialog.FileName = "System-details_$($env:COMPUTERNAME)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
+        $Dialog.Filter = 'Text file (*.txt)|*.txt'
+        $Dialog.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+        if ($Dialog.ShowDialog($script:Det.Window)) {
+            [IO.File]::WriteAllText($Dialog.FileName, (Get-DetailReport), (New-Object Text.UTF8Encoding $true))
+            $script:Det.DetailsStatus.Text = "Saved to $($Dialog.FileName)"
+        }
+    })
+    $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
+    $Details.Add_Closed({ Stop-DetailCollection })
+    $Details.Show()
+    Start-DetailCollection
+}
+
+function Stop-DetailCollection {
+    $script:Det.Poll.Stop()
+    if ($script:Det.Shell) {
+        $Shell = $script:Det.Shell
+        $script:Det.Shell = $null
+        try { [void]$Shell.BeginStop($null, $null) } catch { }
+    }
+}
+
+function Start-DetailCollection {
+    Stop-DetailCollection
+    $script:Det.SectionsPanel.Children.Clear()
+    $script:Det.AttentionList.Children.Clear()
+    $script:Det.AttentionPanel.Visibility = 'Collapsed'
+    $script:Det.Items.Clear()
+    $script:Det.Sections = @{}
+    foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
+    $script:Det.DetailsProgress.Visibility = 'Visible'
+    $script:Det.DetailsStatus.Text = 'Collecting... This takes up to a minute.'
+    $script:Det.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [powershell]::Create()
+    $Shell.Runspace = $Runspace
+    [void]$Shell.AddScript("function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`n$DiagnosticsScript").AddArgument($script:Det.Queue)
+    [void]$Shell.BeginInvoke()
+    $script:Det.Shell = $Shell
+    $script:Det.Poll.Start()
+}
+
+function Receive-DetailItem {
+    $Msg = $null
+    while ($script:Det.Queue.TryDequeue([ref]$Msg)) {
+        if ($Msg.Kind -eq 'Section') { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." }
+        elseif ($Msg.Kind -eq 'Item') { [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg }
+        elseif ($Msg.Kind -eq 'Done') {
+            $script:Det.Poll.Stop()
+            $script:Det.DetailsProgress.Visibility = 'Collapsed'
+            $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
+            $Warnings = @($script:Det.Items | Where-Object { $_.Level -eq 'Warning' }).Count
+            $Tally = if ($Problems -or $Warnings) { "$Problems problem(s) and $Warnings warning(s), listed below." } else { 'Nothing looks wrong.' }
+            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $env:COMPUTERNAME. $Tally"
+            foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
+        }
+    }
+}
+
+function New-DetailText([string]$Text, [string]$Color = '#1F2328', [string]$Weight = 'Normal', [double]$Size = 13) {
+    $T = New-Object System.Windows.Controls.TextBlock
+    $T.Text = $Text
+    $T.TextWrapping = 'Wrap'
+    $T.Foreground = New-Brush $Color
+    $T.FontSize = $Size
+    $T.FontWeight = [System.Windows.FontWeights]::$Weight
+    return $T
+}
+
+function New-DetailIcon([string]$Level) {
+    $Look = $DetailLook[$Level]
+    $I = New-Object System.Windows.Controls.TextBlock
+    $I.Text = [string]$Look.Glyph
+    $I.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $I.FontSize = 13
+    $I.Foreground = New-Brush $Look.Color
+    $I.VerticalAlignment = 'Top'
+    $I.Margin = New-Object System.Windows.Thickness 0, 4, 8, 0 # lines up with the middle of the text beside it
+    return $I
+}
+
+function Get-DetailSection([string]$Name) {
+    if ($script:Det.Sections[$Name]) { return $script:Det.Sections[$Name] }
+    $Card = New-Object System.Windows.Controls.Border
+    $Card.Background = New-Brush '#FFFFFF'
+    $Card.BorderBrush = New-Brush '#E1E5EB'
+    $Card.BorderThickness = New-Object System.Windows.Thickness 1
+    $Card.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $Card.Padding = New-Object System.Windows.Thickness 18, 12, 18, 12
+    $Card.Margin = New-Object System.Windows.Thickness 0, 0, 0, 10
+    $Stack = New-Object System.Windows.Controls.StackPanel
+    $Title = New-DetailText $Name '#1F2328' 'SemiBold' 15
+    $Title.Margin = New-Object System.Windows.Thickness 0, 0, 0, 6
+    [void]$Stack.Children.Add($Title)
+    $Card.Child = $Stack
+    [void]$script:Det.SectionsPanel.Children.Add($Card)
+    $script:Det.Sections[$Name] = $Stack
+    return $Stack
+}
+
+function Add-DetailRow($Item) {
+    $Stack = Get-DetailSection $Item.Section
+    $Row = New-Object System.Windows.Controls.Grid
+    $Row.Margin = New-Object System.Windows.Thickness 0, 4, 0, 4
+    foreach ($Width in 21, 230) {
+        $Column = New-Object System.Windows.Controls.ColumnDefinition
+        $Column.Width = New-Object System.Windows.GridLength $Width
+        [void]$Row.ColumnDefinitions.Add($Column)
+    }
+    [void]$Row.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+    $Icon = New-DetailIcon $Item.Level
+    $Name = New-DetailText $Item.Name '#1F2328' 'SemiBold'
+    $Name.Margin = New-Object System.Windows.Thickness 0, 0, 12, 0
+    $Right = New-Object System.Windows.Controls.StackPanel
+    $ValueColor = if ($Item.Level -in 'Problem', 'Warning') { $DetailLook[$Item.Level].Color } else { '#1F2328' }
+    [void]$Right.Children.Add((New-DetailText $Item.Value $ValueColor))
+    if ($Item.Detail) {
+        $DetailText = New-DetailText $Item.Detail '#6B7280' 'Normal' 12
+        $DetailText.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
+        [void]$Right.Children.Add($DetailText)
+    }
+    [System.Windows.Controls.Grid]::SetColumn($Name, 1)
+    [System.Windows.Controls.Grid]::SetColumn($Right, 2)
+    foreach ($Element in $Icon, $Name, $Right) { [void]$Row.Children.Add($Element) }
+    [void]$Stack.Children.Add($Row)
+
+    # Warnings and problems are also listed at the top; clicking one scrolls to it. Problems come first.
+    if ($Item.Level -in 'Problem', 'Warning') {
+        $script:Det.AttentionPanel.Visibility = 'Visible'
+        $Line = New-Object System.Windows.Controls.DockPanel
+        $Line.Margin = New-Object System.Windows.Thickness 0, 2, 0, 2
+        $Line.Cursor = [System.Windows.Input.Cursors]::Hand
+        $Line.ToolTip = 'Show this item'
+        $Line.Tag = $Row
+        $LineIcon = New-DetailIcon $Item.Level
+        [System.Windows.Controls.DockPanel]::SetDock($LineIcon, 'Left')
+        [void]$Line.Children.Add($LineIcon)
+        [void]$Line.Children.Add((New-DetailText "$($Item.Name): $($Item.Value)" $DetailLook[$Item.Level].Color))
+        $Line.Add_MouseLeftButtonUp({ param($Sender) $Sender.Tag.BringIntoView() })
+        $Index = $script:Det.AttentionList.Children.Count
+        if ($Item.Level -eq 'Problem') { $Index = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count - 1 }
+        $script:Det.AttentionList.Children.Insert([Math]::Max(0, [Math]::Min($Index, $script:Det.AttentionList.Children.Count)), $Line)
+    }
+}
+
+# The details as plain text, for pasting into a message or saving.
+function Get-DetailReport {
+    $Lines = New-Object System.Collections.Generic.List[string]
+    $Lines.Add("Windows Fix-Up $ScriptVersion - system details for $env:COMPUTERNAME, $((Get-Date).ToString('g'))")
+    $Attention = @($script:Det.Items | Where-Object { $_.Level -in 'Problem', 'Warning' } | Sort-Object { if ($_.Level -eq 'Problem') { 0 } else { 1 } })
+    if ($Attention) {
+        $Lines.Add('')
+        $Lines.Add('WORTH A LOOK')
+        foreach ($I in $Attention) { $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)") }
+    }
+    $Section = $null
+    foreach ($I in $script:Det.Items) {
+        if ($I.Section -ne $Section) { $Section = $I.Section; $Lines.Add(''); $Lines.Add($Section.ToUpper()) }
+        $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)")
+        if ($I.Detail) { $Lines.Add("        $($I.Detail)") }
+    }
+    $Lines.Add('')
+    $Lines.Add('[x] problem  [!] warning  [i] note  [+] OK  [-] information')
+    return ($Lines -join "`r`n")
+}
+$Ui.DetailsButton.Add_Click({ Show-SystemDetails })
+$Ui.RunDetailsButton.Add_Click({ Show-SystemDetails })
+
+
 $Window.Add_Closing({
     param($Sender, $E)
     if ($script:Proc -and -not $script:Finished -and -not $script:Proc.HasExited) {
@@ -1421,13 +2288,16 @@ function Write-ViewHeader {
     if ((Get-Date).Month -eq 12) {
         # December is also the console's Christmas month (see the GUI's Christmas theme).
         Write-Host '  Windows Fix-Up' -ForegroundColor Red -NoNewline
-        Write-Host "  $($Glyph.Dot)  Merry Christmas!" -ForegroundColor Green
+        Write-Host " $ScriptVersion" -ForegroundColor DarkGray -NoNewline
+        Write-Host "  $($Glyph.Dot)  Happy Holidays!" -ForegroundColor Green
     } else {
-        Write-Host '  Windows Fix-Up' -ForegroundColor Cyan
+        Write-Host '  Windows Fix-Up' -ForegroundColor Cyan -NoNewline
+        Write-Host " $ScriptVersion" -ForegroundColor DarkGray
     }
     $Os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
     $Engine = if ($IsPwsh) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
     Write-Host "  $env:COMPUTERNAME  $($Glyph.Dot)  $($Os.Caption) (build $($Os.BuildNumber))  $($Glyph.Dot)  $Engine" -ForegroundColor DarkGray
+    Write-Host '  https://github.com/bryceforsm/Windows-Fix-Up' -ForegroundColor DarkGray
     Write-Rule
 }
 
@@ -1731,6 +2601,7 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
 # Create a log file in the same directory as the script
 $LogFile = Join-Path -Path $PSScriptRoot -ChildPath "Windows-Fix-Up_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
 Start-Transcript -Path $LogFile | Out-Null
+Write-Host "Windows Fix-Up $ScriptVersion"
 Write-Host "Running on PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
 
 # Extremely verbose log: every cmdlet reports what it does (each service stopped, file removed, setting changed),

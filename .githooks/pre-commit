@@ -1,6 +1,30 @@
 #!/bin/sh
-# Rebuilds Windows-Fix-Up.bat from src/Windows-Fix-Up.ps1 when a commit changes the source or the builder,
-# and adds it to the same commit. Enable once per clone:  git config core.hooksPath .githooks
+# Enable once per clone:  git config core.hooksPath .githooks
+#
+# 1. Version stamp. Every script in this commit that has a "$ScriptVersion = '...'" line gets today's
+#    version: year.month.day.revision. The revision is one more than the last committed version when that
+#    was also today, otherwise 1. Only that line is changed, both in the commit and in the file on disk;
+#    nothing else is staged, so a partly staged file stays partly staged.
+# 2. Rebuilds Windows-Fix-Up.bat from src/Windows-Fix-Up.ps1 when a commit changes the source or the builder,
+#    and adds it to the same commit.
+
+Today=$(date +%Y.%m.%d)
+git diff --cached --name-only --diff-filter=AM -z -- '*.ps1' | while IFS= read -r -d '' File; do
+    git show ":$File" | grep -q "^\$ScriptVersion = '" || continue
+    Last=$(git show "HEAD:$File" 2>/dev/null | sed -n "s/^\$ScriptVersion = '\([^']*\)'.*/\1/p" | head -n 1)
+    case "$Last" in
+        "$Today".*) Revision=$((${Last##*.} + 1)) ;;
+        *) Revision=1 ;;
+    esac
+    Version="$Today.$Revision"
+    Edit="s/^\(\$ScriptVersion = '\)[^']*'/\1$Version'/"
+    Blob=$(git show ":$File" | sed "$Edit" | git hash-object -w --path="$File" --stdin) || exit 1
+    Mode=$(git ls-files -s -- "$File" | cut -d' ' -f1)
+    git update-index --cacheinfo "$Mode,$Blob,$File" || exit 1
+    sed -b -i "$Edit" "$File"  # -b keeps the file's line endings as they are
+    echo "pre-commit: $File is now version $Version"
+done || exit 1
+
 if git diff --cached --name-only | grep -q -e '^src/' -e '^tools/Build-WindowsFixUp.ps1$'; then
     if command -v pwsh >/dev/null 2>&1; then PS=pwsh; else PS=powershell; fi
     "$PS" -NoProfile -ExecutionPolicy Bypass -File tools/Build-WindowsFixUp.ps1 || exit 1

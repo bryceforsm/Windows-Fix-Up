@@ -23,6 +23,23 @@ While it runs, the window shows which step it's on, a checklist of the steps tha
   <img src="docs/screenshots/running.png" alt="Windows Fix-Up during a run: the current step and its progress at the top, a checklist of finished and remaining steps on the left, and the live log on the right" width="760">
 </p>
 
+### System Details (Finding What's Wrong)
+
+Click **System details** (top right of the window, or at the bottom while it runs) for a read-only look at anything that could be breaking Windows. Nothing is changed. It takes up to a minute and fills in section by section:
+
+* **Computer and Windows:** model, BIOS age, Windows version and install date, time since the last real restart (and whether Fast Startup is on), pending restarts, activation.
+* **Windows 11 compatibility:** each of Microsoft's requirements (processor, cores and speed, memory, disk size, UEFI, GPT disk, Secure Boot, TPM 2.0), Windows Update's own verdict if it has checked, and one line summing it up. On Windows 10 it also points out that support has ended. On Windows 11 it shows whether the computer was upgraded despite unsupported hardware, which can stop feature updates.
+* **Processor, memory and power:** memory in use, page file, battery wear, power plan.
+* **Drives:** free space, disk health, wear and temperature, the "needs a disk check" flag, and disk errors from the last 30 days (with which disk they were on).
+* **Crashes and stability:** the Reliability Monitor score, blue screens and their stop codes, unexpected shutdowns, hardware (WHEA) errors, programs and services that keep crashing, the last memory test result.
+* **Updates and recent changes:** the last update installed, failed updates with their error codes, update services and policies that block updates, and the updates, programs and drivers installed in the last 14 days ("did it start after one of these?").
+* **Devices and drivers:** devices with a problem and what the code means, graphics driver age.
+* **Security:** more than one antivirus at once, Defender definitions, firewall, User Account Control, Secure Boot and TPM.
+* **Network:** adapters and addresses, Windows' own internet test, proxies, and hosts-file entries that block Microsoft sites.
+* **Startup and running programs:** startup programs, what is using memory and the processor, automatic services that are not running, temporary files.
+
+Each item is marked OK, a note, a **warning** or a **problem** with a plain explanation, and warnings and problems are also listed at the top under **Worth a look**. **Copy report** and **Save report** produce a text version to send to whoever is helping (it includes the computer name and network addresses).
+
 Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if it's installed and otherwise uses **Windows PowerShell 5.1**, which comes with Windows; the window shows which one it is using. The one step that only works reliably in 5.1 (re-registering built-in apps) always runs in 5.1 behind the scenes. To force 5.1 for everything, run `Windows-Fix-Up.bat -UseWindowsPowerShell`.
 
 > [!TIP]
@@ -34,7 +51,7 @@ Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if 
 
 **To change it, edit [`src/Windows-Fix-Up.ps1`](src/Windows-Fix-Up.ps1)**, not the `.bat`. [`tools/Build-WindowsFixUp.ps1`](tools/Build-WindowsFixUp.ps1) puts the batch launcher in front of it and writes `Windows-Fix-Up.bat`. It also refuses to build if the script has syntax errors or non-ASCII characters, which Windows PowerShell 5.1 would misread. You rarely need to run it yourself:
 
-- **Locally:** run `git config core.hooksPath .githooks` once per clone. After that, every commit that changes the `.ps1` rebuilds the `.bat` and includes it in the same commit.
+- **Locally:** run `git config core.hooksPath .githooks` once per clone. After that, every commit that changes a script sets its version to today's date (see [Versions](#versions)), and every commit that changes the `.ps1` rebuilds the `.bat` and includes it in the same commit.
 - **On GitHub:** the **Rebuild Windows-Fix-Up.bat** Action rebuilds and commits the `.bat` whenever a push to `main` changes the `.ps1`.
 - **By hand:** `.\tools\Build-WindowsFixUp.ps1` builds it, and `-Check` only reports whether the `.bat` is out of date.
 
@@ -213,6 +230,13 @@ This repository includes several specialized companion scripts for jobs the main
 | [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) | Performs an in-place upgrade (repair install) that re-lays the OS while keeping apps and files — the most reliable fix for deep servicing-stack corruption. |
 | [Windows ISO Updater](https://github.com/bryceforsm/Windows-ISO-Updater) | **Now in its own repository.** Downloads the latest official Windows ISO, slipstreams the latest cumulative update into it, and recompiles a fresh, fully-patched bootable ISO. |
 | [Windows Update Maintenance](Additional/Windows-Update-Maintenance/README.md) | Unattended engine that pulls the latest applicable cumulative update straight from the Microsoft Update Catalog, installs it silently, diagnoses failures, and cleans up its staging files and logs. |
+
+## Versions
+
+Each script carries a version number near its top (`$ScriptVersion`), shown in the window's header, the console header, the log file and the System details report, so it is easy to tell which copy someone ran. The version is the date of the release plus a revision number for that day: **year.month.day.revision**. For example, 2026.12.19.1 is the first release on 19 December 2026, and 2026.12.19.2 is a second one later that day. A newer date always means a newer version. The version is set automatically when a change is committed (the pre-commit hook in `.githooks`; enable it once per clone with `git config core.hooksPath .githooks`).
+
+* Windows Fix-Up: 2026.12.19.1
+* Windows Profile Cleanup: 2026.12.19.1
 
 ## Additional Information
 ### Does This Script Work?
