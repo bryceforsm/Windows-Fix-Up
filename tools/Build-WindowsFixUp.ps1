@@ -68,10 +68,19 @@ if not defined PS_EXE for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if no
 if not defined PS_EXE set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 :: No arguments: open the GUI without a console window (it asks for admin rights itself).
-if "%~1"=="" (
-    start "" "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%FIXUP_PS1%"
+:: "conhost --headless" (Windows 10 1809 and later) starts PowerShell with no window at all. Started directly,
+:: its window would flash, and Windows Terminal (the default on Windows 11) ignores -WindowStyle Hidden.
+if not "%~1"=="" goto :console
+set "FIXUP_BUILD=0"
+for /f "tokens=3" %%B in ('reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentBuildNumber 2^>nul ^| find "CurrentBuildNumber"') do set "FIXUP_BUILD=%%B"
+if %FIXUP_BUILD% GEQ 17763 if exist "%SystemRoot%\System32\conhost.exe" (
+    start "" "%SystemRoot%\System32\conhost.exe" --headless "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%FIXUP_PS1%"
     exit /b 0
 )
+start "" "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%FIXUP_PS1%"
+exit /b 0
+
+:console
 :: With arguments: run in this window.
 "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%FIXUP_PS1%" %*
 exit /b %errorlevel%

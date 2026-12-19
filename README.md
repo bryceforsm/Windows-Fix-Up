@@ -10,7 +10,7 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 No PowerShell knowledge needed.
 
 1.  **Download:** Open [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/blob/main/Windows-Fix-Up.bat) and click the **Download raw file** button (the downward arrow ⤓ at the top right of the file). It's one file with everything inside; you don't need anything else from this page.
-2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder and click **Yes** on the permission prompt.
+2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder. A small window explains why it needs administrator rights: click **Continue**, then **Yes** on the Windows permission prompt. (The prompt names *Console Window Host*, the part of Windows that starts it without a black window, or *PowerShell* on older versions of Windows 10.)
 3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
 
 <p align="center">
@@ -94,9 +94,9 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-RunDefenderScan` | Runs a Microsoft Defender quick scan (5 to 15 minutes) and lists any threats it finds. Skipped when another antivirus is in charge. |
 | `-ScheduleMemoryTest` | Schedules Windows Memory Diagnostic for the next restart (the restart takes 10 to 30 minutes longer). Use it for blue screens and random crashes. |
 | `-RestorePowerPlans` | Restores Windows' default power plans (`powercfg -restoredefaultschemes`). Custom and manufacturer plans are removed. |
-| `-SkipRestorePoint` | Skips the System Restore point made before the repairs (and does not turn System Protection on). `-All` and "Select all" leave it off. |
+| `-SkipRestorePoint` | Skips the System Restore point made before the repairs (and does not turn System Protection on). It is a setting, not an optional fix: in the GUI it is the **Create a restore point first** toggle at the bottom (on by default), and in the text menu it is **R**. `-All` and "Select all" never change it. |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
-| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`), except `-SkipRestorePoint`. |
+| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). It does not switch on `-SkipRestorePoint`. |
 | `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
 | `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
@@ -236,7 +236,7 @@ The script performs the following actions in sequence to repair and optimize you
     *   If it's an HDD, it performs a defragmentation (`Optimize-Volume -Defrag`).
 
 35.  **Windows Search Index Reset**
-    *   Stops and temporarily disables the Windows Search service, deletes the index database files (`Windows.db`) to clear out corruption, and then re-enables and restarts the service to allow it to rebuild the index from scratch in the background.
+    *   Stops the Windows Search service, sets `SetupCompletedSuccessfully` to 0 (the way Windows resets search) and starts it again, so it removes its old index and builds a new one in the background. If Windows Search was disabled, it is set back to Automatic (Delayed Start).
 
 36.  **Recent Crashes and Device Problems**
     *   Asks Windows to rescan for devices (`pnputil /scan-devices`), then reports blue screens in the last 30 days (with their stop codes), repeated unexpected shutdowns, and devices with a driver problem. These are things SFC and DISM can't fix, but they tell you where to look next.

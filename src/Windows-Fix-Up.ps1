@@ -53,7 +53,8 @@
     [switch]$ScheduleMemoryTest,
     [Parameter(HelpMessage = 'Restores the default Windows power plans')]
     [switch]$RestorePowerPlans,
-    [Parameter(HelpMessage = 'Skips the System Restore point made before the repairs')]
+    # Skips the System Restore point made before the repairs. A setting of its own, not an optional fix (no
+    # HelpMessage), so it is never in the options list, "Select all" or -All.
     [switch]$SkipRestorePoint,
     [switch]$All, # CAUTION: Overrides all parameters and enables them
     [switch]$SkipInteractive, # Skips the interactive selection menu
@@ -63,7 +64,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.8'
+$ScriptVersion = '2026.12.19.9'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -234,17 +235,16 @@ $OptionInfo = @{
     ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
                                Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
                                Caution = 'The next restart takes 10 to 30 minutes longer. Let it finish.' }
-    SkipRestorePoint      = @{ Group = 'Advanced'; Label = 'Don''t create a restore point'
-                               Detail = 'Skips the System Restore point that is made before anything changes (and does not turn System Protection on).'
-                               Caution = 'If a repair causes a problem, System Restore cannot undo it.' }
     RestorePowerPlans     = @{ Group = 'Power'; Label = 'Restore the default power plans'
                                Detail = 'Brings back Windows'' own power plans. Fixes missing plans and broken sleep, screen-off or battery settings.'
                                Caution = 'Custom power plans, and plans added by the computer maker, are removed.' }
 }
 $GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Security', 'Power', 'Advanced', 'Other')
 $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
-# Options that turn a safety step off: never switched on by "Select all", the console's "A" or -All.
-$NotInSelectAll = @('SkipRestorePoint')
+# The restore point setting (-SkipRestorePoint) has its own toggle in the GUI and the console menu.
+$RestorePointLabel = 'Create a restore point first'
+$RestorePointDetail = 'So System Restore can undo the repairs if something goes wrong. Turns System Protection on if it is off and there is room.'
+$RestorePointCaution = 'Without one, System Restore cannot undo a repair that causes a problem.'
 
 # Patterns for the lines the repairs print.
 $SummaryPattern = '^\[Summary\] (OK|Note|Warning|Problem): (.+)$'
@@ -392,11 +392,24 @@ function Get-PreferredPowerShell {
     return $WinPowerShellExe
 }
 
+# "conhost --headless" (Windows 10 1809 and later) runs a console program with no window at all. Started directly,
+# PowerShell's window flashes before -WindowStyle Hidden takes effect, and Windows Terminal (the default terminal on
+# Windows 11) ignores it, leaving a window open behind the permission prompt. Returns conhost's path, or $null.
+function Get-HeadlessHost {
+    $Conhost = Join-Path $env:windir 'System32\conhost.exe'
+    $Build = 0
+    [void][int]::TryParse("$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber)", [ref]$Build)
+    if ($Build -ge 17763 -and (Test-Path -LiteralPath $Conhost)) { return $Conhost }
+    return $null
+}
+
 function Start-Relaunch {
     param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell)
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
+    $Headless = Get-HeadlessHost
+    if ($Headless) { $StartArgs.FilePath = $Headless; $StartArgs.ArgumentList = @('--headless', "`"$Exe`"") + $RelaunchArgs }
     if ($Elevate) { $StartArgs.Verb = 'RunAs' }
     Start-Process @StartArgs
 }
@@ -461,8 +474,9 @@ function New-HolidayIcon { return New-AppIcon -Glyph ([string][char]0x2744) -Fon
 
 # --- Asking for administrator rights, explained ---
 # A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
-# Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
-# window says that too. If the prompt is declined it offers to ask again instead of quietly closing.
+# Continue before Windows shows its permission prompt. The prompt names PowerShell (or Console Window Host, when
+# started without a window), not Windows Fix-Up, so the window says that too. If the prompt is declined it offers
+# to ask again instead of quietly closing.
 # $Relaunch starts the elevated copy (throws if the prompt is declined).
 function Request-Elevation([scriptblock]$Relaunch) {
     [xml]$PermissionXaml = @'
@@ -500,6 +514,10 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $Perm.Icon = if ((Get-Date).Month -eq 12) { New-HolidayIcon } else { New-AppIcon }
     $El = @{}
     foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    # Started without a window (see Get-HeadlessHost), the prompt names Console Window Host instead of PowerShell.
+    if (Get-HeadlessHost) {
+        $El.PermHint.Text = $El.PermHint.Text.Replace('It names PowerShell: that is the program Windows Fix-Up runs in.', 'It names Console Window Host, a part of Windows (Verified publisher: Microsoft Windows): that is how Windows Fix-Up starts without a black window.')
+    }
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
     $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
@@ -791,6 +809,14 @@ if (-not $Options) {
 
       <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,12,0,0" Padding="8,6">
         <StackPanel>
+          <!-- A setting of the run, not an optional fix: on by default, and switching it off passes -SkipRestorePoint. -->
+          <CheckBox x:Name="RestorePointCheck" Style="{StaticResource Toggle}" IsChecked="True" Margin="0,0,0,2" ToolTip="Switched off: -SkipRestorePoint">
+            <StackPanel>
+              <TextBlock x:Name="RestorePointLabel" FontWeight="SemiBold"/>
+              <TextBlock x:Name="RestorePointDetail" Foreground="#4B5563" TextWrapping="Wrap"/>
+              <TextBlock x:Name="RestorePointNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"/>
+            </StackPanel>
+          </CheckBox>
           <CheckBox x:Name="RestartCheck" Style="{StaticResource Toggle}">
             <StackPanel>
               <TextBlock Text="Restart automatically when finished" FontWeight="SemiBold"/>
@@ -987,6 +1013,17 @@ if ($Warnings) {
 $Ui.AlwaysRunsText.Text = 'Every run does standard checks and repairs, such as repairing system files and the Windows image, and lists what it found at the end.'
 $Ui.DefaultStepsLink.Add_Click({ Show-DefaultSteps })
 
+# --- The restore point toggle (on unless -SkipRestorePoint was given) ---
+$Ui.RestorePointLabel.Text = $RestorePointLabel
+$Ui.RestorePointDetail.Text = $RestorePointDetail
+$Ui.RestorePointNote.Text = "Caution: $RestorePointCaution"
+$Ui.RestorePointCheck.IsChecked = -not $SkipRestorePoint
+function Update-RestorePointState {
+    $Ui.RestorePointNote.Visibility = if ($Ui.RestorePointCheck.IsChecked) { 'Collapsed' } else { 'Visible' }
+}
+$Ui.RestorePointCheck.Add_Click({ Update-RestorePointState })
+Update-RestorePointState
+
 # --- Option checkboxes ---
 $CheckBoxes = @()
 foreach ($Group in $GroupOrder) {
@@ -1060,7 +1097,7 @@ $Ui.RecommendedButton.Add_Click({
     Update-RestartState
 })
 $Ui.SelectAllButton.Add_Click({
-    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $NotInSelectAll -notcontains $Cb.Tag.Name }
+    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $true }
     Update-RestartState
 })
 $Ui.ClearButton.Add_Click({
@@ -1247,10 +1284,15 @@ function Stop-FixUpProcess {
 
 function Start-FixUp {
     $Selected = Get-SelectedOptions
-    $Planned = @(Get-PlannedSteps (@($Selected | ForEach-Object { $_.Name }) + @('Unattended', 'SkipInteractive')))
+    $NoRestorePoint = -not $Ui.RestorePointCheck.IsChecked
+    $Switches = @($Selected | ForEach-Object { $_.Name })
+    if ($NoRestorePoint) { $Switches += 'SkipRestorePoint' }
+    $Planned = @(Get-PlannedSteps ($Switches + @('Unattended', 'SkipInteractive')))
 
     $Summary = if ($Selected) { "Optional fixes:`n" + (($Selected | ForEach-Object { "  - $($_.Label)" }) -join "`n") } else { 'No optional fixes selected (standard repairs only).' }
+    if ($NoRestorePoint) { $Summary += "`n`nNo restore point will be made." }
     $Cautions = @($Selected | Where-Object { $_.Caution } | ForEach-Object { "  - $($_.Caution)" })
+    if ($NoRestorePoint) { $Cautions += "  - $RestorePointCaution" }
     $CautionText = if ($Cautions) { "`n`nPlease note:`n" + ($Cautions -join "`n") } else { '' }
     $StepCountText = if ($Planned.Count) { "That is $($Planned.Count) steps, which " } else { 'This ' }
     $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first.`n`nStart now?" -Buttons YesNo -Icon Question
@@ -1266,7 +1308,7 @@ function Start-FixUp {
     $script:StartTime = Get-Date
 
     $ArgList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$MainScript`"", '-Unattended', '-SkipInteractive')
-    $ArgList += $Selected | ForEach-Object { "-$($_.Name)" }
+    $ArgList += $Switches | ForEach-Object { "-$_" }
 
     # Run the fix-up script in the same PowerShell as this window (7 if installed, otherwise 5.1).
     $Psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -2143,7 +2185,7 @@ $DefaultStepInfo = @(
        Why = 'Until that is done, programs built on .NET start slowly, and the "Native Image Generator" keeps the processor busy in the background.' }
     @{ Match = '^Checking whether the Windows drive needs a disk check'; What = 'Checks whether Windows has found damage to the file system on the Windows drive, and if so schedules a disk check (CHKDSK) for the next restart.'
        Why = 'That kind of damage can only be repaired while Windows is not running. The check is only scheduled when it is needed, because it can take a long time.' }
-    @{ Match = '^Clearing Windows Search Index'; What = 'Deletes the Windows Search index so that Windows builds it again.'
+    @{ Match = '^Rebuilding the Windows Search index'; What = 'Has Windows Search remove its index and build a new one, the same way Windows resets it.'
        Why = 'A damaged index makes searching from the Start menu and File Explorer slow, incomplete or broken. It rebuilds in the background over the next few hours.' }
     @{ Match = '^Looking for recent crashes'; What = 'Looks at recent blue screens, programs that crashed and devices with problems.'
        Why = 'These usually need a different fix (a driver update, or a failing device), so they are listed in the summary at the end.' }
@@ -2809,9 +2851,11 @@ function Write-ViewHeader {
     Write-Rule
 }
 
-# The optional fixes as a numbered list, grouped like the GUI. Returns the names of the ones switched on.
+# The optional fixes as a numbered list, grouped like the GUI, and the restore point setting on its own line
+# (R). Returns the names of the fixes switched on, plus SkipRestorePoint when the restore point is off.
 function Read-OptionMenu([object[]]$MenuOptions) {
     $Ordered = @($MenuOptions | Sort-Object { [array]::IndexOf($GroupOrder, $_.Group) }, { $_.Order })
+    $RestorePoint = -not $SkipRestorePoint
     $SafeMode = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).BootupState -like 'Fail*'
     while ($true) {
         Clear-Host
@@ -2838,11 +2882,22 @@ function Read-OptionMenu([object[]]$MenuOptions) {
             }
         }
         Write-Host ''
-        Write-Wrapped '  ' Gray 'Type numbers to switch options on or off (for example 1,3), A for all, N for none, or press Enter to start.' DarkGray
+        Write-Host '  Before the repairs' -ForegroundColor White
+        if ($RestorePoint) {
+            Write-Host '     R  [x] ' -ForegroundColor Green -NoNewline
+            Write-Host $RestorePointLabel -ForegroundColor Green
+        } else {
+            Write-Host '     R  [ ] ' -ForegroundColor DarkGray -NoNewline
+            Write-Host $RestorePointLabel
+            Write-Wrapped '            ' Yellow $RestorePointCaution DarkYellow
+        }
+        Write-Host ''
+        Write-Wrapped '  ' Gray 'Type numbers to switch options on or off (for example 1,3), A for all, N for none, R for the restore point, or press Enter to start.' DarkGray
         $Selection = Read-Host '  Choice'
         if ([string]::IsNullOrWhiteSpace($Selection)) { break }
         foreach ($Item in ($Selection -split '[,\s]+' | Where-Object { $_ })) {
-            if ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { $Option.Selected = $NotInSelectAll -notcontains $Option.Name } }
+            if ($Item -match '^r$') { $RestorePoint = -not $RestorePoint }
+            elseif ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { $Option.Selected = $true } }
             elseif ($Item -match '^(n|none)$') { foreach ($Option in $Ordered) { $Option.Selected = $false } }
             elseif ($Item -match '^(\d+)-(\d+)$') {
                 foreach ($Index in ([int]$Matches[1])..([int]$Matches[2])) { if ($Index -ge 1 -and $Index -le $Ordered.Count) { $Ordered[$Index - 1].Selected = -not $Ordered[$Index - 1].Selected } }
@@ -2850,7 +2905,7 @@ function Read-OptionMenu([object[]]$MenuOptions) {
             elseif ($Item -match '^\d+$' -and [int]$Item -ge 1 -and [int]$Item -le $Ordered.Count) { $Ordered[[int]$Item - 1].Selected = -not $Ordered[[int]$Item - 1].Selected }
         }
     }
-    return @($Ordered | Where-Object Selected | ForEach-Object Name)
+    return @($Ordered | Where-Object Selected | ForEach-Object Name) + @(if (-not $RestorePoint) { 'SkipRestorePoint' })
 }
 
 # The switches that have a HelpMessage are the optional fixes (in param() order).
@@ -2871,7 +2926,7 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
     $Chosen = @($PSBoundParameters.Keys)
     if (-not $Unattended -and -not $SkipInteractive) {
         $Picked = @(Read-OptionMenu $MenuOptions)
-        $Chosen = @($Chosen | Where-Object { $MenuOptions.Name -notcontains $_ }) + $Picked
+        $Chosen = @($Chosen | Where-Object { $MenuOptions.Name -notcontains $_ -and $_ -ne 'SkipRestorePoint' }) + $Picked
     }
     $On = if ($Chosen -contains 'All') { @($MenuOptions.Name) + $Chosen } else { $Chosen }
 
@@ -2880,6 +2935,7 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
     $Labels = @($MenuOptions | Where-Object { $On -contains $_.Name } | ForEach-Object Label)
     if ($Labels) { Write-Wrapped '  Optional fixes: ' DarkGray ($Labels -join ', ') DarkGray }
     else { Write-Host '  Standard repairs only (no optional fixes).' -ForegroundColor DarkGray }
+    if ($On -contains 'SkipRestorePoint') { Write-Host '  No restore point will be made.' -ForegroundColor DarkYellow }
 
     # --- A restart Windows is already waiting for: offer it first ---
     $PendingReasons = @(Get-PendingRestartReason)
@@ -3295,7 +3351,7 @@ $Interactive = -not $Unattended -and -not [Console]::IsOutputRedirected
 # The text menu, when the console view could not start (for example when this script was pasted into a window).
 if ($Interactive -and -not $SkipInteractive) {
     $Picked = @(Read-OptionMenu $MenuOptions)
-    foreach ($Option in $MenuOptions) {
+    foreach ($Option in @($MenuOptions) + @([PSCustomObject]@{ Name = 'SkipRestorePoint' })) {
         $IsOn = $Picked -contains $Option.Name
         Set-Variable -Name $Option.Name -Value ([switch]$IsOn)
         if ($IsOn) { $PSBoundParameters[$Option.Name] = $true } elseif ($PSBoundParameters.ContainsKey($Option.Name)) { [void]$PSBoundParameters.Remove($Option.Name) }
@@ -3304,7 +3360,7 @@ if ($Interactive -and -not $SkipInteractive) {
 
 # -All switches on every optional fix.
 if ($All) {
-    $AllOn = @($MenuOptions | Where-Object { $NotInSelectAll -notcontains $_.Name })
+    $AllOn = @($MenuOptions)
     foreach ($Option in $AllOn) { Set-Variable -Name $Option.Name -Value ([switch]$true) }
     Write-Host "All optional fixes are switched on: $(($AllOn | ForEach-Object Name) -join ', ')"
 } elseif ($PSBoundParameters.Count -gt 0) {
@@ -5002,42 +5058,31 @@ if ($RunDiskOptimization) {
     }
 }
 
-# Clear Windows Search Index
-Invoke-Task -Description 'Clearing Windows Search Index...' -ScriptBlock {
+# Rebuild the Windows Search index the way Windows itself does: with SetupCompletedSuccessfully set to 0, the
+# Search service removes its old index and creates a new one when it starts. (Deleting Windows.db while the
+# service was stopped made its next start fail with 0x80040D06, which Windows records as a crash.)
+Invoke-Task -Description 'Rebuilding the Windows Search index...' -ScriptBlock {
+    $Service = Get-Service -Name WSearch -ErrorAction SilentlyContinue
+    if (-not $Service) { Write-HostTimestamp 'Windows Search is not installed. Skipping.'; return }
     try {
-        Write-HostTimestamp 'Stopping and disabling the Windows Search service to rebuild the index...'
-        Set-Service -Name WSearch -StartupType Disabled -ErrorAction Stop
+        Write-HostTimestamp 'Stopping Windows Search...'
         Stop-Service -Name WSearch -Force -ErrorAction Stop
-
-        $SearchDbPath = "$env:ProgramData\Microsoft\Search\Data\Applications\Windows"
-        $DbFile = Join-Path -Path $SearchDbPath -ChildPath 'Windows.db'
-        $GatherDbFile = Join-Path -Path $SearchDbPath -ChildPath 'Windows-gather.db'
-
-        Write-HostTimestamp 'Deleting Windows Search database files...'
-        Remove-Item -Path $DbFile -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path $GatherDbFile -Force -ErrorAction SilentlyContinue
-
-        Write-HostTimestamp 'Setting Windows Search service to Automatic and starting it...'
-        Set-Service -Name WSearch -StartupType Automatic -ErrorAction Stop
-        # Attempt to start the service multiple times if it fails initially
-        $maxRetries = 5
-        $retryCount = 0
-        while ((Get-Service -Name WSearch).Status -ne 'Running' -and $retryCount -lt $maxRetries) {
-            $retryCount++
-            Write-HostTimestamp "Attempting to start Windows Search service (Attempt $retryCount/$maxRetries)..."
-            Start-Service -Name WSearch -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-            Start-Sleep -Seconds 10
+        $Service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+        Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Search' -Name SetupCompletedSuccessfully -Value 0 -Type DWord -ErrorAction Stop
+        if ("$($Service.StartType)" -eq 'Disabled') {
+            # Windows' normal setting for it: Automatic (Delayed Start).
+            & sc.exe config WSearch start= delayed-auto | Out-Null
+            Add-Finding Note 'Turned Windows Search back on (it was disabled), so searching from the Start menu and File Explorer works properly.'
         }
-        if ((Get-Service -Name WSearch).Status -ne 'Running') {
-            throw "Failed to start Windows Search service after $maxRetries attempts."
-        }
-        Write-HostTimestamp 'Windows Search index will be rebuilt in the background.'
+        Write-HostTimestamp 'Starting Windows Search. It removes the old index and builds a new one...'
+        Start-Service -Name WSearch -ErrorAction Stop
+        $Service.WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+        Write-HostTimestamp 'Windows Search is building the new index in the background (this can take a few hours).'
     }
     catch {
-        Write-HostTimestamp "Could not reset the Windows Search Index. The service may not be installed or is in a bad state. Error: $($_.Exception.Message)" -ForegroundColor Red
+        Write-HostTimestamp "Could not rebuild the Windows Search index: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
-
 # Blue screens, sudden power losses and devices with driver problems: things worth knowing about that SFC and DISM do not fix.
 Invoke-Task -Description 'Looking for recent crashes and device problems...' -ScriptBlock {
     # Let Windows find devices whose drivers did not load and try them again.
