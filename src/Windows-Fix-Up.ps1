@@ -64,7 +64,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.9'
+$ScriptVersion = '2026.12.19.10'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -374,19 +374,17 @@ if ($GuiMode) {
 $CurrentExe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $IsCore = $IsPwsh
 
-# Returns the PowerShell to run in: PowerShell 7 or newer if installed, otherwise Windows PowerShell 5.1.
+# Returns the PowerShell to run in: PowerShell 7 or newer if installed in Program Files, otherwise Windows
+# PowerShell 5.1. PATH is not searched: the chosen PowerShell gets administrator rights, and PATH can name folders
+# the user can write to (the Store's pwsh.exe alias, for one, is in %LOCALAPPDATA%).
 function Get-PreferredPowerShell {
     if ($UseWindowsPowerShell) { return $WinPowerShellExe }
     $Candidates = @()
     foreach ($Root in @($env:ProgramFiles, ${env:ProgramW6432})) {
         if ($Root) { $Candidates += Join-Path $Root 'PowerShell\7\pwsh.exe' }
     }
-    $OnPath = Get-Command -Name pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($OnPath) { $Candidates += $OnPath.Source }
     foreach ($Path in $Candidates) {
         if (-not (Test-Path -LiteralPath $Path)) { continue }
-        # Store installs are app-execution aliases with no version info; the Store only ships 7 and newer.
-        if ($Path -like '*\WindowsApps\*') { return $Path }
         try { if ((Get-Item -LiteralPath $Path).VersionInfo.FileMajorPart -ge 7) { return $Path } } catch { }
     }
     return $WinPowerShellExe
@@ -394,7 +392,10 @@ function Get-PreferredPowerShell {
 
 # "conhost --headless" (Windows 10 1809 and later) runs a console program with no window at all. Started directly,
 # PowerShell's window flashes before -WindowStyle Hidden takes effect, and Windows Terminal (the default terminal on
-# Windows 11) ignores it, leaving a window open behind the permission prompt. Returns conhost's path, or $null.
+# Windows 11) ignores it, leaving a window open. Returns conhost's path, or $null.
+# Used only for starts that need no permission prompt: malware uses "conhost --headless" to hide PowerShell, so
+# security software may watch for it, and the prompt should name PowerShell, the program that really gets the rights.
+# The elevated copy starts with -WindowStyle Hidden; its console window may flash briefly.
 function Get-HeadlessHost {
     $Conhost = Join-Path $env:windir 'System32\conhost.exe'
     $Build = 0
@@ -408,7 +409,7 @@ function Start-Relaunch {
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
-    $Headless = Get-HeadlessHost
+    $Headless = if (-not $Elevate) { Get-HeadlessHost }
     if ($Headless) { $StartArgs.FilePath = $Headless; $StartArgs.ArgumentList = @('--headless', "`"$Exe`"") + $RelaunchArgs }
     if ($Elevate) { $StartArgs.Verb = 'RunAs' }
     Start-Process @StartArgs
@@ -474,9 +475,8 @@ function New-HolidayIcon { return New-AppIcon -Glyph ([string][char]0x2744) -Fon
 
 # --- Asking for administrator rights, explained ---
 # A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
-# Continue before Windows shows its permission prompt. The prompt names PowerShell (or Console Window Host, when
-# started without a window), not Windows Fix-Up, so the window says that too. If the prompt is declined it offers
-# to ask again instead of quietly closing.
+# Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
+# window says that too. If the prompt is declined it offers to ask again instead of quietly closing.
 # $Relaunch starts the elevated copy (throws if the prompt is declined).
 function Request-Elevation([scriptblock]$Relaunch) {
     [xml]$PermissionXaml = @'
@@ -514,10 +514,6 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $Perm.Icon = if ((Get-Date).Month -eq 12) { New-HolidayIcon } else { New-AppIcon }
     $El = @{}
     foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
-    # Started without a window (see Get-HeadlessHost), the prompt names Console Window Host instead of PowerShell.
-    if (Get-HeadlessHost) {
-        $El.PermHint.Text = $El.PermHint.Text.Replace('It names PowerShell: that is the program Windows Fix-Up runs in.', 'It names Console Window Host, a part of Windows (Verified publisher: Microsoft Windows): that is how Windows Fix-Up starts without a black window.')
-    }
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
     $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
@@ -3242,7 +3238,12 @@ function Invoke-WindowsPowerShell {
         Write-HostTimestamp 'Windows PowerShell 5.1 was not found. Running this step in PowerShell 7 instead.' -ForegroundColor Yellow
         & $ScriptBlock; return
     }
-    $StepScript = Join-Path ([IO.Path]::GetTempPath()) "Windows-Fix-Up_step_$([guid]::NewGuid().ToString('N')).ps1"
+    # In the Windows Temp folder when running as administrator: a file an administrator creates there cannot be
+    # changed by a standard user, unlike one in the user's own Temp folder.
+    $TempFolder = [IO.Path]::GetTempPath()
+    $Elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($Elevated -and (Test-Path -LiteralPath "$env:windir\Temp")) { $TempFolder = "$env:windir\Temp" }
+    $StepScript = Join-Path $TempFolder "Windows-Fix-Up_step_$([guid]::NewGuid().ToString('N')).ps1"
     $Body = @(
         "`$ProgressPreference = 'SilentlyContinue'"
         "function Get-TimeStamp {$(${function:Get-TimeStamp})}"

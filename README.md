@@ -10,7 +10,7 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 No PowerShell knowledge needed.
 
 1.  **Download:** Open [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/blob/main/Windows-Fix-Up.bat) and click the **Download raw file** button (the downward arrow ⤓ at the top right of the file). It's one file with everything inside; you don't need anything else from this page.
-2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder. A small window explains why it needs administrator rights: click **Continue**, then **Yes** on the Windows permission prompt. (The prompt names *Console Window Host*, the part of Windows that starts it without a black window, or *PowerShell* on older versions of Windows 10.)
+2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder. A small window explains why it needs administrator rights: click **Continue**, then **Yes** on the Windows permission prompt. (The prompt names *PowerShell*, the program Windows Fix-Up runs in.)
 3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
 
 <p align="center">

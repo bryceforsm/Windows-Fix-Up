@@ -60,11 +60,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
-:: Use PowerShell 7 if it is installed, otherwise Windows PowerShell 5.1 (built into Windows).
+:: Use PowerShell 7 if it is installed in Program Files, otherwise Windows PowerShell 5.1 (built into Windows).
+:: PATH is not searched: this PowerShell gets administrator rights, and PATH can name folders anyone can write to.
 set "PS_EXE="
 if exist "%ProgramW6432%\PowerShell\7\pwsh.exe" set "PS_EXE=%ProgramW6432%\PowerShell\7\pwsh.exe"
 if not defined PS_EXE if exist "%ProgramFiles%\PowerShell\7\pwsh.exe" set "PS_EXE=%ProgramFiles%\PowerShell\7\pwsh.exe"
-if not defined PS_EXE for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if not defined PS_EXE set "PS_EXE=%%P"
 if not defined PS_EXE set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 :: No arguments: open the GUI without a console window (it asks for admin rights itself).
