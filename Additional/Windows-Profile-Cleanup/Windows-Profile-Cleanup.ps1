@@ -114,7 +114,7 @@ param(
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.1'
+$ScriptVersion = '2026.12.19.2'
 
 #region ============================ Shared ============================
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -1077,19 +1077,19 @@ namespace ProfileCleanupGui {
           <TextBlock Text="&#xE716;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White" Margin="0,2,0,0"
                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
-        <StackPanel DockPanel.Dock="Right" VerticalAlignment="Top">
-          <Border HorizontalAlignment="Right" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+        <!-- The version, GitHub link and engine badge share the title's line, so the subtitle below gets the full width. -->
+        <Grid VerticalAlignment="Center">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <TextBlock Grid.Row="0" Grid.Column="0" Text="Windows Profile Cleanup" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
+          <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+            <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12"><Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up/tree/main/Additional/Windows-Profile-Cleanup" Foreground="#DCEBFA" ToolTip="Open Windows Profile Cleanup on GitHub">GitHub</Hyperlink></TextBlock>
+            <Border VerticalAlignment="Center" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
             <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
           </Border>
-          <TextBlock HorizontalAlignment="Right" Margin="0,10,2,0" FontSize="11">
-            <Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up/tree/main/Additional/Windows-Profile-Cleanup" Foreground="#DCEBFA"
-                       ToolTip="Open Windows Profile Cleanup on GitHub">github.com/bryceforsm/Windows-Fix-Up</Hyperlink>
-          </TextBlock>
-        </StackPanel>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock Text="Windows Profile Cleanup" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
-          <TextBlock Text="Finds user profiles that have not been used in a while and removes the ones you choose." Foreground="#DCEBFA" Margin="0,2,0,0"/>
-        </StackPanel>
+          </StackPanel>
+          <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Finds user profiles that have not been used in a while and removes the ones you choose." Foreground="#DCEBFA" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+        </Grid>
       </DockPanel>
     </Border>
 

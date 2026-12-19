@@ -98,7 +98,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.1'
+$ScriptVersion = '2026.12.19.2'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -641,19 +641,19 @@ if (-not $Options) {
             <TextBlock x:Name="HeaderIcon" Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
-          <StackPanel DockPanel.Dock="Right" VerticalAlignment="Top">
-            <Border HorizontalAlignment="Right" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+          <!-- The version, GitHub link and engine badge share the title's line, so the subtitle below gets the full width. -->
+          <Grid VerticalAlignment="Center">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
+            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+              <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12"><Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up" Foreground="#DCEBFA" ToolTip="Open the Windows Fix-Up page on GitHub">GitHub</Hyperlink></TextBlock>
+              <Border VerticalAlignment="Center" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
               <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
             </Border>
-            <TextBlock HorizontalAlignment="Right" Margin="0,10,2,0" FontSize="11">
-              <Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up" Foreground="#DCEBFA"
-                         ToolTip="Open the Windows Fix-Up page on GitHub">github.com/bryceforsm/Windows-Fix-Up</Hyperlink>
-            </TextBlock>
-          </StackPanel>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
-            <TextBlock x:Name="HeaderSubtitle" Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0"/>
-          </StackPanel>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="HeaderSubtitle" Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+          </Grid>
         </DockPanel>
       </Grid>
     </Border>
