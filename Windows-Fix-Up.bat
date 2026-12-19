@@ -1536,11 +1536,43 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
         Write-HostTimestamp "Could not find or manage the WMI service (winmgmt). WMI checks might fail." -ForegroundColor Red
     }
 
+    # "winmgmt /resetrepository" needs the WMI service stopped, and Windows refuses to stop it while services
+    # that depend on it are running (error 0x8007041B), for example Hyper-V (vmms), Internet Connection
+    # Sharing, IP Helper or management agents. So: stop those with it, reset, then start again whatever was
+    # running. A program can restart WMI the moment it stops, so it is tried a few times.
+    function Reset-WmiRepository {
+        $Running = @()
+        try { $Running = @((Get-Service -Name winmgmt -ErrorAction Stop).DependentServices | Where-Object Status -eq 'Running') } catch { }
+        if ($Running) { Write-HostTimestamp "Stopping the services that depend on WMI (started again afterwards): $(($Running | ForEach-Object Name) -join ', ')" }
+        $Reset = $false
+        for ($Try = 1; $Try -le 3 -and -not $Reset; $Try++) {
+            try { Stop-Service -Name winmgmt -Force -ErrorAction Stop }
+            catch { Write-HostTimestamp "Could not stop the WMI service: $($_.Exception.Message)" -ForegroundColor Yellow }
+            $Output = (& winmgmt.exe /resetrepository 2>&1 | Out-String).Trim()
+            $Code = $LASTEXITCODE
+            if ($Output) { Write-Host $Output }
+            if ($Code -eq 0) { $Reset = $true }
+            else {
+                Write-HostTimestamp "Resetting the WMI repository failed (attempt $Try of 3, exit code $Code)." -ForegroundColor Yellow
+                if ($Try -lt 3) { Start-Sleep -Seconds 3 }
+            }
+        }
+        try { Start-Service -Name winmgmt -ErrorAction Stop } catch { Write-HostTimestamp "Could not start the WMI service again: $($_.Exception.Message)" -ForegroundColor Red }
+        foreach ($Service in $Running) {
+            try { Start-Service -Name $Service.Name -ErrorAction Stop }
+            catch { Add-Finding Warning "The service '$($Service.DisplayName)' ($($Service.Name)) was stopped to reset WMI and did not start again: $($_.Exception.Message). A restart starts it." }
+        }
+        if (-not $Reset) {
+            Add-Finding Problem "The WMI repository could not be reset ($Output). Restart the computer and run Windows Fix-Up again with 'Force a WMI rebuild'."
+        }
+        return $Reset
+    }
+
     function Start-BuildWMI {
         Write-Host "Rebuilding WMI repository."
         $mofcompPath = "$System32Path\wbem\mofcomp.exe"
         if (Test-Path $mofcompPath) {
-            winmgmt.exe /resetrepository
+            if (-not (Reset-WmiRepository)) { return }
             Write-HostTimestamp "WMI repository is rebuilding. This can take some time."
             Get-ChildItem "$System32Path\wbem\*.mof" -File | Where-Object { $_.Name -notmatch 'uninstall|remove' } | ForEach-Object {
                 Write-Host "Processing $($_.FullName)"
@@ -1550,7 +1582,13 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
                 Write-Host "Processing $($_.FullName)"
                 Start-Process -FilePath $mofcompPath -ArgumentList $_.FullName -Wait -WindowStyle Hidden
             }
-            Write-HostTimestamp "WMI repository has been rebuilt."
+            $Check = (& winmgmt.exe /verifyrepository 2>&1 | Out-String).Trim()
+            if ($Check -match 'is consistent') {
+                Write-HostTimestamp "WMI repository has been rebuilt and is consistent."
+                Add-Finding OK 'The WMI repository was rebuilt.'
+            } else {
+                Add-Finding Problem "The WMI repository was reset, but the check afterwards says: $Check. Restart and run Windows Fix-Up again."
+            }
         }
         else {
             Write-Host "Unable to start WMI repository reset. Missing mofcomp.exe." -ForegroundColor Red
