@@ -327,7 +327,7 @@ if (-not $Options) {
     </Grid.RowDefinitions>
 
     <!-- Header -->
-    <Border Grid.Row="0" Padding="24,18">
+    <Border x:Name="HeaderBorder" Grid.Row="0" Padding="24,18">
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
           <GradientStop Color="#0B3A82" Offset="0"/>
@@ -335,19 +335,23 @@ if (-not $Options) {
           <GradientStop Color="#1A9BE8" Offset="1"/>
         </LinearGradientBrush>
       </Border.Background>
-      <DockPanel>
-        <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
-          <TextBlock Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
-                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Border>
-        <Border DockPanel.Dock="Right" VerticalAlignment="Top" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
-          <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
-        </Border>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
-          <TextBlock Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0"/>
-        </StackPanel>
-      </DockPanel>
+      <Grid>
+        <!-- Falling snow in December (see the Christmas theme below); behind the text, never in the way of clicks -->
+        <Canvas x:Name="HeaderSnow" Margin="-24,-18" ClipToBounds="True" IsHitTestVisible="False" Visibility="Collapsed"/>
+        <DockPanel>
+          <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
+            <TextBlock x:Name="HeaderIcon" Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <Border DockPanel.Dock="Right" VerticalAlignment="Top" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+            <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
+            <TextBlock x:Name="HeaderSubtitle" Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0"/>
+          </StackPanel>
+        </DockPanel>
+      </Grid>
     </Border>
 
     <!-- Setup view -->
@@ -483,6 +487,54 @@ foreach ($Node in $Xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
 
 $BrushConverter = New-Object System.Windows.Media.BrushConverter
 function New-Brush([string]$Color) { return $BrushConverter.ConvertFromString($Color) }
+
+# --- Christmas theme, all of December ---
+# December is the official date of me helping my family fix their Windows, so the window dresses up for it:
+# a red and green header, a snowflake instead of the wrench, and a little snow falling behind the title.
+# Only the header changes; buttons and the green/amber/red status colors stay as they are.
+if ((Get-Date).Month -eq 12) {
+    $Festive = New-Object System.Windows.Media.LinearGradientBrush
+    $Festive.StartPoint = New-Object System.Windows.Point 0, 0
+    $Festive.EndPoint = New-Object System.Windows.Point 1, 1
+    foreach ($Stop in @(@('#7A1414', 0.0), @('#B3261E', 0.5), @('#1E6B3A', 1.0))) {
+        $Festive.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($Stop[0])), $Stop[1]))
+    }
+    $Ui.HeaderBorder.Background = $Festive
+    $Ui.HeaderIcon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe UI Symbol'
+    $Ui.HeaderIcon.Text = [string][char]0x2744   # snowflake
+    $Ui.HeaderSubtitle.Text = 'Repairs the most common Windows problems in one go. Merry Christmas!'
+    $Ui.HeaderSubtitle.Foreground = New-Brush '#FDECEC'
+
+    # Snow: small flakes falling at their own speed and drifting a little, forever. Spread over the whole
+    # screen width, so a wider window still has snow. Low frame rate: it is decoration, not worth CPU.
+    $Ui.HeaderSnow.Visibility = 'Visible'
+    $Ui.HeaderSnow.Add_Loaded({
+        $Canvas = $Ui.HeaderSnow
+        $Random = New-Object System.Random
+        $Width = [Math]::Max([System.Windows.SystemParameters]::PrimaryScreenWidth, $Canvas.ActualWidth)
+        $Height = [Math]::Max($Canvas.ActualHeight, 90)
+        for ($i = 0; $i -lt 45; $i++) {
+            $Flake = New-Object System.Windows.Shapes.Ellipse
+            $Flake.Width = $Flake.Height = 2 + $Random.NextDouble() * 3.5
+            $Flake.Fill = [System.Windows.Media.Brushes]::White
+            $Flake.Opacity = 0.35 + $Random.NextDouble() * 0.5
+            $Left = $Random.NextDouble() * $Width
+            [System.Windows.Controls.Canvas]::SetLeft($Flake, $Left)
+            [System.Windows.Controls.Canvas]::SetTop($Flake, -10)
+            [void]$Canvas.Children.Add($Flake)
+
+            $Fall = New-Object System.Windows.Media.Animation.DoubleAnimation -10, ($Height + 10), ([TimeSpan]::FromSeconds(4 + $Random.NextDouble() * 6))
+            $Fall.BeginTime = [TimeSpan]::FromSeconds($Random.NextDouble() * 8)
+            $Fall.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+            $Drift = New-Object System.Windows.Media.Animation.DoubleAnimation $Left, ($Left + 8 + $Random.NextDouble() * 14), ([TimeSpan]::FromSeconds(2 + $Random.NextDouble() * 3))
+            $Drift.AutoReverse = $true
+            $Drift.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+            foreach ($Animation in $Fall, $Drift) { [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($Animation, 30) }
+            $Flake.BeginAnimation([System.Windows.Controls.Canvas]::TopProperty, $Fall)
+            $Flake.BeginAnimation([System.Windows.Controls.Canvas]::LeftProperty, $Drift)
+        }
+    })
+}
 
 # --- System summary and warnings ---
 $Os = Get-CimInstance -ClassName Win32_OperatingSystem
