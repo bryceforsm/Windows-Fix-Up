@@ -285,6 +285,89 @@ function Show-Message {
     return [System.Windows.MessageBox]::Show($Text, 'Windows Fix-Up', $Buttons, $Icon)
 }
 
+# --- Asking for administrator rights, explained ---
+# A small window says why before Windows shows its permission prompt, and stays visible (dimmed) behind it.
+# The prompt names PowerShell, not Windows Fix-Up, so the window says that too. If the prompt is declined it
+# offers to ask again instead of quietly closing. $Relaunch starts the elevated copy (throws if declined).
+function Request-Elevation([scriptblock]$Relaunch) {
+    [xml]$PermissionXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up" Width="500" SizeToContent="Height" WindowStartupLocation="CenterScreen"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" Topmost="True"
+        FontFamily="Segoe UI" FontSize="13">
+  <Border Margin="18" CornerRadius="10" Background="White" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
+    </Border.Effect>
+    <DockPanel>
+      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#0067C0" VerticalAlignment="Top" Margin="0,2,16,0">
+        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="White"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <StackPanel>
+        <TextBlock x:Name="PermTitle" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
+        <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
+                   Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
+        <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
+                   Text="Windows will now ask &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes to continue. If it asks for a password, an administrator of this computer needs to type it."/>
+        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0" Visibility="Collapsed">
+          <Button x:Name="PermClose" Content="Close" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
+          <Button x:Name="PermRetry" Content="Ask again" Padding="16,6" MinWidth="96" IsDefault="True"
+                  Background="#0067C0" Foreground="White" BorderBrush="#0067C0"/>
+        </StackPanel>
+      </StackPanel>
+    </DockPanel>
+  </Border>
+</Window>
+'@
+    $Perm = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $PermissionXaml))
+    $El = @{}
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    $State = @{ Choice = $null; Frame = $null }
+    $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
+    $El.PermRetry.Add_Click({ $State.Choice = 'Retry'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $El.PermClose.Add_Click({ $State.Choice = 'Close'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $Perm.Add_Closed({ if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $Perm.Show()
+    # Draw it now, and leave a moment to read it before Windows dims the screen for its prompt.
+    $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
+    Start-Sleep -Milliseconds 900
+
+    while ($true) {
+        try {
+            & $Relaunch
+            break
+        } catch {
+            $Inner = $_.Exception
+            while ($Inner.InnerException) { $Inner = $Inner.InnerException }
+            $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
+            $El.PermIcon.Text = [string][char]0xE7BA # Warning
+            $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString('#B54708'))
+            if ($Declined) {
+                $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
+                $El.PermBody.Text = 'Without administrator rights it can''t repair anything, and nothing has been changed.'
+                $El.PermHint.Text = 'Click Ask again and choose Yes on the Windows prompt. If you don''t know the administrator password, ask the person who set up this computer.'
+            } else {
+                $El.PermTitle.Text = 'Windows Fix-Up could not ask for permission'
+                $El.PermBody.Text = $Inner.Message
+                $El.PermHint.Text = 'Click Ask again to try once more.'
+            }
+            $El.PermButtons.Visibility = 'Visible'
+            # Wait for a button (Escape or closing the window counts as Close).
+            $State.Choice = $null
+            $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
+            [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
+            $State.Frame = $null
+            if ($State.Choice -ne 'Retry') { break }
+            $El.PermButtons.Visibility = 'Collapsed'
+            $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
+            $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
+        }
+    }
+    try { $Perm.Close() } catch { }
+}
+
 # --- Elevation: relaunch as admin (STA is required for WPF) ---
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
 $IsSupportedEngine = (-not $IsCore -or $PSVersionTable.PSVersion.Major -ge 7) -and (-not $UseWindowsPowerShell -or -not $IsCore)
@@ -295,11 +378,11 @@ if (-not $IsAdmin -or -not $IsSta -or -not $IsSupportedEngine) {
     }
     # Stay in this PowerShell if it is a supported one; otherwise pick the best one installed.
     $Target = if ($IsSupportedEngine) { $CurrentExe } else { Get-PreferredPowerShell }
-    try {
-        Start-Relaunch -Exe $Target -Elevate:(-not $IsAdmin)
-    } catch {
-        Show-Message "Windows Fix-Up needs administrator rights to repair Windows.`n`nPlease run it again and click 'Yes' on the permission prompt." -Icon Warning | Out-Null
+    if ($IsAdmin) {
+        try { Start-Relaunch -Exe $Target } catch { Show-Message "Windows Fix-Up could not start.`n`n$($_.Exception.Message)" -Icon Error | Out-Null }
+        exit
     }
+    Request-Elevation { Start-Relaunch -Exe $Target -Elevate }
     exit
 }
 $EngineLabel = if ($IsCore) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
@@ -1229,15 +1312,34 @@ if ([int]($OsInfo).BuildNumber -lt 10240) {
 # Self-elevate the script if required
 if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] 'Administrator')) {
     if ([int](Get-CimInstance -Class Win32_OperatingSystem | Select-Object -ExpandProperty BuildNumber) -ge 6000) {
-        $ArgumentList = @("-File", "`"$($MyInvocation.MyCommand.Path)`"")
+        $ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($MyInvocation.MyCommand.Path)`"")
         # Re-add any passed parameters
         foreach ($Parameter in $PSBoundParameters.Keys) {
             $ArgumentList += "-$Parameter"
         }
 
-        # Relaunch in the same PowerShell (7 or 5.1) that is running now
-        Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Verb Runas -ArgumentList $ArgumentList
-        exit
+        # Say why before Windows asks; ask again if the prompt is declined. Relaunches in the same PowerShell
+        # (7 or 5.1) that is running now, in a new window.
+        Write-Host ''
+        Write-Host '  Windows Fix-Up needs your permission' -ForegroundColor Cyan
+        Write-Host '  To repair Windows it fixes system files, services and settings, which only an administrator can change.'
+        Write-Host '  Windows will now ask "Do you want to allow this app to make changes to your device?" It names'
+        Write-Host '  PowerShell: that is the program Windows Fix-Up runs in. Click Yes to continue.' -ForegroundColor Gray
+        Write-Host ''
+        Start-Sleep -Milliseconds 900
+        while ($true) {
+            try {
+                Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Verb RunAs -ArgumentList $ArgumentList -ErrorAction Stop
+                Write-Host '  Windows Fix-Up continues in the new administrator window.' -ForegroundColor Green
+                Start-Sleep -Seconds 2
+                exit
+            } catch {
+                Write-Host '  Windows Fix-Up can''t repair anything without administrator rights. Nothing has been changed.' -ForegroundColor Yellow
+                if ($Unattended) { exit 1 }
+                $Answer = Read-Host '  Press Enter to ask again, or type Q to quit'
+                if ($Answer -match '^\s*q') { exit 1 }
+            }
+        }
     }
 }
 
