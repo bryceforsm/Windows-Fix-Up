@@ -106,7 +106,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.5'
+$ScriptVersion = '2026.12.19.6'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -1544,6 +1544,19 @@ function Format-Age([datetime]$When) {
 function Get-Events([hashtable]$Filter, [int]$Max = 500) { return @(Get-WinEvent -FilterHashtable $Filter -MaxEvents $Max -ErrorAction SilentlyContinue) }
 function Get-TopList($Groups, [int]$First = 6) { return (($Groups | Sort-Object Count -Descending | Select-Object -First $First | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ') }
 $Since30 = (Get-Date).AddDays(-30); $Since14 = (Get-Date).AddDays(-14); $Since7 = (Get-Date).AddDays(-7)
+# Windows Fix-Up's own runs (written by Save-RunTime). A run without an end (stopped, or still running) counts for 4 hours.
+$FixUpRuns = @(Get-Content -LiteralPath (Join-Path $env:ProgramData 'Windows-Fix-Up\Fix-Up-runs.txt') -ErrorAction SilentlyContinue | ForEach-Object {
+    $Parts = "$_" -split "`t"
+    try {
+        $Start = [datetime]::ParseExact($Parts[0], 's', [Globalization.CultureInfo]::InvariantCulture)
+        $End = if ($Parts.Count -gt 1 -and $Parts[1]) { [datetime]::ParseExact($Parts[1], 's', [Globalization.CultureInfo]::InvariantCulture) } else { $Start.AddHours(4) }
+        [PSCustomObject]@{ Start = $Start; End = $End.AddMinutes(2) }
+    } catch { }
+})
+function Test-DuringFixUp([datetime]$When) {
+    foreach ($Run in $FixUpRuns) { if ($When -ge $Run.Start -and $When -le $Run.End) { return $true } }
+    return $false
+}
 
 # ---------------------------------------------------------------------------
 Start-Section 'Computer and Windows'
@@ -1862,9 +1875,13 @@ Invoke-Check 'Program crashes (7 days)' {
     if ($Hangs) { Add-Item 'Programs not responding (7 days)' (Get-TopList ($Hangs | Group-Object { "$($_.Properties[0].Value)" })) 'Note' }
 }
 Invoke-Check 'Services that crashed (7 days)' {
-    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since7 }
-    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' 'Background services that stopped unexpectedly. When Windows'' own services crash, damaged system files are a common cause (the standard repairs fix those).' }
-    else { Add-Item 'Services that crashed (7 days)' 'None' 'OK' }
+    $All = Get-Events @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since7 }
+    # Windows Fix-Up stops services such as Windows Search and the print spooler, and Windows records that as a crash.
+    $Ev = @($All | Where-Object { -not (Test-DuringFixUp $_.TimeCreated) })
+    $Skipped = $All.Count - $Ev.Count
+    $Note = if ($Skipped) { "$Skipped more while Windows Fix-Up was running are not counted: it stops services such as Windows Search on purpose." } else { '' }
+    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' ("Background services that stopped unexpectedly. When Windows' own services crash, damaged system files are a common cause (the standard repairs fix those). $Note") }
+    else { Add-Item 'Services that crashed (7 days)' 'None' 'OK' $Note }
 }
 Invoke-Check 'Memory test' {
     $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202 } 1
@@ -1898,7 +1915,22 @@ Invoke-Check 'Windows Update' {
         if ($Age -gt 60) { Add-Item 'Last update installed' "$($Ok[0].Date.ToString('d')) ($(Format-Age $Ok[0].Date))" 'Warning' 'Windows has not installed updates for a long time. "Reset Windows Update" and "Install all Windows Updates" can help.' }
         else { Add-Item 'Last update installed' "$($Ok[0].Date.ToString('d')) ($(Format-Age $Ok[0].Date))" 'OK' $Ok[0].Title }
     } else {
-        Add-Item 'Last update installed' 'None in the update history' 'Warning' 'Windows Update may not be working. "Reset Windows Update" and "Install all Windows Updates" can help.'
+        # Resetting Windows Update (Windows Fix-Up's "Reset Windows Update" too) clears its history, so look at
+        # Windows' list of installed updates and at the update log instead.
+        $Found = @()
+        $Hotfix = Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
+        if ($Hotfix) { $Found += [PSCustomObject]@{ Date = [datetime]$Hotfix.InstalledOn; Title = "$($Hotfix.HotFixID) ($($Hotfix.Description))" } }
+        $Installed = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19 } 300 |
+            Where-Object { "$($_.Properties[0].Value)" -notmatch 'Security Intelligence Update|Definition Update|KB2267602' -and "$($_.Properties[0].Value)" -notmatch '^[0-9A-Z]{12}-' } | Select-Object -First 1
+        if ($Installed) { $Found += [PSCustomObject]@{ Date = $Installed.TimeCreated; Title = "$($Installed.Properties[0].Value)" } }
+        $Newest = $Found | Sort-Object Date -Descending | Select-Object -First 1
+        if ($Newest) {
+            $Cleared = "Windows Update's own history is empty, which is normal after Windows Update has been reset; this comes from the list of installed updates. $($Newest.Title)"
+            if (((Get-Date) - $Newest.Date).TotalDays -gt 60) { Add-Item 'Last update installed' "$($Newest.Date.ToString('d')) ($(Format-Age $Newest.Date))" 'Warning' "Windows has not installed updates for a long time. $Cleared" }
+            else { Add-Item 'Last update installed' "$($Newest.Date.ToString('d')) ($(Format-Age $Newest.Date))" 'OK' $Cleared }
+        } else {
+            Add-Item 'Last update installed' 'None found' 'Warning' 'Windows Update may not be working. "Reset Windows Update" and "Install all Windows Updates" can help.'
+        }
     }
     $Failed = @($History | Where-Object { $_.Result -in 4, 5 -and $_.Date -gt $Since30 } | Sort-Object Date -Descending)
     if ($Failed) {
@@ -2955,6 +2987,21 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
 $LogFile = Join-Path -Path $PSScriptRoot -ChildPath "Windows-Fix-Up_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
 Start-Transcript -Path $LogFile | Out-Null
 Write-Host "Windows Fix-Up $ScriptVersion"
+
+# When each run started and ended, so System details can tell what Windows Fix-Up caused itself (it restarts
+# services such as Windows Search, and "Reset Windows Update" clears the update history) from real problems.
+# One "start<TAB>end" line per run (end empty while it runs), the last 20 runs.
+$RunsFile = Join-Path $env:ProgramData 'Windows-Fix-Up\Fix-Up-runs.txt'
+$RunStart = (Get-Date).ToString('s')
+function Save-RunTime([string]$End) {
+    try {
+        $Folder = Split-Path $RunsFile
+        if (-not (Test-Path -LiteralPath $Folder)) { New-Item -ItemType Directory -Path $Folder -Force | Out-Null }
+        $Lines = @(Get-Content -LiteralPath $RunsFile -ErrorAction SilentlyContinue | Where-Object { $_ -and -not $_.StartsWith("$RunStart`t") } | Select-Object -Last 19)
+        Set-Content -LiteralPath $RunsFile -Value (@($Lines) + "$RunStart`t$End") -Encoding Ascii
+    } catch { }
+}
+Save-RunTime ''
 Write-Host "Running on PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
 
 # Extremely verbose log: every cmdlet reports what it does (each service stopped, file removed, setting changed),
@@ -4980,6 +5027,7 @@ if ($script:Findings.Count) {
 }
 
 # Done, restart when necessary
+Save-RunTime (Get-Date).ToString('s')
 Write-HostTimestamp 'Windows Fix Up completed!' -Foreground Green
 if ($script:DiskCheckScheduled) { Write-HostTimestamp 'A restart is required to complete the repairs and the disk check (CHKDSK).' }
 else { Write-HostTimestamp 'A restart is recommended to complete the repairs.' }
