@@ -64,7 +64,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.22.3'
+$ScriptVersion = '2026.12.22.4'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -134,7 +134,8 @@ public static class FixUpRegistryTime {
     $Results = @()
     $LastBoot = $null
     try { $LastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { }
-    $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1
+    # Fast Startup works only with hibernation on; with hibernation off its switch stays on but does nothing.
+    $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1 -and (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue).HibernateEnabled -ne 0
     $RestartHow = if ($FastStartup) { 'Use Start > Power > Restart: with Fast Startup on, Shut down does not finish updates.' } else { 'Restart the computer (Start > Power > Restart).' }
     $RollbackAdvice = 'An update is probably failing while the computer restarts and being undone each time (look for "Undoing changes" during the restart, and for failed updates in Settings > Windows Update > Update history). Run Windows Fix-Up anyway: its system file and DISM repairs often fix what stops the update from finishing.'
     $Cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
@@ -2037,7 +2038,8 @@ Invoke-Check 'Windows' {
         (New-Field 'Product ID' $Cv.ProductId)
     )
     $Up = (Get-Date) - $Os.LastBootUpTime
-    $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power').HiberbootEnabled -eq 1
+    # Fast Startup works only with hibernation on; with hibernation off its switch stays on but does nothing.
+    $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1 -and (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue).HibernateEnabled -ne 0
     $UpText = '{0} days {1} hours (since {2})' -f [int][Math]::Floor($Up.TotalDays), $Up.Hours, $Os.LastBootUpTime.ToString('g')
     if ($Up.TotalDays -ge 14) {
         Add-Item 'Time since restart' $UpText 'Warning' ('Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down' + $(if ($FastStartup) { ': with Fast Startup on, shutting down does not fully restart Windows.' } else { '.' }))
@@ -5467,7 +5469,12 @@ function Write-SystemInventory {
 
     Write-Section 'Power'
     Invoke-Safely 'power plan' { Write-Field 'Power plan' ((& powercfg.exe /getactivescheme 2>$null | Out-String).Trim() -replace '^.*?:\s*', '') }
-    Invoke-Safely 'hibernation' { Write-Field 'Fast Startup' $(if ((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop).HiberbootEnabled -eq 1) { 'on' } else { 'off' }) }
+    Invoke-Safely 'hibernation' {
+        $Hibernation = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction Stop).HibernateEnabled -ne 0
+        $Fast = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop).HiberbootEnabled -eq 1
+        Write-Field 'Hibernation' $(if ($Hibernation) { 'on' } else { 'off' })
+        Write-Field 'Fast Startup' $(if ($Fast -and $Hibernation) { 'on' } elseif ($Fast) { 'off (switched on, but needs hibernation)' } else { 'off' })
+    }
 
     Write-Section 'Most recent updates'
     Invoke-Safely 'updates' {
