@@ -1,5 +1,8 @@
 # Windows Update Maintenance Engine
 
+> [!NOTE]
+> This is a companion to the main [Windows Fix-Up](../../README.md) script. Like the other companion scripts, it is not fully fleshed out: it is less polished and less tested than Windows Fix-Up, but useful in the situation it is made for. Start with Windows Fix-Up unless you know you need this one.
+
 An unattended "Automated Windows Update Maintenance Engine". It detects the local OS build and architecture, finds the newest applicable **Cumulative Update** in the Microsoft Update Catalog, downloads it with BITS, installs it silently, diagnoses any failure, and always cleans up after itself.
 
 > [!IMPORTANT]

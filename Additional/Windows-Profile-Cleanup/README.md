@@ -2,6 +2,8 @@
 
 > [!NOTE]
 > This is a specialized companion to the main [Windows Fix-Up](../../README.md) script. It does one job: **finding user profiles that nobody uses any more and removing them** to free up disk space. This is common on shared, lab and office PCs where many people have signed in over the years.
+>
+> Like the other companion scripts, it is not fully fleshed out: it is less polished and less tested than Windows Fix-Up, but useful in the situation it is made for. Start with Windows Fix-Up unless you know you need this one.
 
 It lists every user profile stored on the computer (local, domain and Microsoft Entra accounts), shows when each one was **really** last used and how much space it takes, and removes the ones you pick. It can also select every profile older than a number of days for you (14 by default). It also finds **orphaned folders**: folders in `C:\Users` that no profile points to any more. It has a GUI and a full command line, and it can [work on other computers](#running-on-other-computers) over the network, from the window or the command line.
 

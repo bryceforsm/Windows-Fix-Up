@@ -19,6 +19,8 @@ No PowerShell knowledge needed.
 
 While it runs, the window shows which step it's on, a checklist of the steps that are done and still to come, overall progress, and the full log. It keeps the computer awake and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
+The window is light or dark to match Windows' own setting (**Settings > Personalization > Colors > Choose your app mode**), and follows it if you change it. The round button at the top right switches between **same as Windows**, **light** and **dark**; a light or dark choice is remembered for next time.
+
 <p align="center">
   <img src="docs/screenshots/running.png" alt="Windows Fix-Up during a run: the current step and its progress at the top, a checklist of finished and remaining steps on the left, and the live log on the right" width="760">
 </p>
@@ -35,6 +37,7 @@ Click **System details** (top right of the window, or at the bottom while it run
 * **Updates and recent changes:** the last update installed, failed updates with their error codes, update services and policies that block updates, and the updates, programs and drivers installed in the last 14 days ("did it start after one of these?").
 * **Devices and drivers:** devices with a problem and what the code means, graphics driver age.
 * **Security:** more than one antivirus at once, Defender definitions, firewall, User Account Control, Secure Boot and TPM.
+* **BitLocker drive encryption:** for each drive, whether it is encrypted (also Windows Home's "device encryption"), and whether protection is on, suspended or still waiting to be turned on. For each recovery key it shows the key ID and whether a copy was saved to a work or school account. **Show key** and **Copy key** let you save the key before you need it: after a BIOS update or a repair, Windows can ask for it, and without it the files are gone. A copied key is kept out of clipboard history and cloud clipboard sync, and keys are never included in the copied or saved report.
 * **Network:** adapters and addresses, Windows' own internet test, proxies, and hosts-file entries that block Microsoft sites.
 * **Startup and running programs:** startup programs, what is using memory and the processor, automatic services that are not running, temporary files.
 
@@ -255,17 +258,20 @@ The script performs the following actions in sequence to repair and optimize you
 
 ## Companion Scripts
 
-This repository includes several specialized companion scripts for jobs the main "shotgun" tool intentionally leaves alone. Each lives in its own folder under [`Additional/`](Additional/) with its own batch wrapper and README:
+> [!NOTE]
+> The companion scripts are not fully fleshed out. They are not as polished or as well tested as Windows Fix-Up, and some still have rough edges, but each can be useful when you run into the one problem it is for. **Start with Windows Fix-Up**, and reach for one of these only when its situation matches yours. Read its README first, and expect to need some PowerShell know-how.
 
-| Script | What it does |
+Each lives in its own folder under [`Additional/`](Additional/) with its own batch file and README:
+
+| Script | Useful when... |
 |---|---|
-| [Windows Clean-Up](Additional/Windows-Clean-Up/README.md) | Reclaims disk space on the system drive using escalating cleanup levels, with optional adaptive scaling based on how little free space remains. |
-| [Windows Profile Cleanup](Additional/Windows-Profile-Cleanup/README.md) | Lists every user profile on the computer with when it was really last used (from Windows' sign-in and sign-out records, not the unreliable "last used" date) and its size, and removes the ones you pick or every one older than a number of days. Also finds orphaned folders in `C:\Users` and reports the disk space freed. GUI and command line; both can work on other computers over PowerShell remoting, with a connection check that explains why a computer can't be reached. |
-| [Windows Update Fix](Additional/Windows-Update-Fix/README.md) | Repairs a Windows Update experience broken by leftover or misconfigured Local Group Policy, with an adaptive remediation mode. |
-| [Windows Update Error Analysis](Additional/Windows-Update-Error-Analysis/README.md) | Diagnoses Windows Update failures without changing anything: parses the event and CBS logs, decodes the error codes offline, and produces a report plus a remediation script you can review before running. |
-| [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) | Performs an in-place upgrade (repair install) that re-lays the OS while keeping apps and files — the most reliable fix for deep servicing-stack corruption. |
-| [Windows ISO Updater](https://github.com/bryceforsm/Windows-ISO-Updater) | **Now in its own repository.** Downloads the latest official Windows ISO, slipstreams the latest cumulative update into it, and recompiles a fresh, fully-patched bootable ISO. |
-| [Windows Update Maintenance](Additional/Windows-Update-Maintenance/README.md) | Unattended engine that pulls the latest applicable cumulative update straight from the Microsoft Update Catalog, installs it silently, diagnoses failures, and cleans up its staging files and logs. |
+| [Windows Clean-Up](Additional/Windows-Clean-Up/README.md) | The system drive is nearly full and Windows Fix-Up's "Clean up junk files" did not free enough. It cleans in escalating levels, up to removing the hibernation file, restore points and event logs, and can pick the level from how little space is left. |
+| [Windows Profile Cleanup](Additional/Windows-Profile-Cleanup/README.md) | A shared, lab or office PC has filled up with profiles of people who no longer use it. It shows when each profile was really last used (from Windows' sign-in and sign-out records, not the unreliable "last used" date) and its size, removes the ones you pick or every one older than a number of days, and finds orphaned folders in `C:\Users`. GUI and command line, also for other computers over PowerShell remoting. |
+| [Windows Update Fix](Additional/Windows-Update-Fix/README.md) | Windows Update stays broken after Windows Fix-Up, and leftover Local Group Policy (from an old job, school or "tweak" tool) is the likely cause. A blunt tool: it resets policy to "Not Configured". |
+| [Windows Update Error Analysis](Additional/Windows-Update-Error-Analysis/README.md) | An update keeps failing and you want to know why before changing anything. It reads the event and CBS logs, decodes the error codes offline, and writes a report plus a repair script you can review before running. |
+| [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) | System file and image repairs fail, or updates refuse to install, and Windows 11's own **Reinstall now** (Settings > System > Recovery) is missing or fails. It downloads the official ISO and reinstalls Windows over itself, keeping apps and files. |
+| [Windows ISO Updater](https://github.com/bryceforsm/Windows-ISO-Updater) | You need install media that already has the latest updates. **Now in its own repository.** It downloads the official Windows ISO, adds the latest cumulative update and builds a fresh bootable ISO. |
+| [Windows Update Maintenance](Additional/Windows-Update-Maintenance/README.md) | Windows Update itself cannot install the latest cumulative update. It downloads that update straight from the Microsoft Update Catalog, installs it silently, explains failures and cleans up after itself. It bypasses Windows Update and WSUS approval, so test it with `-ReportOnly` first. |
 
 ## Versions
 

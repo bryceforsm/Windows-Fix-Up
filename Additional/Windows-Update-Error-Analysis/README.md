@@ -2,6 +2,8 @@
 
 > [!NOTE]
 > This is a diagnostic companion to the main [Windows Fix-Up](../../README.md) toolkit and to [Windows Update Fix](../Windows-Update-Fix/README.md). Where those tools *change* the system, this one is built to **diagnose first**: it parses the local Windows Update and Servicing (CBS) logs, decodes the failure codes, and produces a clean, actionable report plus a **remediation script you can review before running**.
+>
+> Like the other companion scripts, it is not fully fleshed out: it is less polished and less tested than Windows Fix-Up, but useful in the situation it is made for. Start with Windows Fix-Up unless you know you need this one.
 
 `Get-WindowsUpdateErrorAnalysis.ps1` reads Windows Update failures from the System event log (and, optionally, the CBS servicing log), extracts the HRESULT / Win32 error codes, looks up their technical meaning in an embedded offline database, and outputs step-by-step remediation guidance.
 

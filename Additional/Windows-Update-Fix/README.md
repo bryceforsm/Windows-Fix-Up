@@ -2,6 +2,8 @@
 
 > [!NOTE]
 > This is a specialized companion to the main [Windows Fix-Up](../../README.md) script. Where that tool takes the broad "shotgun" approach to Windows repair, this one is focused on a single, very common problem: a **Windows Update experience that is broken by leftover or misconfigured Local Group Policy**. It is still a blunt instrument — it resets policy to "Not Configured" rather than isolating a root cause — so exercise caution in production or enterprise environments where Group Policy is intentionally configured.
+>
+> Like the other companion scripts, it is not fully fleshed out: it is less polished and less tested than Windows Fix-Up, but useful in the situation it is made for. Start with Windows Fix-Up unless you know you need this one.
 
 This PowerShell script repairs Windows Update by clearing the Local Group Policy store, removing the Windows Update policy registry keys that "tattoo" the system, resetting the update cache, re-registering the update components, and verifying that all required services are healthy. It can also inspect the update history and **automatically decide whether — and how aggressively — to act**.
 

@@ -2,6 +2,8 @@
 
 > [!NOTE]
 > This is a specialized companion to the main [Windows Fix-Up](../../README.md) script. Where that tool takes the broad "shotgun" approach to Windows repair, this one is focused on a single job: **reclaiming disk space on the system drive**. It uses four escalating cleanup levels and can automatically scale how aggressively it cleans based on how little free space is left.
+>
+> Like the other companion scripts, it is not fully fleshed out: it is less polished and less tested than Windows Fix-Up, but useful in the situation it is made for. Start with Windows Fix-Up unless you know you need this one.
 
 This PowerShell script frees up disk space by clearing temp folders and caches, running Windows Disk Cleanup, cleaning the component store (WinSxS), removing leftover Windows upgrade folders, and — as a last resort — removing the hibernation file, pruning restore points, and clearing event logs. It can also measure free space and **automatically decide whether — and how aggressively — to clean**.
 

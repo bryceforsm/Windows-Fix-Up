@@ -118,7 +118,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.19.10'
+$ScriptVersion = '2026.12.22.1'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -466,7 +466,7 @@ function Start-Relaunch {
     $Headless = if (-not $Elevate) { Get-HeadlessHost }
     if ($Headless) { $StartArgs.FilePath = $Headless; $StartArgs.ArgumentList = @('--headless', "`"$Exe`"") + $RelaunchArgs }
     if ($Elevate) { $StartArgs.Verb = 'RunAs' }
-    Start-Process @StartArgs
+    return (Start-Process @StartArgs -PassThru)
 }
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -476,9 +476,292 @@ try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
 } catch {
     if ($IsCore -and $PSCommandPath -and (Test-Path -LiteralPath $WinPowerShellExe)) {
-        try { Start-Relaunch -Exe $WinPowerShellExe -Elevate:(-not $IsAdmin) -ForceWindowsPowerShell } catch { }
+        try { [void](Start-Relaunch -Exe $WinPowerShellExe -Elevate:(-not $IsAdmin) -ForceWindowsPowerShell) } catch { }
     }
     exit 1
+}
+
+# --- Light and dark theme ---
+# The windows follow Windows' own app color setting (Settings > Personalization > Colors > "Choose your app mode")
+# unless the theme button in the header says otherwise; that choice is kept in %LOCALAPPDATA%\Windows-Fix-Up\theme.txt.
+# Colors are written as their light values, in the XAML and in New-Brush, and $ThemePalette gives each one a dark value.
+# Convert-ThemeXaml points the XAML at a resource ("Theme<light value>") that Set-Theme replaces, and WPF redraws
+# whatever uses it. Colors set in code come from New-Brush, which hands out one shared brush per color that Set-Theme
+# recolors in place. (Two sets, because WPF freezes a brush that a style uses, and a frozen brush cannot change.)
+# The header, the log box and the holiday colors look the same in both themes, so they are not in the table.
+$ThemePalette = [ordered]@{
+    # Key (the light color) = light, dark
+    'F1F4F8' = 'F1F4F8', '1B1D21'   # window background
+    'FFFFFF' = 'FFFFFF', '26292E'   # cards, buttons, switch track
+    'E1E5EB' = 'E1E5EB', '383C43'   # card borders
+    'C9CED6' = 'C9CED6', '4A4F57'   # button borders, scroll bars
+    'D0D7DE' = 'D0D7DE', '42474E'   # permission window border
+    'F3F6FA' = 'F3F6FA', '30343A'   # row under the mouse
+    'E8F1FB' = 'E8F1FB', '1E3550'   # blue tint: focused or selected row, status icon
+    'E5E7EB' = 'E5E7EB', '3A3E45'   # progress bar track
+    'EEF0F3' = 'EEF0F3', '30333A'
+    'F1F2F4' = 'F1F2F4', '2C2F34'
+    'F3FAF3' = 'F3FAF3', '1E2A21'   # green tint (finished)
+    'E7F4E7' = 'E7F4E7', '1F3A24'
+    'FFFCF5' = 'FFFCF5', '2C2820'   # amber tint
+    'FEF0C7' = 'FEF0C7', '4A3A14'
+    'FFF8F7' = 'FFF8F7', '2E2122'   # red tint
+    'FEF3F2' = 'FEF3F2', '3A2121'
+    'FEE4E2' = 'FEE4E2', '4A2626'
+    'FECDCA' = 'FECDCA', '6B2F2F'
+    '111827' = '111827', 'F2F3F5'   # text, darkest first
+    '1F2328' = '1F2328', 'E6E8EB'
+    '374151' = '374151', 'D0D4DA'
+    '3D444D' = '3D444D', 'C5CAD1'
+    '4B5563' = '4B5563', 'B3B9C2'
+    '5F6670' = '5F6670', 'A3A9B2'
+    '6B7280' = '6B7280', '9CA3AD'
+    '8A9099' = '8A9099', '858B94'
+    '9CA3AF' = '9CA3AF', '7E858F'
+    'B0B6BE' = 'B0B6BE', '6A7079'
+    '0067C0' = '0067C0', '5AAEF0'   # blue text, links and icons
+    'AccentFill' = '0067C0', '2A7BC6'   # blue behind white text: the Start button, a switch that is on
+    '005A9E' = '005A9E', '2A7BC6'
+    '107C10' = '107C10', '6CCB5F'   # green
+    'B54708' = 'B54708', 'F2B25C'   # amber
+    'B42318' = 'B42318', 'FF8B80'   # red
+}
+$BrushConverter = New-Object System.Windows.Media.BrushConverter
+$script:ThemeBrushes = @{}   # for code (New-Brush)
+$ThemeResources = New-Object System.Windows.ResourceDictionary   # for the XAML; each window gets it (New-ThemedWindow)
+foreach ($Key in $ThemePalette.Keys) { $script:ThemeBrushes[$Key] = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Colors]::Black) }
+
+# A color written in the XAML or in code: the shared theme brush for it, if it has one.
+function New-Brush([string]$Color) {
+    $Key = $Color.TrimStart('#').ToUpperInvariant()
+    if ($script:ThemeBrushes.ContainsKey($Key)) { return $script:ThemeBrushes[$Key] }
+    return $BrushConverter.ConvertFromString($Color)
+}
+
+# Points every themed color in a XAML document at its shared brush (in place).
+function Convert-ThemeXaml([xml]$Doc) {
+    foreach ($Attr in @($Doc.SelectNodes('//@*'))) {
+        if (@('Background', 'Foreground', 'BorderBrush', 'Fill', 'Stroke', 'Value') -notcontains $Attr.LocalName) { continue }
+        if ($Attr.Value -match '^#([0-9A-Fa-f]{6})$' -and $script:ThemeBrushes.ContainsKey($Matches[1].ToUpperInvariant())) {
+            $Attr.Value = "{DynamicResource Theme$($Matches[1].ToUpperInvariant())}"
+        }
+    }
+}
+
+# The styles every window shares (buttons, cards, switches, scroll bars, list rows), as application resources.
+[xml]$SharedStylesXaml = @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Headings: Bahnschrift (Windows 10 1709 and later), else Segoe UI. Body text is Segoe UI Variable, else Segoe UI. -->
+  <FontFamily x:Key="HeadingFont">Bahnschrift, Segoe UI</FontFamily>
+  <Style TargetType="Button">
+    <Setter Property="Padding" Value="16,8"/>
+    <Setter Property="Margin" Value="8,0,0,0"/>
+    <Setter Property="MinWidth" Value="96"/>
+    <Setter Property="Background" Value="#FFFFFF"/>
+    <Setter Property="Foreground" Value="#1F2328"/>
+    <Setter Property="BorderBrush" Value="#C9CED6"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="Background" Value="{DynamicResource ThemeAccentFill}"/>
+    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="BorderBrush" Value="#005A9E"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="Padding" Value="24,9"/>
+  </Style>
+  <!-- A round see-through button on the blue header (the theme button) -->
+  <Style x:Key="HeaderButton" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Width" Value="28"/>
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Bd" CornerRadius="14" Background="#26FFFFFF">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#4DFFFFFF"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Background" Value="#66FFFFFF"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="Card" TargetType="Border">
+    <Setter Property="Background" Value="#FFFFFF"/>
+    <Setter Property="BorderBrush" Value="#E1E5EB"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="10"/>
+    <Setter Property="Padding" Value="18,14"/>
+  </Style>
+  <!-- A checkbox drawn as a row with an on/off switch on the right -->
+  <Style x:Key="Toggle" TargetType="CheckBox">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="#1F2328"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="10,8">
+            <DockPanel>
+              <Grid DockPanel.Dock="Right" Width="40" Height="20" Margin="14,1,0,0" VerticalAlignment="Top">
+                <Border x:Name="Track" CornerRadius="10" Background="#FFFFFF" BorderBrush="#8A9099" BorderThickness="1"/>
+                <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#5F6670" HorizontalAlignment="Left" Margin="4,0,0,0"/>
+              </Grid>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F3F6FA"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource ThemeAccentFill}"/>
+              <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource ThemeAccentFill}"/>
+              <Setter TargetName="Knob" Property="Fill" Value="White"/>
+              <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+              <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F1FB"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.6"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <!-- Rows in a list (Previous runs): a tint under the mouse and when selected, readable in both themes -->
+  <Style TargetType="ListBoxItem">
+    <Setter Property="Foreground" Value="#1F2328"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Margin="0,1" Padding="{TemplateBinding Padding}">
+            <ContentPresenter/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F3F6FA"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#E8F1FB"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <!-- Slim scroll bars: Windows' own are light gray even in a dark window -->
+  <ControlTemplate x:Key="ScrollThumb" TargetType="Thumb">
+    <Border x:Name="ThumbBd" CornerRadius="3" Background="#C9CED6" Margin="2"/>
+    <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbBd" Property="Background" Value="#8A9099"/></Trigger>
+      <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbBd" Property="Background" Value="#8A9099"/></Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+  <Style TargetType="ScrollBar">
+    <Setter Property="Width" Value="10"/>
+    <Setter Property="MinWidth" Value="10"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Track x:Name="PART_Track" IsDirectionReversed="True">
+            <Track.Thumb><Thumb Template="{StaticResource ScrollThumb}"/></Track.Thumb>
+          </Track>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Height" Value="10"/>
+        <Setter Property="MinHeight" Value="10"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="ScrollBar">
+              <Track x:Name="PART_Track">
+                <Track.Thumb><Thumb Template="{StaticResource ScrollThumb}"/></Track.Thumb>
+              </Track>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+</ResourceDictionary>
+'@
+Convert-ThemeXaml $SharedStylesXaml
+# The shared styles are application resources, which reach every window. The theme brushes are not: Windows freezes
+# brushes kept there, so they could not change color. New-ThemedWindow gives each window the theme brushes instead.
+if (-not [System.Windows.Application]::Current) { [void](New-Object System.Windows.Application) }
+[System.Windows.Application]::Current.ShutdownMode = 'OnExplicitShutdown'
+[System.Windows.Application]::Current.Resources.MergedDictionaries.Add([Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $SharedStylesXaml)))
+
+# Dark title bars (Windows 10 1809 and later; ignored before). The type is compiled only when first needed.
+function Set-TitleBarTheme($Win) {
+    $Dark = $script:Theme -eq 'Dark'
+    if (-not $Dark -and -not ('FixUp.TitleBar' -as [type])) { return }
+    try {
+        if (-not ('FixUp.TitleBar' -as [type])) {
+            Add-Type -Namespace FixUp -Name TitleBar -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);'
+        }
+        $Handle = (New-Object System.Windows.Interop.WindowInteropHelper $Win).Handle
+        if ($Handle -eq [IntPtr]::Zero) { return }
+        $Value = [int]$Dark
+        # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE; Windows 10 before 20H1 used 19.
+        if ([FixUp.TitleBar]::DwmSetWindowAttribute($Handle, 20, [ref]$Value, 4) -ne 0) { [void][FixUp.TitleBar]::DwmSetWindowAttribute($Handle, 19, [ref]$Value, 4) }
+    } catch { }
+}
+
+function Get-SystemTheme {
+    $AppsLight = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).AppsUseLightTheme
+    if ($AppsLight -eq 0) { return 'Dark' }
+    return 'Light'
+}
+
+function Set-Theme([string]$Name) {
+    $script:Theme = $Name
+    $Column = if ($Name -eq 'Dark') { 1 } else { 0 }
+    foreach ($Key in $ThemePalette.Keys) {
+        $Color = [System.Windows.Media.ColorConverter]::ConvertFromString("#$($ThemePalette[$Key][$Column])")
+        # ::new, not New-Object: a ResourceDictionary would keep New-Object's PowerShell wrapper, which WPF rejects.
+        $ThemeResources["Theme$Key"] = [System.Windows.Media.SolidColorBrush]::new($Color)
+        if (-not $script:ThemeBrushes[$Key].IsFrozen) { $script:ThemeBrushes[$Key].Color = $Color }
+    }
+    foreach ($Win in [System.Windows.Application]::Current.Windows) { Set-TitleBarTheme $Win }
+}
+
+# 'System' (follow Windows), 'Light' or 'Dark'.
+$ThemeFile = Join-Path $env:LOCALAPPDATA 'Windows-Fix-Up\theme.txt'
+$script:ThemeChoice = 'System'
+try {
+    $Saved = "$(Get-Content -LiteralPath $ThemeFile -TotalCount 1 -ErrorAction Stop)".Trim()
+    if (@('Light', 'Dark') -contains $Saved) { $script:ThemeChoice = $Saved }
+} catch { }
+function Get-ChosenTheme { if ($script:ThemeChoice -eq 'System') { return Get-SystemTheme } else { return $script:ThemeChoice } }
+Set-Theme (Get-ChosenTheme)
+
+# Loads a window from XAML with the theme applied: themed colors, text color and title bar.
+function New-ThemedWindow([xml]$Doc) {
+    Convert-ThemeXaml $Doc
+    $Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $Doc))
+    $Win.Resources.MergedDictionaries.Add($ThemeResources)
+    $Win.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Theme1F2328')
+    $Win.Add_SourceInitialized({ Set-TitleBarTheme $this })
+    return $Win
 }
 
 function Show-Message {
@@ -538,36 +821,38 @@ function Request-Elevation([scriptblock]$Relaunch) {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Fix-Up" Width="500" SizeToContent="Height" WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" Topmost="True"
-        FontFamily="Segoe UI" FontSize="13">
-  <Border Margin="18" CornerRadius="10" Background="White" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13">
+  <Border Margin="18" CornerRadius="10" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
     <Border.Effect>
       <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
     </Border.Effect>
     <DockPanel>
-      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#0067C0" VerticalAlignment="Top" Margin="0,2,16,0">
+      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="{DynamicResource ThemeAccentFill}" VerticalAlignment="Top" Margin="0,2,16,0">
+        <!-- The font draws the shield 0.75 px left of the middle of its box; the margin centers it. -->
         <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="White"
-                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1.5,0,0,0"/>
       </Border>
       <StackPanel>
-        <TextBlock x:Name="PermTitle" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
+        <TextBlock x:Name="PermTitle" FontFamily="{StaticResource HeadingFont}" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
         <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
         <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
                    Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
+        <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
         <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
           <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
           <Button x:Name="PermRetry" Content="Continue" Padding="16,6" MinWidth="96" IsDefault="True"
-                  Background="#0067C0" Foreground="White" BorderBrush="#0067C0"/>
+                  Background="{DynamicResource ThemeAccentFill}" Foreground="White" BorderBrush="{DynamicResource ThemeAccentFill}"/>
         </StackPanel>
       </StackPanel>
     </DockPanel>
   </Border>
 </Window>
 '@
-    $Perm = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $PermissionXaml))
+    $Perm = New-ThemedWindow $PermissionXaml
     $Perm.Icon = if ((Get-Date).Month -eq 12) { New-HolidayIcon } else { New-AppIcon }
     $El = @{}
-    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
     $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
@@ -589,13 +874,15 @@ function Request-Elevation([scriptblock]$Relaunch) {
         $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
         $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
         try {
-            & $Relaunch
+            $Started = & $Relaunch
+            Wait-ForMainWindow $Started $Perm $El
             break
         } catch {
             $Inner = $_.Exception
             while ($Inner.InnerException) { $Inner = $Inner.InnerException }
             $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
             $El.PermIcon.Text = [string][char]0xE7BA # Warning
+            $El.PermIcon.Margin = New-Object System.Windows.Thickness 1.5, 1, 0, 0 # drawn 0.75 px left and 0.5 px high
             $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString('#B54708'))
             if ($Declined) {
                 $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
@@ -616,6 +903,31 @@ function Request-Elevation([scriptblock]$Relaunch) {
     try { $Perm.Close() } catch { }
 }
 
+# After Yes on the permission prompt the elevated copy takes a few seconds to load, with nothing on screen. The small
+# window says so until the main window shows (a window titled "Windows Fix-Up" from that process), the process ends,
+# or a minute has passed.
+function Wait-ForMainWindow($Process, $Perm, $El) {
+    $El.PermTitle.Text = 'Starting Windows Fix-Up...'
+    $El.PermBody.Text = 'This takes a few seconds.'
+    $El.PermHint.Visibility = 'Collapsed'
+    $El.PermProgress.Visibility = 'Visible'
+    if (-not $Process) { return }
+    $Wait = @{ Frame = New-Object System.Windows.Threading.DispatcherFrame; Process = $Process; Until = (Get-Date).AddSeconds(60) }
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(150)
+    $Timer.Add_Tick({
+        $Done = (Get-Date) -gt $Wait.Until
+        try {
+            $Wait.Process.Refresh()
+            if ($Wait.Process.HasExited -or "$($Wait.Process.MainWindowTitle)" -like 'Windows Fix-Up*') { $Done = $true }
+        } catch { $Done = $true }
+        if ($Done) { $Wait.Frame.Continue = $false }
+    }.GetNewClosure())
+    $Timer.Start()
+    [System.Windows.Threading.Dispatcher]::PushFrame($Wait.Frame)
+    $Timer.Stop()
+}
+
 # --- Elevation: relaunch as admin (STA is required for WPF) ---
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
 $IsSupportedEngine = (-not $IsCore -or $PSVersionTable.PSVersion.Major -ge 7) -and (-not $UseWindowsPowerShell -or -not $IsCore)
@@ -627,7 +939,7 @@ if (-not $IsAdmin -or -not $IsSta -or -not $IsSupportedEngine) {
     # Stay in this PowerShell if it is a supported one; otherwise pick the best one installed.
     $Target = if ($IsSupportedEngine) { $CurrentExe } else { Get-PreferredPowerShell }
     if ($IsAdmin) {
-        try { Start-Relaunch -Exe $Target } catch { Show-Message "Windows Fix-Up could not start.`n`n$($_.Exception.Message)" -Icon Error | Out-Null }
+        try { [void](Start-Relaunch -Exe $Target) } catch { Show-Message "Windows Fix-Up could not start.`n`n$($_.Exception.Message)" -Icon Error | Out-Null }
         exit
     }
     Request-Elevation { Start-Relaunch -Exe $Target -Elevate }
@@ -699,79 +1011,7 @@ if (-not $Options) {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Fix-Up" Width="920" Height="800" MinWidth="760" MinHeight="600"
         WindowStartupLocation="CenterScreen" Background="#F1F4F8"
-        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
-  <Window.Resources>
-    <Style TargetType="Button">
-      <Setter Property="Padding" Value="16,8"/>
-      <Setter Property="Margin" Value="8,0,0,0"/>
-      <Setter Property="MinWidth" Value="96"/>
-      <Setter Property="Background" Value="White"/>
-      <Setter Property="Foreground" Value="#1F2328"/>
-      <Setter Property="BorderBrush" Value="#C9CED6"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Background" Value="#0067C0"/>
-      <Setter Property="Foreground" Value="White"/>
-      <Setter Property="BorderBrush" Value="#005A9E"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="FontSize" Value="14"/>
-      <Setter Property="Padding" Value="24,9"/>
-    </Style>
-    <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background" Value="White"/>
-      <Setter Property="BorderBrush" Value="#E1E5EB"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="10"/>
-      <Setter Property="Padding" Value="18,14"/>
-    </Style>
-    <!-- A checkbox drawn as a row with an on/off switch on the right -->
-    <Style x:Key="Toggle" TargetType="CheckBox">
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="CheckBox">
-            <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="10,8">
-              <DockPanel>
-                <Grid DockPanel.Dock="Right" Width="40" Height="20" Margin="14,1,0,0" VerticalAlignment="Top">
-                  <Border x:Name="Track" CornerRadius="10" Background="White" BorderBrush="#8A9099" BorderThickness="1"/>
-                  <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#5F6670" HorizontalAlignment="Left" Margin="4,0,0,0"/>
-                </Grid>
-                <ContentPresenter VerticalAlignment="Center"/>
-              </DockPanel>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F3F6FA"/></Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Track" Property="Background" Value="#0067C0"/>
-                <Setter TargetName="Track" Property="BorderBrush" Value="#0067C0"/>
-                <Setter TargetName="Knob" Property="Fill" Value="White"/>
-                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
-                <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0"/>
-              </Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F1FB"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.6"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-  </Window.Resources>
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
 
   <Grid>
     <Grid.RowDefinitions>
@@ -801,12 +1041,16 @@ if (-not $Options) {
           <Grid VerticalAlignment="Center">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <TextBlock Grid.Row="0" Grid.Column="0" Text="Windows Fix-Up" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Windows Fix-Up" FontFamily="{StaticResource HeadingFont}" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
             <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
               <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12"><Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up" Foreground="#DCEBFA" ToolTip="Open the Windows Fix-Up page on GitHub">GitHub</Hyperlink></TextBlock>
               <Border VerticalAlignment="Center" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
-              <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
-            </Border>
+                <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
+              </Border>
+              <!-- Light, dark or the same as Windows (see "Light and dark theme") -->
+              <Button x:Name="ThemeButton" Style="{StaticResource HeaderButton}" Margin="10,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="ThemeGlyph" FontFamily="Segoe MDL2 Assets" FontSize="13"/>
+              </Button>
             </StackPanel>
             <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="HeaderSubtitle" Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
           </Grid>
@@ -847,7 +1091,7 @@ if (-not $Options) {
           <DockPanel DockPanel.Dock="Top" Margin="8,0,14,0">
             <TextBlock x:Name="SelectedCount" DockPanel.Dock="Right" Foreground="#0067C0" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
             <StackPanel>
-              <TextBlock Text="Optional fixes" FontSize="16" FontWeight="SemiBold"/>
+              <TextBlock Text="Optional fixes" FontFamily="{StaticResource HeadingFont}" FontSize="16" FontWeight="SemiBold"/>
               <TextBlock Text="Switch on anything you want to add. Hover over an option to see its command-line switch." Foreground="#6B7280" FontSize="12" TextWrapping="Wrap"/>
             </StackPanel>
           </DockPanel>
@@ -895,13 +1139,13 @@ if (-not $Options) {
           <StackPanel>
             <DockPanel>
               <TextBlock x:Name="ElapsedText" DockPanel.Dock="Right" Foreground="#4B5563" Margin="12,0,0,0" FontFamily="Consolas"/>
-              <TextBlock x:Name="StatusTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Text="Starting..."/>
+              <TextBlock x:Name="StatusTitle" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Text="Starting..."/>
             </DockPanel>
             <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" Foreground="#4B5563" Margin="0,4,0,0"/>
             <TextBlock x:Name="StepNote" TextTrimming="CharacterEllipsis" Foreground="#6B7280" FontSize="12" Margin="0,2,0,0"/>
             <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,10,0,0"/>
             <StackPanel x:Name="SummaryPanel" Margin="0,14,0,0" Visibility="Collapsed">
-              <TextBlock Text="What Windows Fix-Up found" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
+              <TextBlock Text="What Windows Fix-Up found" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
               <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel x:Name="SummaryList" Margin="0,0,8,0"/>
               </ScrollViewer>
@@ -920,7 +1164,7 @@ if (-not $Options) {
           <DockPanel>
             <DockPanel DockPanel.Dock="Top" Margin="0,0,12,8">
               <TextBlock x:Name="StepsCount" DockPanel.Dock="Right" Foreground="#0067C0" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center"/>
-              <TextBlock Text="Steps" FontSize="15" FontWeight="SemiBold"/>
+              <TextBlock Text="Steps" FontFamily="{StaticResource HeadingFont}" FontSize="15" FontWeight="SemiBold"/>
             </DockPanel>
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="StepsPanel" Margin="0,0,10,0"/>
@@ -928,7 +1172,7 @@ if (-not $Options) {
           </DockPanel>
         </Border>
         <Border Grid.Column="1" Background="#16181D" CornerRadius="10" Padding="6">
-          <TextBox x:Name="LogBox" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
+          <TextBox x:Name="LogBox" TextOptions.TextFormattingMode="Display" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
                    FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
         </Border>
@@ -956,7 +1200,7 @@ if (-not $Options) {
 </Window>
 '@
 
-$Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $Xaml))
+$Window = New-ThemedWindow $Xaml
 $Window.Icon = New-AppIcon
 $Ui = @{}
 foreach ($Node in $Xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
@@ -964,8 +1208,37 @@ foreach ($Node in $Xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $Ui[$ElementName] = $Window.FindName($ElementName)
 }
 
-$BrushConverter = New-Object System.Windows.Media.BrushConverter
-function New-Brush([string]$Color) { return $BrushConverter.ConvertFromString($Color) }
+# --- The theme button: same as Windows, light or dark, in turn ---
+function Update-ThemeButton {
+    $Now = if ($script:Theme -eq 'Dark') { 'dark' } else { 'light' }
+    switch ($script:ThemeChoice) {
+        'System' { $Glyph = 0xE7F4; $Tip = "Colors: the same as Windows (now $Now).`nClick for light." }
+        'Light'  { $Glyph = 0xE706; $Tip = "Colors: light.`nClick for dark." }
+        default  { $Glyph = 0xE708; $Tip = "Colors: dark.`nClick to follow Windows' setting again." }
+    }
+    $Ui.ThemeGlyph.Text = [string][char]$Glyph
+    $Ui.ThemeButton.ToolTip = $Tip
+}
+$Ui.ThemeButton.Add_Click({
+    $script:ThemeChoice = switch ($script:ThemeChoice) { 'System' { 'Light' } 'Light' { 'Dark' } default { 'System' } }
+    try {
+        if ($script:ThemeChoice -eq 'System') { Remove-Item -LiteralPath $ThemeFile -Force -ErrorAction SilentlyContinue }
+        else {
+            New-Item -ItemType Directory -Path (Split-Path $ThemeFile) -Force -ErrorAction Stop | Out-Null
+            Set-Content -LiteralPath $ThemeFile -Value $script:ThemeChoice -Encoding Ascii -ErrorAction Stop
+        }
+    } catch { }
+    Set-Theme (Get-ChosenTheme)
+    Update-ThemeButton
+})
+# Following Windows: pick up a change of Windows' setting whenever the window comes back to the front.
+$Window.Add_Activated({
+    if ($script:ThemeChoice -eq 'System' -and (Get-SystemTheme) -ne $script:Theme) {
+        Set-Theme (Get-SystemTheme)
+        Update-ThemeButton
+    }
+})
+Update-ThemeButton
 
 # --- Christmas theme, all of December ---
 # December is the official date of me helping my family fix their Windows, so the window dresses up for it:
@@ -1019,46 +1292,56 @@ if ((Get-Date).Month -eq 12) {
 }
 
 # --- System summary and warnings ---
-$Os = Get-CimInstance -ClassName Win32_OperatingSystem
-$SystemDrive = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
-$FreeText = if ($SystemDrive) { '{0:N1} GB free on {1}' -f ($SystemDrive.FreeSpace / 1GB), $env:SystemDrive } else { '' }
-# One line next to the buttons: "Microsoft" is left out, and the full text is in the tooltip if it still does not fit.
-$Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $("$($Os.Caption)" -replace '^Microsoft\s+', '') (build $($Os.BuildNumber))  |  $FreeText"
-$Ui.SystemInfo.ToolTip = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
 $Ui.EngineBadge.Text = "Running on $EngineLabel"
 $Ui.EngineBadge.ToolTip = $CurrentExe
 $Ui.VersionRun.Text = "Version $ScriptVersion  $([char]0x2022)  "
 # Opened through Explorer so the browser runs as the signed-in user, not as administrator like this window.
 $Ui.RepoLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePath 'explorer.exe' -ArgumentList $E.Uri.AbsoluteUri; $E.Handled = $true })
 
-$Warnings = @()
-if ((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState -like 'Fail*') {
-    $Warnings += 'You are in Safe Mode. Some repairs may not work until you restart normally.'
-}
-if (Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -eq 1 }) {
-    $Warnings += 'This computer is running on battery. Plug it in before starting.'
-}
-if ([int]$Os.BuildNumber -lt 10240) {
-    $Warnings += 'Windows Fix-Up is designed for Windows 10 and newer and will refuse to run on this version.'
-}
-if (@(Get-PendingRestartReason).Count) {
-    $Pending = @(Get-PendingRestartInfo)
-    $Waiting = ($Pending | ForEach-Object { "  - $($_.Summary)" }) -join "`n"
-    $Fresh = @($Pending | Where-Object { -not $_.Stuck })
-    if ($Fresh.Count) {
-        $Warnings += "Windows is waiting to restart to finish installing something. Restart the computer first, then run Windows Fix-Up, or some repairs may fail. $($Fresh[0].Advice)`nWaiting for:`n$Waiting"
-    } else {
-        # Every marker was already there before the last restart: restarting again will not clear it.
-        $Warnings += "Windows still says it is waiting to restart, even though the computer has restarted since, so restarting again probably will not help. $($Pending[0].Advice)`nWaiting for:`n$Waiting"
+# The Windows version, free space and warnings take about half a second to read, so they are filled in just after the
+# window first appears (see ContentRendered below) instead of keeping it from showing.
+$Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  checking this computer..."
+function Update-SystemSummary {
+    $Os = Get-CimInstance -ClassName Win32_OperatingSystem
+    $SystemDrive = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
+    $FreeText = if ($SystemDrive) { '{0:N1} GB free on {1}' -f ($SystemDrive.FreeSpace / 1GB), $env:SystemDrive } else { '' }
+    # One line: "Microsoft" is left out, and the full text is in the tooltip if it still does not fit.
+    $Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $("$($Os.Caption)" -replace '^Microsoft\s+', '') (build $($Os.BuildNumber))  |  $FreeText"
+    $Ui.SystemInfo.ToolTip = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
+
+    $Warnings = @()
+    if ((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState -like 'Fail*') {
+        $Warnings += 'You are in Safe Mode. Some repairs may not work until you restart normally.'
+    }
+    if (Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -eq 1 }) {
+        $Warnings += 'This computer is running on battery. Plug it in before starting.'
+    }
+    if ([int]$Os.BuildNumber -lt 10240) {
+        $Warnings += 'Windows Fix-Up is designed for Windows 10 and newer and will refuse to run on this version.'
+    }
+    if (@(Get-PendingRestartReason).Count) {
+        $Pending = @(Get-PendingRestartInfo)
+        $Waiting = ($Pending | ForEach-Object { "  - $($_.Summary)" }) -join "`n"
+        $Fresh = @($Pending | Where-Object { -not $_.Stuck })
+        if ($Fresh.Count) {
+            $Warnings += "Windows is waiting to restart to finish installing something. Restart the computer first, then run Windows Fix-Up, or some repairs may fail. $($Fresh[0].Advice)`nWaiting for:`n$Waiting"
+        } else {
+            # Every marker was already there before the last restart: restarting again will not clear it.
+            $Warnings += "Windows still says it is waiting to restart, even though the computer has restarted since, so restarting again probably will not help. $($Pending[0].Advice)`nWaiting for:`n$Waiting"
+        }
+    }
+    if ($SystemDrive -and $SystemDrive.FreeSpace -lt 10GB) {
+        $Warnings += "Only $FreeText. Repairs and updates need about 10 GB: switch on 'Clean up junk files' (and 'Remove old Windows upgrade folders' if you can)."
+    }
+    if ($Warnings) {
+        $Ui.WarningsText.Text = ($Warnings -join "`n")
+        $Ui.WarningsPanel.Visibility = 'Visible'
     }
 }
-if ($SystemDrive -and $SystemDrive.FreeSpace -lt 10GB) {
-    $Warnings += "Only $FreeText. Repairs and updates need about 10 GB: switch on 'Clean up junk files' (and 'Remove old Windows upgrade folders' if you can)."
-}
-if ($Warnings) {
-    $Ui.WarningsText.Text = ($Warnings -join "`n")
-    $Ui.WarningsPanel.Visibility = 'Visible'
-}
+$Window.Add_ContentRendered({
+    # Background priority: after the first frame is on screen.
+    [void]$Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{ try { Update-SystemSummary } catch { } })
+})
 
 $Ui.AlwaysRunsText.Text = 'Every run does standard checks and repairs, such as repairing system files and the Windows image, and lists what it found at the end.'
 $Ui.DefaultStepsLink.Add_Click({ Show-DefaultSteps })
@@ -1082,6 +1365,7 @@ foreach ($Group in $GroupOrder) {
 
     $Header = New-Object System.Windows.Controls.TextBlock
     $Header.Text = $Group.ToUpper()
+    $Header.FontFamily = $Window.FindResource('HeadingFont')
     $Header.FontSize = 11
     $Header.FontWeight = [System.Windows.FontWeights]::SemiBold
     $Header.Foreground = New-Brush '#0067C0'
@@ -2094,6 +2378,80 @@ Invoke-Check 'Secure Boot and TPM' {
 }
 
 # ---------------------------------------------------------------------------
+# BitLocker (and Windows Home's "device encryption", which is BitLocker too), read through WMI so it also works where
+# the BitLocker PowerShell module is missing. Each recovery key is sent to the window with Add-KeyItem: the window
+# shows it only on request, and the text report never contains it.
+Start-Section 'BitLocker drive encryption'
+function Add-KeyItem([string]$Name, [string]$Value, [string]$Level, [string]$Detail, [string]$Key) {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); RecoveryKey = $Key })
+}
+Invoke-Check 'BitLocker' {
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $IsAdmin) { Add-Item 'BitLocker' 'Not readable without administrator rights' 'Info'; return }
+    try {
+        $Volumes = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object DriveLetter | Sort-Object DriveLetter)
+    } catch {
+        Add-Item 'BitLocker' 'Not available on this computer' 'Info' 'This edition of Windows or this hardware does not support BitLocker or device encryption.'
+        return
+    }
+    if (-not $Volumes) { Add-Item 'BitLocker' 'No drives that can be encrypted' 'Info'; return }
+    $Methods = @{ 1 = 'AES 128 with Diffuser'; 2 = 'AES 256 with Diffuser'; 3 = 'AES 128'; 4 = 'AES 256'; 5 = 'hardware encryption'; 6 = 'XTS-AES 128'; 7 = 'XTS-AES 256' }
+    $ProtectorNames = @{ 1 = 'TPM'; 2 = 'startup key'; 3 = 'recovery key'; 4 = 'TPM, PIN and startup key'; 5 = 'TPM and startup key'; 6 = 'TPM and PIN'; 7 = 'certificate'; 8 = 'password'; 9 = 'TPM certificate'; 10 = 'account or group' }
+    # Event 845: the recovery key was saved to the organization's Microsoft Entra ID (work or school computers).
+    $EntraBackups = @(Get-Events @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 845 } 200)
+    $InDomain = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
+
+    foreach ($V in $Volumes) {
+        $Drive = $V.DriveLetter
+        $Letter = $Drive.TrimEnd(':')   # "Drive D", so that "Drive D: <state>" reads right in Worth a look
+        $Label = if ($V.VolumeType -eq 0) { "Drive $Letter (Windows)" } else { "Drive $Letter" }
+        $Conversion = Invoke-CimMethod -InputObject $V -MethodName GetConversionStatus
+        $Protection = (Invoke-CimMethod -InputObject $V -MethodName GetProtectionStatus).ProtectionStatus
+        $Method = $Methods[[int](Invoke-CimMethod -InputObject $V -MethodName GetEncryptionMethod).EncryptionMethod]
+        $Protectors = @(@((Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]0 }).VolumeKeyProtectorID) | Where-Object { $_ } | ForEach-Object {
+            [PSCustomObject]@{ Id = $_; Type = [int](Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorType -Arguments @{ VolumeKeyProtectorID = $_ }).KeyProtectorType }
+        })
+        $Unlocks = (@($Protectors | Where-Object { $_.Type -ne 3 } | ForEach-Object { $ProtectorNames[$_.Type] }) | Select-Object -Unique) -join ', '
+        $Percent = [int]$Conversion.EncryptionPercentage
+        $With = if ($Method) { " ($Method)" } else { '' }
+
+        switch ([int]$Conversion.ConversionStatus) {
+            0 { Add-Item $Label 'Not encrypted' 'Info' }
+            2 { Add-Item $Label "Encrypting: $Percent% done$With" 'Info' 'It carries on in the background, also after a restart.' }
+            3 { Add-Item $Label "Decrypting: $Percent% encrypted" 'Info' 'BitLocker is being turned off. It carries on in the background.' }
+            4 { Add-Item $Label "Encryption paused at $Percent%" 'Note' 'Resume it in Control Panel > BitLocker Drive Encryption.' }
+            5 { Add-Item $Label "Decryption paused at $Percent%" 'Note' 'Resume or turn off BitLocker in Control Panel > BitLocker Drive Encryption.' }
+            default {
+                if ($Protection -eq 1) { Add-Item $Label "On$With" 'OK' $(if ($Unlocks) { "Unlocked with: $Unlocks." } else { '' }) }
+                elseif ($Protection -eq 2) { Add-Item $Label "Locked$With" 'Info' 'Unlock it in File Explorer to see more.' }
+                elseif (-not $Protectors) { Add-Item $Label "Encrypted, waiting to be turned on$With" 'Note' 'Windows encrypted the drive but has not finished turning on protection, so its key is still stored unprotected on the drive. That usually finishes when you sign in with a Microsoft account (Settings > Privacy & security > Device encryption).' }
+                else { Add-Item $Label "Encrypted, but protection is suspended$With" 'Warning' 'The drive is encrypted, but its key is stored unprotected, so anyone with the computer can read it. Windows suspends protection for BIOS and some Windows updates and resumes it after the next restart or few. If it stays suspended, choose Resume protection in Control Panel > BitLocker Drive Encryption.' }
+            }
+        }
+
+        # The recovery keys: what the blue BitLocker recovery screen asks for after a BIOS update, a hardware change or a repair.
+        $Keys = @($Protectors | Where-Object { $_.Type -eq 3 })
+        if (-not $Keys -and $Protectors) {
+            Add-Item "Recovery key ($Drive)" 'None' 'Warning' "This drive has no recovery key. If Windows ever asks for one, the files on it cannot be recovered. To add one, run this as administrator: manage-bde -protectors -add $Drive -RecoveryPassword. Then save the key that it shows."
+        }
+        foreach ($K in $Keys) {
+            $Password = (Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorNumericalPassword -Arguments @{ VolumeKeyProtectorID = $K.Id }).NumericalPassword
+            if (-not $Password) { continue }
+            $KeyId = $K.Id.Trim('{}').Substring(0, 8).ToUpperInvariant()
+            $Pattern = [regex]::Escape($K.Id.Trim('{}'))
+            $Saved = @($EntraBackups | Where-Object { "$($_.Message) $(($_.Properties | ForEach-Object { $_.Value }) -join ' ')" -match $Pattern }) | Select-Object -First 1
+            if ($Saved) {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'OK' "Saved to your organization's Microsoft Entra ID on $($Saved.TimeCreated.ToString('d')): IT can look it up. You can also keep your own copy." $Password
+            } elseif ($InDomain) {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Your organization may keep a copy in Active Directory; ask IT. If you are not sure, copy the key and keep it somewhere safe that is not this computer.' $Password
+            } else {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Windows cannot tell whether a copy is saved in your Microsoft account: check at account.microsoft.com/devices/recoverykey (the key ID must match). If it is not there, copy the key and keep it somewhere safe that is not this computer: printed, in a password manager or on your phone.' $Password
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
 Start-Section 'Network'
 Invoke-Check 'Network adapters' {
     $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' })
@@ -2254,20 +2612,20 @@ function Show-DefaultSteps {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Fix-Up - What it does by default" Width="760" Height="720" MinWidth="520" MinHeight="400"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
-        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Grid Margin="18,16,18,16">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border Grid.Row="0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
       <StackPanel>
-        <TextBlock Text="What it does by default" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock Text="What it does by default" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold"/>
         <TextBlock x:Name="StepsIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
       </StackPanel>
     </Border>
-    <Border Grid.Row="1" Margin="0,12,0,0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
+    <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="StepsList" Margin="14,4,18,4"/>
       </ScrollViewer>
@@ -2280,9 +2638,7 @@ function Show-DefaultSteps {
   </Grid>
 </Window>
 '@
-    $StepsWindow = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $StepsXaml))
-    # The main window's button style, so both look the same.
-    $StepsWindow.Resources.MergedDictionaries.Add($Window.Resources)
+    $StepsWindow = New-ThemedWindow $StepsXaml
     $StepsWindow.Owner = $Window
     $StepsWindow.Icon = $Window.Icon
     $Steps = @(Get-PlannedSteps @('Unattended', 'SkipInteractive'))
@@ -2367,6 +2723,62 @@ function Format-RunLength($Run) {
 }
 
 # One finding: icon and text, as on the finished screen.
+# Places in Windows that the findings and System details mention, so a link can open them instead of the reader having
+# to find them. Any text that mentions one (spelled as here, case-sensitive) gets an "Open ..." link under it (see
+# Add-OpenLinks). Checked in order, and
+# each place is linked once; put the more specific pattern first.
+$OpenTargets = @(
+    @{ Pattern = 'reliability history|Reliability Monitor'; Label = 'Open Reliability Monitor'; Target = 'perfmon.exe'; Arguments = '/rel' }
+    @{ Pattern = 'BitLocker Drive Encryption'; Label = 'Open BitLocker settings'; Target = 'control.exe'; Arguments = '/name Microsoft.BitLockerDriveEncryption' }
+    @{ Pattern = 'Device encryption'; Label = 'Open Device encryption'; Target = 'ms-settings:deviceencryption' }
+    @{ Pattern = 'System Protection'; Label = 'Open System Protection'; Target = 'SystemPropertiesProtection.exe' }
+    @{ Pattern = '"Create a restore point"'; Label = 'Open System Restore'; Target = 'rstrui.exe' }
+    @{ Pattern = 'User Account Control|Control Panel > User Accounts'; Label = 'Open User Account Control settings'; Target = 'UserAccountControlSettings.exe' }
+    @{ Pattern = 'Device Manager'; Label = 'Open Device Manager'; Target = 'devmgmt.msc' }
+    @{ Pattern = 'Network & internet > Proxy'; Label = 'Open proxy settings'; Target = 'ms-settings:network-proxy' }
+    @{ Pattern = 'Advanced system settings'; Label = 'Open Performance Options'; Target = 'SystemPropertiesPerformance.exe' }
+    @{ Pattern = 'Time & language > Date & time'; Label = 'Open date and time settings'; Target = 'ms-settings:dateandtime' }
+    @{ Pattern = 'Windows Update > Update history'; Label = 'Open update history'; Target = 'ms-settings:windowsupdate-history' }
+    @{ Pattern = 'Settings > Windows Update'; Label = 'Open Windows Update'; Target = 'ms-settings:windowsupdate' }
+    @{ Pattern = 'Firewall & network protection'; Label = 'Open firewall settings'; Target = 'windowsdefender://network' }
+    @{ Pattern = 'Virus & threat protection|Defender in Windows Security'; Label = 'Open Virus & threat protection'; Target = 'windowsdefender://threat' }
+    @{ Pattern = 'Task Manager'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
+    @{ Pattern = 'Windows Memory Diagnostic'; Label = 'Open Windows Memory Diagnostic'; Target = 'mdsched.exe' }
+    @{ Pattern = 'account\.microsoft\.com/devices/recoverykey'; Label = 'Open your recovery keys online'; Target = 'https://account.microsoft.com/devices/recoverykey' }
+)
+
+# Opens one of $OpenTargets. Settings pages, Windows Security and web pages go through Explorer, so they open as the
+# signed-in user (a browser started from this administrator window would run as administrator too).
+function Open-Target($Entry) {
+    try {
+        if ($Entry.Target -match '^[a-z-]+:') { Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "`"$($Entry.Target)`"" }
+        elseif ($Entry.Arguments) { Start-Process -FilePath $Entry.Target -ArgumentList $Entry.Arguments }
+        else { Start-Process -FilePath $Entry.Target }
+    } catch {
+        Show-Message "Could not open it: $($_.Exception.Message)" -Icon Warning | Out-Null
+    }
+}
+
+# Adds a line of "Open ..." links to a panel for the places the text mentions. Nothing is added if it mentions none.
+function Add-OpenLinks($Panel, [string]$Text) {
+    $Found = @($OpenTargets | Where-Object { $Text -cmatch $_.Pattern })   # case-sensitive: the names as Windows writes them
+    if (-not $Found) { return }
+    $Line = New-Object System.Windows.Controls.TextBlock
+    $Line.TextWrapping = 'Wrap'
+    $Line.FontSize = 12
+    $Line.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
+    foreach ($Entry in $Found) {
+        if ($Line.Inlines.Count) { $Line.Inlines.Add((New-Object System.Windows.Documents.Run "    ")) }
+        $Link = New-Object System.Windows.Documents.Hyperlink (New-Object System.Windows.Documents.Run $Entry.Label)
+        $Link.Foreground = New-Brush '#0067C0'
+        $Link.Tag = $Entry
+        $Link.ToolTip = if ($Entry.Arguments) { "$($Entry.Target) $($Entry.Arguments)" } else { $Entry.Target }
+        $Link.Add_Click({ Open-Target $this.Tag })
+        $Line.Inlines.Add($Link)
+    }
+    [void]$Panel.Children.Add($Line)
+}
+
 function New-FindingRow([string]$Level, [string]$Text) {
     $Row = New-Object System.Windows.Controls.DockPanel
     $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
@@ -2378,9 +2790,12 @@ function New-FindingRow([string]$Level, [string]$Text) {
     $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
     $Icon.VerticalAlignment = 'Top'
     [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
-    $Body = New-Object System.Windows.Controls.TextBlock
-    $Body.Text = $Text
-    $Body.TextWrapping = 'Wrap'
+    $Body = New-Object System.Windows.Controls.StackPanel
+    $BodyText = New-Object System.Windows.Controls.TextBlock
+    $BodyText.Text = $Text
+    $BodyText.TextWrapping = 'Wrap'
+    [void]$Body.Children.Add($BodyText)
+    Add-OpenLinks $Body $Text
     [void]$Row.Children.Add($Icon)
     [void]$Row.Children.Add($Body)
     return $Row
@@ -2392,7 +2807,7 @@ function Show-RunHistory {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Fix-Up - Previous runs" Width="900" Height="640" MinWidth="640" MinHeight="400"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
-        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Grid Margin="18,16,18,16">
     <Grid.RowDefinitions>
       <RowDefinition Height="*"/>
@@ -2402,16 +2817,16 @@ function Show-RunHistory {
       <ColumnDefinition Width="270"/>
       <ColumnDefinition Width="*"/>
     </Grid.ColumnDefinitions>
-    <Border Grid.Column="0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4">
+    <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4">
       <ListBox x:Name="RunList" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
     </Border>
-    <Border Grid.Column="1" Margin="12,0,0,0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14,6,14">
+    <Border Grid.Column="1" Margin="12,0,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14,6,14">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,12,0">
-          <TextBlock x:Name="RunTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="RunTitle" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
           <TextBlock x:Name="RunFacts" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
           <TextBlock x:Name="RunOptions" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
-          <TextBlock Text="What it found" FontWeight="SemiBold" FontSize="14" Margin="0,16,0,4"/>
+          <TextBlock Text="What it found" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,16,0,4"/>
           <StackPanel x:Name="RunFindings"/>
         </StackPanel>
       </ScrollViewer>
@@ -2427,9 +2842,7 @@ function Show-RunHistory {
   </Grid>
 </Window>
 '@
-    $History = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $HistoryXaml))
-    # The main window's button style, so both look the same.
-    $History.Resources.MergedDictionaries.Add($Window.Resources)
+    $History = New-ThemedWindow $HistoryXaml
     $History.Owner = $Window
     $History.Icon = $Window.Icon
     $script:Hist = @{ Window = $History }
@@ -2511,20 +2924,20 @@ function Show-SystemDetails {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Fix-Up - System details" Width="900" Height="760" MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
-        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Grid Margin="18,16,18,16">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border Grid.Row="0" Background="White" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
       <StackPanel>
-        <TextBlock Text="System details" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold"/>
         <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" Margin="0,2,0,0" TextWrapping="Wrap" Text="Collecting..."/>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
-          <TextBlock Text="Worth a look" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
+          <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
           <StackPanel x:Name="AttentionList"/>
         </StackPanel>
       </StackPanel>
@@ -2545,9 +2958,7 @@ function Show-SystemDetails {
   </Grid>
 </Window>
 '@
-    $Details = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $DetailsXaml))
-    # The main window's button style, so both look the same.
-    $Details.Resources.MergedDictionaries.Add($Window.Resources)
+    $Details = New-ThemedWindow $DetailsXaml
     $Details.Owner = $Window
     $Details.Icon = $Window.Icon
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
@@ -2656,12 +3067,71 @@ function Get-DetailSection([string]$Name) {
     $Card.Margin = New-Object System.Windows.Thickness 0, 0, 0, 10
     $Stack = New-Object System.Windows.Controls.StackPanel
     $Title = New-DetailText $Name '#1F2328' 'SemiBold' 15
+    $Title.FontFamily = $Window.FindResource('HeadingFont')
     $Title.Margin = New-Object System.Windows.Thickness 0, 0, 0, 6
     [void]$Stack.Children.Add($Title)
     $Card.Child = $Stack
     [void]$script:Det.SectionsPanel.Children.Add($Card)
     $script:Det.Sections[$Name] = $Stack
     return $Stack
+}
+
+# A BitLocker recovery key: hidden until Show key, and Copy key puts it on the clipboard. It is never in the report.
+function New-RecoveryKeyPanel([string]$Key) {
+    $Panel = New-Object System.Windows.Controls.StackPanel
+    $Panel.Margin = New-Object System.Windows.Thickness 0, 4, 0, 2
+    $Text = New-Object System.Windows.Controls.TextBox
+    $Text.IsReadOnly = $true
+    $Text.BorderThickness = New-Object System.Windows.Thickness 0
+    $Text.Background = [System.Windows.Media.Brushes]::Transparent
+    $Text.Foreground = New-Brush '#1F2328'
+    $Text.FontFamily = New-Object System.Windows.Media.FontFamily 'Cascadia Mono, Consolas'
+    $Text.FontSize = 14
+    $Text.Padding = New-Object System.Windows.Thickness 0
+    $Text.Text = $Key -replace '\d', [string][char]0x2022
+    [void]$Panel.Children.Add($Text)
+    $Buttons = New-Object System.Windows.Controls.StackPanel
+    $Buttons.Orientation = 'Horizontal'
+    $Buttons.Margin = New-Object System.Windows.Thickness 0, 6, 0, 0
+    $Show = New-Object System.Windows.Controls.Button
+    $Show.Content = 'Show key'; $Show.Padding = New-Object System.Windows.Thickness 12, 4, 12, 4; $Show.MinWidth = 0; $Show.Margin = New-Object System.Windows.Thickness 0
+    $Show.Tag = @{ Text = $Text; Key = $Key }
+    $Show.Add_Click({ Switch-RecoveryKeyShown $this })
+    $Copy = New-Object System.Windows.Controls.Button
+    $Copy.Content = 'Copy key'; $Copy.Padding = New-Object System.Windows.Thickness 12, 4, 12, 4; $Copy.MinWidth = 0
+    $Copy.ToolTip = 'Puts the key on the clipboard, to paste into a password manager, a note or a document you print. It is kept out of clipboard history.'
+    $Copy.Tag = $Key
+    $Copy.Add_Click({ Copy-RecoveryKey $this })
+    [void]$Buttons.Children.Add($Show)
+    [void]$Buttons.Children.Add($Copy)
+    [void]$Panel.Children.Add($Buttons)
+    return $Panel
+}
+
+function Switch-RecoveryKeyShown($Button) {
+    $State = $Button.Tag
+    if ($Button.Content -eq 'Show key') {
+        $State.Text.Text = $State.Key
+        $Button.Content = 'Hide key'
+    } else {
+        $State.Text.Text = $State.Key -replace '\d', [string][char]0x2022
+        $Button.Content = 'Show key'
+    }
+}
+
+# Copies a recovery key, marked so that Windows keeps it out of clipboard history (Win+V) and cloud clipboard sync.
+function Copy-RecoveryKey($Button) {
+    try {
+        $Data = New-Object System.Windows.DataObject
+        $Data.SetData([System.Windows.DataFormats]::UnicodeText, [string]$Button.Tag)
+        foreach ($Format in 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
+            $Data.SetData($Format, (New-Object System.IO.MemoryStream (, [BitConverter]::GetBytes([int]0))))
+        }
+        [System.Windows.Clipboard]::SetDataObject($Data, $true)
+        $Button.Content = 'Copied'
+    } catch {
+        Show-Message "The key could not be copied: $($_.Exception.Message)`n`nClick Show key and write it down instead." -Icon Warning | Out-Null
+    }
 }
 
 function Add-DetailRow($Item) {
@@ -2680,11 +3150,13 @@ function Add-DetailRow($Item) {
     $Right = New-Object System.Windows.Controls.StackPanel
     $ValueColor = if ($Item.Level -in 'Problem', 'Warning') { $DetailLook[$Item.Level].Color } else { '#1F2328' }
     [void]$Right.Children.Add((New-DetailText $Item.Value $ValueColor))
+    if ($Item.RecoveryKey) { [void]$Right.Children.Add((New-RecoveryKeyPanel $Item.RecoveryKey)) }
     if ($Item.Detail) {
         $DetailText = New-DetailText $Item.Detail '#6B7280' 'Normal' 12
         $DetailText.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
         [void]$Right.Children.Add($DetailText)
     }
+    Add-OpenLinks $Right "$($Item.Value) $($Item.Detail)"
     [System.Windows.Controls.Grid]::SetColumn($Name, 1)
     [System.Windows.Controls.Grid]::SetColumn($Right, 2)
     foreach ($Element in $Icon, $Name, $Right) { [void]$Row.Children.Add($Element) }

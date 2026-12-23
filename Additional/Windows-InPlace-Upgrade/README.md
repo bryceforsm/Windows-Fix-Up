@@ -2,6 +2,8 @@
 
 > [!NOTE]
 > This is a specialized companion to the main [Windows Fix-Up](../../README.md) and [Windows Update Fix](../Windows-Update-Fix/README.md) scripts. When the lighter policy/cache/component-store repairs are not enough — updates that simply refuse to install (`0x800f081f`, `0x80073712`, `0x800f0988`, stuck at a percentage), or deep servicing-stack corruption — an **in-place upgrade (repair install)** is the most reliable fix. It re-lays the entire operating system while keeping your apps, settings, and files, and rebuilds the servicing stack from scratch.
+>
+> Like the other companion scripts, it is not fully fleshed out: it is less polished and less tested than Windows Fix-Up, but useful in the situation it is made for. Start with Windows Fix-Up unless you know you need this one.
 
 This PowerShell script automates the whole process: it detects your installed Windows version, **automatically obtains the matching official Microsoft ISO** (via the community [Fido](https://github.com/pbatard/Fido) helper, which queries Microsoft's own download servers), downloads it, mounts it, and launches Windows Setup in in-place-upgrade mode.
 
