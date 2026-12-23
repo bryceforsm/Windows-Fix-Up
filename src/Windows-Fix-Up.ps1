@@ -64,7 +64,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.22.4'
+$ScriptVersion = '2026.12.22.5'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -2966,6 +2966,78 @@ Invoke-Check 'User Account Control' {
     if ($Lua -eq 0) { Add-Item 'User Account Control' 'Off' 'Warning' 'With User Account Control off, Store apps and some settings stop working, and any program gets full control of Windows. Turn it back on in Control Panel > User Accounts.' }
     else { Add-Item 'User Account Control' 'On' 'OK' }
 }
+# Windows Hello: what this computer can use to sign in (face camera, fingerprint reader, PIN, security key), who has
+# set up face or fingerprint, and the settings and policies around it. A PIN itself is stored where only Windows can
+# read it, so it shows only when it must exist (face or fingerprint need one) or Windows reports it.
+Invoke-Check 'Windows Hello' {
+    $Bio = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Biometric'" -ErrorAction SilentlyContinue)
+    $Face = @($Bio | Where-Object { $_.Name -match 'Facial|Face' })
+    $Finger = @($Bio | Where-Object { $_.Name -notmatch 'Facial|Face' })
+    $Service = Get-Service -Name WbioSrvc -ErrorAction SilentlyContinue
+    $Fido = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{F8A1793B-7873-4046-B2A7-1F318747F427}'
+
+    # Who has set up face or fingerprint (the bits are Windows' biometric types: 2 face, 8 fingerprint, 16 iris).
+    $Kinds = @{ 2 = 'face'; 8 = 'fingerprint'; 16 = 'iris' }
+    $People = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WinBio\AccountInfo' -ErrorAction SilentlyContinue | ForEach-Object {
+        $Info = Get-ItemProperty $_.PSPath
+        $Factors = [int]$Info.EnrolledFactors
+        if (-not $Factors) { return }
+        $Name = try { (New-Object System.Security.Principal.SecurityIdentifier $_.PSChildName).Translate([System.Security.Principal.NTAccount]).Value -replace '^[^\\]*\\', '' } catch { 'An account that was deleted' }
+        $Ways = @(2, 8, 16 | Where-Object { $Factors -band $_ } | ForEach-Object {
+            $Way = $Kinds[$_]
+            if ($_ -eq 2 -and -not $Face) { "$Way (no face camera connected now)" } elseif ($_ -eq 8 -and -not $Finger) { "$Way (no fingerprint reader connected now)" } else { $Way }
+        })
+        $Dates = @(
+            $(if ($Info.BioEnrolledTime) { try { "set up $([datetime]::FromFileTime([long]$Info.BioEnrolledTime).ToString('yyyy-MM-dd'))" } catch { } }),
+            $(if ($Info.LastBioUseTime) { try { "last used $(Format-Age ([datetime]::FromFileTime([long]$Info.LastBioUseTime)))" } catch { } })
+        ) | Where-Object { $_ }
+        [PSCustomObject]@{ Name = $Name; Text = "$((@('PIN') + $Ways) -join ', ')$(if ($Dates) { "; $($Dates -join ', ')" })" }
+    })
+
+    # The signed-in person (also when Windows Fix-Up runs as a different administrator), for their own settings.
+    $UserSid = try { (New-Object System.Security.Principal.NTAccount (Get-CimInstance Win32_ComputerSystem).UserName).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { '' }
+    $HelloForBusinessPin = (@(& dsregcmd.exe /status 2>$null) -match '^\s*NgcSet\s*:\s*YES') -as [bool]
+
+    $Providers = @{
+        '{8AF662BF-65A0-4D0A-A540-A338A999D36F}' = 'Face'; '{BEC09223-B018-416D-A0AC-523971B639F5}' = 'Fingerprint'
+        '{D6886603-9D2F-4EB2-B667-1971041FA96B}' = 'PIN'; '{CB82EA12-9F71-446D-89E1-8D0924E1256E}' = 'PIN'
+        '{60B78E88-EAD8-445C-9CFD-0B87F74EA6CD}' = 'Password'; '{F8A1793B-7873-4046-B2A7-1F318747F427}' = 'Security key'
+        '{2135F72A-90B5-4ED3-A7F1-8BB705AC276A}' = 'Picture password'; '{8FD7E19C-3BF7-489B-A72C-846AB3678C96}' = 'Smart card'
+    }
+    $Last = $Providers["$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI' -ErrorAction SilentlyContinue).LastLoggedOnProvider)".ToUpperInvariant()]
+    $Passwordless = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device' -ErrorAction SilentlyContinue).DevicePasswordLessBuildVersion
+    $Enhanced = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\SecureBiometrics' -ErrorAction SilentlyContinue).Enabled -eq 1
+    $DynamicLock = if ($UserSid) { (Get-ItemProperty "Registry::HKEY_USERS\$UserSid\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -ErrorAction SilentlyContinue).EnableGoodbye -eq 1 } else { $null }
+    $Business = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\PassportForWork' -ErrorAction SilentlyContinue
+    $BioPolicy = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Biometrics' -ErrorAction SilentlyContinue
+
+    $Fields = @(
+        (New-Field 'Face recognition' $(if ($Face) { 'Available (a Windows Hello camera)' } else { 'No Windows Hello face camera' }))
+        (New-Field 'Fingerprint' $(if ($Finger) { "Available ($(($Finger | ForEach-Object { $_.Name }) -join ', '))" } else { 'No fingerprint reader' }))
+        (New-Field 'PIN' $(if ($HelloForBusinessPin) { 'Set up (Windows Hello for Business)' }))
+        (New-Field 'Security key' $(if ($Fido) { 'Supported (a USB or NFC key, or a phone)' }))
+    )
+    $Fields += @($People | ForEach-Object { New-Field "Set up by $($_.Name)" $_.Text })
+    $Fields += @(
+        (New-Field 'Last sign-in used' $Last)
+        (New-Field 'Only Windows Hello for Microsoft accounts' $(switch ("$Passwordless") { '2' { 'On (no password sign-in on this computer)' } '0' { 'Off' } default { '' } }))
+        (New-Field 'Enhanced Sign-in Security' $(if ($Enhanced) { 'On (face and fingerprint data kept in a protected part of memory)' } elseif ($Face -or $Finger) { 'Off' }))
+        (New-Field 'Dynamic lock' $(if ($null -ne $DynamicLock) { if ($DynamicLock) { 'On (locks when your paired phone goes out of range)' } else { 'Off' } }))
+        (New-Field 'Windows Hello for Business' $(if ($Business -and $Business.Enabled -eq 1) { "Set up by your organization$(if ($Business.RequireSecurityDevice -eq 1) { ', TPM required' })" } elseif ($Business -and $Business.Enabled -eq 0) { 'Turned off by your organization' }))
+    )
+
+    $Level = 'Info'; $Detail = @()
+    if (($Face -or $Finger) -and $Service -and "$($Service.StartType)" -eq 'Disabled') { $Level = 'Warning'; $Detail += 'The Windows Biometric Service is turned off, so face and fingerprint sign-in cannot work. Set it back to Automatic in Services.' }
+    $Broken = @($Bio | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -ne 0 })
+    if ($Broken) { $Level = 'Warning'; $Detail += "$(($Broken | ForEach-Object { $_.Name }) -join ', ') has a problem (code $($Broken[0].ConfigManagerErrorCode)), so it cannot be used to sign in. Look in Device Manager." }
+    if ($BioPolicy -and $BioPolicy.Enabled -eq 0) { $Detail += 'A policy turns off face and fingerprint sign-in on this computer.' }
+    if ($Business -and $Business.Enabled -eq 0) { $Detail += 'Your organization has turned off Windows Hello.' }
+    if (($Face -or $Finger) -and -not $People -and $Level -eq 'Info') { $Detail += "This computer can sign in with $(@($(if ($Face) { 'your face' }), $(if ($Finger) { 'a fingerprint' })) -join ' or '), but nobody has set it up. It is quicker than a password and harder to steal: Settings > Accounts > Sign-in options." }
+
+    $Ways = @($(if ($Face) { 'face' }), $(if ($Finger) { 'fingerprint' }), 'PIN', $(if ($Fido) { 'security key' })) | Where-Object { $_ }
+    $Value = if ($People) { "Set up by $(($People | ForEach-Object { $_.Name }) -join ', ')" } else { "Can use: $($Ways -join ', ')" }
+    Add-Item 'Windows Hello' $Value $Level ($Detail -join ' ') -Fields $Fields
+}
 Invoke-Check 'Core isolation' {
     $Guard = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
     $Integrity = @($Guard.SecurityServicesRunning) -contains 2
@@ -3346,6 +3418,7 @@ $OpenTargets = @(
     @{ Pattern = 'Power & battery'; Label = 'Open Power & battery settings'; Target = 'ms-settings:powersleep' }
     @{ Pattern = 'Printers & scanners'; Label = 'Open Printers & scanners'; Target = 'ms-settings:printers' }
     @{ Pattern = 'Core isolation'; Label = 'Open Core isolation'; Target = 'windowsdefender://coreisolation' }
+    @{ Pattern = 'Sign-in options'; Label = 'Open Sign-in options'; Target = 'ms-settings:signinoptions' }
     @{ Pattern = 'Settings > System > Remote Desktop'; Label = 'Open Remote Desktop settings'; Target = 'ms-settings:remotedesktop' }
     @{ Pattern = 'Windows Memory Diagnostic'; Label = 'Open Windows Memory Diagnostic'; Target = 'mdsched.exe' }
     @{ Pattern = 'account\.microsoft\.com/devices/recoverykey'; Label = 'Open your recovery keys online'; Target = 'https://account.microsoft.com/devices/recoverykey' }
