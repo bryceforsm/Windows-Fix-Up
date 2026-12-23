@@ -64,7 +64,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.22.2'
+$ScriptVersion = '2026.12.22.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -771,14 +771,113 @@ function New-ThemedWindow([xml]$Doc) {
     return $Win
 }
 
+# A message or question in a small window in the app's own look (card, colors, buttons, dark mode), instead of
+# the plain Windows message box. Returns 'Yes' or 'No' for YesNo, 'OK' otherwise. In the text, a blank line starts a
+# paragraph, a line starting with "- " is a list item, and a line ending in ":" just above a list is its heading.
 function Show-Message {
     param(
         [string]$Text,
         [string]$Buttons = 'OK',
-        [string]$Icon = 'Information'
+        [string]$Icon = 'Information',
+        [string]$Title = '',
+        [string]$YesText = 'Yes',
+        [string]$NoText = 'No'
     )
-    return [System.Windows.MessageBox]::Show($Text, 'Windows Fix-Up', $Buttons, $Icon)
+    $Kinds = @{
+        Information = @{ Glyph = '&#xE946;'; Fill = '{DynamicResource ThemeAccentFill}'; Heading = 'Windows Fix-Up' }
+        Question    = @{ Glyph = '&#xE9CE;'; Fill = '{DynamicResource ThemeAccentFill}'; Heading = 'Windows Fix-Up' }
+        Warning     = @{ Glyph = '&#xE7BA;'; Fill = '#C27803'; Heading = 'Windows Fix-Up' }
+        Error       = @{ Glyph = '&#xE783;'; Fill = '#C42B1C'; Heading = 'Something went wrong' }
+    }
+    $Kind = if ($Kinds.ContainsKey($Icon)) { $Kinds[$Icon] } else { $Kinds.Information }
+    if (-not $Title) { $Title = $Kind.Heading }
+    try {
+        [xml]$MessageXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up" Width="520" SizeToContent="Height" WindowStartupLocation="CenterScreen" ShowInTaskbar="False"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Border Margin="18" CornerRadius="10" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20,22,18">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
+    </Border.Effect>
+    <DockPanel>
+      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="$($Kind.Fill)" VerticalAlignment="Top" Margin="0,2,16,0">
+        <TextBlock Text="$($Kind.Glyph)" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <StackPanel>
+        <TextBlock x:Name="MsgTitle" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
+        <StackPanel x:Name="MsgBody" Margin="0,2,0,0"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+          <Button x:Name="MsgNo" Padding="16,6" MinWidth="88" Margin="0,0,8,0" IsCancel="True"/>
+          <Button x:Name="MsgYes" Style="{StaticResource Primary}" FontSize="13" Padding="18,6" MinWidth="96" Margin="0" IsDefault="True"/>
+        </StackPanel>
+      </StackPanel>
+    </DockPanel>
+  </Border>
+</Window>
+"@
+        $Msg = New-ThemedWindow $MessageXaml
+        $Msg.Icon = New-AppIcon
+        # Over the window it belongs to, when one is open.
+        $Owner = @([System.Windows.Application]::Current.Windows | Where-Object { $_ -ne $Msg -and $_.IsVisible -and $_.IsActive }) | Select-Object -First 1
+        if ($Owner) { $Msg.Owner = $Owner; $Msg.WindowStartupLocation = 'CenterOwner' } else { $Msg.Topmost = $true }
+        $Msg.FindName('MsgTitle').Text = $Title
+
+        $Body = $Msg.FindName('MsgBody')
+        foreach ($Paragraph in ($Text.Trim() -replace "`r", '' -split "`n\s*`n")) {
+            $Lines = @($Paragraph -split "`n")
+            for ($I = 0; $I -lt $Lines.Count; $I++) {
+                $Line = $Lines[$I].Trim()
+                $Top = if ($I -eq 0) { 10 } else { 2 }
+                if ($Line -match '^-\s+(.+)$') {
+                    $Row = New-Object System.Windows.Controls.DockPanel
+                    $Row.Margin = New-Object System.Windows.Thickness(4, $(if ($I -eq 0) { 8 } else { 3 }), 0, 0)
+                    $Dot = New-Object System.Windows.Controls.TextBlock
+                    $Dot.Text = [string][char]0x2022
+                    $Dot.Width = 14
+                    $Dot.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'ThemeAccentFill')
+                    [System.Windows.Controls.DockPanel]::SetDock($Dot, 'Left')
+                    $Item = New-Object System.Windows.Controls.TextBlock
+                    $Item.Text = $Matches[1]
+                    $Item.TextWrapping = 'Wrap'
+                    [void]$Row.Children.Add($Dot)
+                    [void]$Row.Children.Add($Item)
+                    [void]$Body.Children.Add($Row)
+                    continue
+                }
+                $Block = New-Object System.Windows.Controls.TextBlock
+                $Block.Text = $Line
+                $Block.TextWrapping = 'Wrap'
+                $Block.Margin = New-Object System.Windows.Thickness(0, $Top, 0, 0)
+                if ($Line.EndsWith(':') -and $I + 1 -lt $Lines.Count -and $Lines[$I + 1].Trim() -match '^-\s') { $Block.FontWeight = 'SemiBold' }
+                else { $Block.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Theme3D444D') }
+                [void]$Body.Children.Add($Block)
+            }
+        }
+
+        $Result = @{ Value = $(if ($Buttons -eq 'YesNo') { 'No' } else { 'OK' }) }
+        $Yes = $Msg.FindName('MsgYes'); $No = $Msg.FindName('MsgNo')
+        if ($Buttons -eq 'YesNo') {
+            $Yes.Content = $YesText; $No.Content = $NoText
+            $Yes.Add_Click({ $Result.Value = 'Yes'; $Msg.Close() }.GetNewClosure())
+            $No.Add_Click({ $Msg.Close() }.GetNewClosure())
+        } else {
+            $No.Visibility = 'Collapsed'
+            $Yes.Content = 'OK'; $Yes.IsCancel = $true
+            $Yes.Add_Click({ $Msg.Close() }.GetNewClosure())
+        }
+        $Msg.Add_MouseLeftButtonDown({ try { $Msg.DragMove() } catch { } }.GetNewClosure())
+        $Msg.Add_ContentRendered({ [void]$Yes.Focus() }.GetNewClosure())
+        [void]$Msg.ShowDialog()
+        return $Result.Value
+    } catch {
+        # The plain Windows message box if the window cannot be shown.
+        return [string][System.Windows.MessageBox]::Show("$(if ($Title -ne 'Windows Fix-Up') { "$Title`n`n" })$Text", 'Windows Fix-Up', $Buttons, $Icon)
+    }
 }
+
 
 # The icon for the title bar and taskbar (instead of PowerShell's): a glyph on a rounded gradient square, drawn
 # here so no image file is needed. The glyph is centered by its outline, so it sits exactly in the middle.
@@ -938,13 +1037,13 @@ $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
 $IsSupportedEngine = (-not $IsCore -or $PSVersionTable.PSVersion.Major -ge 7) -and (-not $UseWindowsPowerShell -or -not $IsCore)
 if (-not $IsAdmin -or -not $IsSta -or -not $IsSupportedEngine) {
     if (-not $PSCommandPath) {
-        Show-Message 'Please start Windows Fix-Up by double-clicking Windows-Fix-Up.bat.' -Icon Warning | Out-Null
+        Show-Message 'Please start it by double-clicking Windows-Fix-Up.bat.' -Icon Warning | Out-Null
         exit 1
     }
     # Stay in this PowerShell if it is a supported one; otherwise pick the best one installed.
     $Target = if ($IsSupportedEngine) { $CurrentExe } else { Get-PreferredPowerShell }
     if ($IsAdmin) {
-        try { [void](Start-Relaunch -Exe $Target) } catch { Show-Message "Windows Fix-Up could not start.`n`n$($_.Exception.Message)" -Icon Error | Out-Null }
+        try { [void](Start-Relaunch -Exe $Target) } catch { Show-Message $_.Exception.Message -Icon Error -Title 'Windows Fix-Up could not start' | Out-Null }
         exit
     }
     Request-Elevation { Start-Relaunch -Exe $Target -Elevate }
@@ -1006,7 +1105,7 @@ foreach ($Param in $ScriptAst.ParamBlock.Parameters) {
     }
 }
 if (-not $Options) {
-    Show-Message "Could not read the options from:`n$MainScript`n`nThe file may be damaged. Please download Windows-Fix-Up.bat again." -Icon Error | Out-Null
+    Show-Message "Could not read the options from:`n$MainScript`n`nThe file may be damaged. Please download Windows-Fix-Up.bat again." -Icon Error -Title 'The options could not be read' | Out-Null
     exit 1
 }
 
@@ -1620,7 +1719,7 @@ function Start-FixUp {
     if ($NoRestorePoint) { $Cautions += "  - $RestorePointCaution" }
     $CautionText = if ($Cautions) { "`n`nPlease note:`n" + ($Cautions -join "`n") } else { '' }
     $StepCountText = if ($Planned.Count) { "That is $($Planned.Count) steps, which " } else { 'This ' }
-    $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first.`n`nStart now?" -Buttons YesNo -Icon Question
+    $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first." -Buttons YesNo -Icon Question -Title 'Start the repairs?' -YesText 'Start' -NoText 'Not now'
     if ($Answer -ne 'Yes') { return }
 
     $script:Steps = $Planned
@@ -1655,7 +1754,7 @@ function Start-FixUp {
     try {
         $script:Proc = [System.Diagnostics.Process]::Start($Psi)
     } catch {
-        Show-Message "Could not start the repairs.`n`n$($_.Exception.Message)" -Icon Error | Out-Null
+        Show-Message $_.Exception.Message -Icon Error -Title 'Could not start the repairs' | Out-Null
         return
     }
     $script:Readers = @((Start-Reader $script:Proc.StandardOutput $script:Queue), (Start-Reader $script:Proc.StandardError $script:Queue))
@@ -1815,7 +1914,7 @@ $RestartTimer.Add_Tick({
 
 $Ui.StartButton.Add_Click({ Start-FixUp })
 $Ui.StopButton.Add_Click({
-    $Answer = Show-Message "Stop Windows Fix-Up now?`n`nThe current step will be interrupted. It is safe to run Windows Fix-Up again later." -Buttons YesNo -Icon Warning
+    $Answer = Show-Message 'The current step will be interrupted. It is safe to run Windows Fix-Up again later.' -Buttons YesNo -Icon Warning -Title 'Stop Windows Fix-Up now?' -YesText 'Stop' -NoText 'Keep running'
     if ($Answer -eq 'Yes') {
         $script:UserStopped = $true
         $Ui.StatusTitle.Text = 'Stopping...'
@@ -1827,7 +1926,7 @@ $Ui.OpenLogButton.Add_Click({
     if ($Path) {
         Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$Path`""
     } else {
-        Show-Message "The log file has not been created yet. Logs are saved in:`n$ScriptRoot" | Out-Null
+        Show-Message "Logs are saved in:`n$ScriptRoot" -Title 'No log file yet' | Out-Null
     }
 })
 $Ui.RestartNowButton.Add_Click({ Invoke-Restart })
@@ -1899,7 +1998,12 @@ Invoke-Check 'Computer' {
     $Board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
     $BoardName = "$($Board.Manufacturer) $($Board.Product)".Trim()
     $Model = if ("$($Cs.Model)".Trim() -notmatch $Placeholder) { "$($Cs.Manufacturer) $($Cs.Model)".Trim() } elseif ($BoardName) { "Custom-built, motherboard $BoardName" } else { "$($Cs.Manufacturer)".Trim() }
-    Add-Item 'Computer' $Model 'Info' '' -Fields @((New-Field 'Computer name' $env:COMPUTERNAME), $Member)
+    # Joined to an organization's Microsoft Entra ID (work or school), from dsregcmd (its labels are not translated).
+    $Join = @{}
+    foreach ($Line in @(& dsregcmd.exe /status 2>$null)) { if ($Line -match '^\s*(AzureAdJoined|WorkplaceJoined|TenantName)\s*:\s*(.+?)\s*$') { $Join[$Matches[1]] = $Matches[2] } }
+    $Entra = if ($Join.AzureAdJoined -eq 'YES') { "Joined$(if ($Join.TenantName) { " ($($Join.TenantName))" })" } else { '' }
+    $Workplace = if ($Join.WorkplaceJoined -eq 'YES') { 'Added (a work or school account is signed in)' } else { '' }
+    Add-Item 'Computer' $Model 'Info' '' -Fields @((New-Field 'Computer name' $env:COMPUTERNAME), $Member, (New-Field 'Microsoft Entra ID' $Entra), (New-Field 'Work or school account' $Workplace))
     $Bios = Get-CimInstance Win32_BIOS
     $Serial = "$($Bios.SerialNumber)".Trim()
     if ($Serial -match $Placeholder) { $Serial = "$((Get-CimInstance Win32_SystemEnclosure).SerialNumber)".Trim() }
@@ -1953,6 +2057,20 @@ Invoke-Check 'Activation' {
         if ($Lic.LicenseStatus -eq 1) { Add-Item 'Activation' 'Activated' 'OK' }
         else { Add-Item 'Activation' "Not activated (status $($Lic.LicenseStatus))" 'Warning' 'Some settings are locked and Windows shows reminders until it is activated.' }
     }
+}
+Invoke-Check 'Language and region' {
+    $Ui = (Get-UICulture).DisplayName
+    $Languages = try { @(Get-WinUserLanguageList -ErrorAction Stop | ForEach-Object { $_.Autonym }) } catch { @() }
+    $Zone = Get-TimeZone
+    $Offset = $Zone.GetUtcOffset((Get-Date))
+    $OffsetText = 'UTC{0}{1:hh\:mm}' -f $(if ($Offset -lt [TimeSpan]::Zero) { '-' } else { '+' }), $Offset
+    $ZoneName = $Zone.DisplayName -replace '^\(UTC[^)]*\)\s*', ''
+    Add-Item 'Language and region' "$Ui, $($Zone.Id)" 'Info' '' -Fields @(
+        (New-Field 'Display language' $Ui)
+        (New-Field 'Languages and keyboards' ($Languages -join ', '))
+        (New-Field 'Region format' (Get-Culture).DisplayName)
+        (New-Field 'Time zone' "$ZoneName ($OffsetText)")
+    )
 }
 Invoke-Check 'Product key' {
     # Computers sold with Windows have its key stored in the firmware; it is needed only if a reinstall does not activate by itself.
@@ -2205,6 +2323,22 @@ Invoke-Check 'Update policies' {
     if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) { Add-Item 'Update policies' ($Set -join '; ') 'Note' 'Set by policy, probably by your organization.' }
     else { Add-Item 'Update policies' ($Set -join '; ') 'Warning' 'On a home computer these are usually left behind by "tweak" tools or a former job or school. "Reset local Group Policy" removes them.' }
 }
+Invoke-Check 'Restore points' {
+    # Through WMI: Get-ComputerRestorePoint is not in PowerShell 7. Needs administrator rights.
+    try { $Points = @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction Stop) } catch { Add-Item 'Restore points' 'Not readable without administrator rights' 'Info'; return }
+    if (-not $Points) {
+        Add-Item 'Restore points' 'None' 'Note' 'Without a restore point there is no quick way back after a bad update or driver. Turn on System Protection for the Windows drive (Create a restore point in the Start menu), or let Windows Fix-Up make one when it runs.'
+        return
+    }
+    $Dated = @($Points | ForEach-Object {
+        $When = try { [datetime]::ParseExact("$($_.CreationTime)".Substring(0, 14), 'yyyyMMddHHmmss', $null).ToLocalTime() } catch { $null }
+        [PSCustomObject]@{ When = $When; What = "$($_.Description)" }
+    } | Sort-Object When -Descending)
+    $Last = $Dated[0]
+    $Level = if ($Last.When -and $Last.When -lt (Get-Date).AddDays(-30)) { 'Note' } else { 'OK' }
+    $Detail = if ($Level -eq 'Note') { 'The newest restore point is over a month old, so going back would undo a lot. Windows Fix-Up makes one when it runs.' } else { '' }
+    Add-Item 'Restore points' "$($Dated.Count), the newest $(if ($Last.When) { "$($Last.When.ToString('yyyy-MM-dd')) ($(Format-Age $Last.When))" })" $Level $Detail -Fields @($Dated | Select-Object -First 5 | ForEach-Object { New-Field $(if ($_.When) { $_.When.ToString('yyyy-MM-dd HH:mm') } else { '' }) $_.What })
+}
 Invoke-Check 'Programs installed (14 days)' {
     $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
     $Cutoff = $Since14.ToString('yyyyMMdd')
@@ -2229,6 +2363,20 @@ Invoke-Check 'Startup programs' {
     $Names = @(Get-CimInstance Win32_StartupCommand | ForEach-Object Name | Select-Object -Unique)
     if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) }
     else { Add-Item 'Startup programs' "$($Names.Count)" 'Info' (($Names) -join ', ') }
+}
+Invoke-Check 'Startup time' {
+    # Windows' own measurement of each start (event 100), from power on to a usable desktop. Needs administrator rights.
+    $Starts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 100 } -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object {
+        $Data = ([xml]$_.ToXml()).Event.EventData.Data
+        $Ms = ($Data | Where-Object { $_.Name -eq 'BootTime' } | Select-Object -First 1).'#text'
+        if ($Ms) { [PSCustomObject]@{ When = $_.TimeCreated; Seconds = [double]$Ms / 1000 } }
+    })
+    if (-not $Starts) { return }
+    $Last = $Starts[0]
+    $Average = ($Starts | Measure-Object Seconds -Average).Average
+    $Level = if ($Last.Seconds -ge 120) { 'Note' } else { 'Info' }
+    $Detail = if ($Level -eq 'Note') { 'Windows takes a long time to start. Fewer startup programs, a solid-state drive instead of a hard drive, and up-to-date drivers help.' } else { '' }
+    Add-Item 'Startup time' "$([int]$Last.Seconds) seconds (on $($Last.When.ToString('yyyy-MM-dd')))" $Level $Detail -Fields @((New-Field "Average of the last $($Starts.Count)" "$([int]$Average) seconds"))
 }
 Invoke-Check 'Busiest programs' {
     $Memory = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6
@@ -2259,11 +2407,19 @@ Invoke-Check 'Temporary files' {
 }
 
 # ---------------------------------------------------------------------------
-Start-Section 'Processor, memory and power'
+Start-Section 'Processor and memory'
 Invoke-Check 'Processor' {
     $Cpu = @(Get-CimInstance Win32_Processor)
     $Load = [int](($Cpu | Measure-Object LoadPercentage -Average).Average)
-    Add-Item 'Processor' "$($Cpu[0].Name)".Trim() 'Info' "$(($Cpu | Measure-Object NumberOfCores -Sum).Sum) cores, $(($Cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum) threads; $Load% busy right now"
+    # With Windows' hypervisor running (Hyper-V, WSL, memory integrity), the processor reports virtualization as off.
+    $Virtualization = if ((Get-CimInstance Win32_ComputerSystem).HypervisorPresent) { 'On (in use by Windows)' } elseif ($Cpu[0].VirtualizationFirmwareEnabled) { 'On' } else { 'Off in the BIOS/UEFI settings (needed for virtual machines and WSL)' }
+    Add-Item 'Processor' "$($Cpu[0].Name)".Trim() 'Info' "$Load% busy right now." -Fields @(
+        (New-Field 'Cores' "$(($Cpu | Measure-Object NumberOfCores -Sum).Sum)")
+        (New-Field 'Threads' "$(($Cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum)")
+        (New-Field 'Base speed' $(if ($Cpu[0].MaxClockSpeed) { '{0:N2} GHz' -f ($Cpu[0].MaxClockSpeed / 1000) }))
+        (New-Field 'Socket' $Cpu[0].SocketDesignation)
+        (New-Field 'Virtualization' $Virtualization)
+    )
 }
 Invoke-Check 'Memory (RAM)' {
     $Os = Get-CimInstance Win32_OperatingSystem
@@ -2273,9 +2429,19 @@ Invoke-Check 'Memory (RAM)' {
     $Level = 'Info'; $Detail = "$UsedPct% in use, $(Format-Size $Free) free."
     if ($Total -lt 3.5GB) { $Level = 'Warning'; $Detail += ' Under 4 GB is too little for Windows 10 and 11 and makes everything slow.' }
     elseif ($UsedPct -ge 90) { $Level = 'Warning'; $Detail += ' Memory is nearly full: see the programs using the most memory below.' }
+    # Slots and modules, for anyone thinking of adding memory.
     $Modules = @(Get-CimInstance Win32_PhysicalMemory)
-    if ($Modules) { $Detail += ' Modules: ' + (($Modules | ForEach-Object { "$(Format-Size $_.Capacity)$(if ($_.Speed) { ' ' + $_.Speed + ' MT/s' })" }) -join ', ') + '.' }
-    Add-Item 'Memory (RAM)' (Format-Size $Total) $Level $Detail
+    $Array = Get-CimInstance Win32_PhysicalMemoryArray | Where-Object { $_.Use -eq 3 } | Select-Object -First 1
+    $Types = @{ 20 = 'DDR'; 21 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 29 = 'LPDDR3'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }
+    $Fields = @(
+        (New-Field 'Slots used' $(if ($Array.MemoryDevices) { "$($Modules.Count) of $($Array.MemoryDevices)" }))
+        (New-Field 'Supports up to' $(if ($Array.MaxCapacityEx) { Format-Size ([double]$Array.MaxCapacityEx * 1KB) }))
+    )
+    $Fields += @($Modules | ForEach-Object {
+        $Bits = @((Format-Size $_.Capacity), $Types[[int]$_.SMBIOSMemoryType], $(if ($_.ConfiguredClockSpeed) { "$($_.ConfiguredClockSpeed) MT/s" }), "$($_.Manufacturer)".Trim(), "$($_.PartNumber)".Trim()) | Where-Object { $_ }
+        New-Field "$($_.DeviceLocator)".Trim() ($Bits -join ', ')
+    })
+    Add-Item 'Memory (RAM)' (Format-Size $Total) $Level $Detail -Fields $Fields
 }
 Invoke-Check 'Page file' {
     $Cs = Get-CimInstance Win32_ComputerSystem
@@ -2287,26 +2453,135 @@ Invoke-Check 'Page file' {
         Add-Item 'Page file' $Text 'Info'
     }
 }
+# ---------------------------------------------------------------------------
+# Power and sleep: the battery, the power plan and its settings, and what can wake the computer. Settings are read with
+# powercfg /qh (which includes settings the plan hides, such as the power button) by their fixed names; its last two numbers are the current values plugged in and on battery.
+Start-Section 'Power and sleep'
+$HasBattery = [bool](Get-CimInstance Win32_Battery | Select-Object -First 1)
+function Get-PowerSetting([string]$Group, [string]$Setting) {
+    $Values = @(& powercfg.exe /qh SCHEME_CURRENT $Group $Setting 2>$null | ForEach-Object { if ($_ -match ':\s*0x([0-9a-fA-F]+)\s*$') { [Convert]::ToInt64($Matches[1], 16) } })
+    if ($Values.Count -ge 2) { return @{ AC = $Values[-2]; DC = $Values[-1] } }
+}
+function Format-Timeout($Seconds) {
+    if ($null -eq $Seconds) { return '' }
+    if ($Seconds -eq 0) { return 'Never' }
+    if ($Seconds -lt 3600) { $M = [int][Math]::Round($Seconds / 60); return "$M minute$(if ($M -ne 1) { 's' })" }
+    $H = [Math]::Round($Seconds / 3600, 1); return "$H hour$(if ($H -ne 1) { 's' })"
+}
+# A setting's value plugged in, and on a laptop also on battery: "10 minutes plugged in, 5 minutes on battery".
+function Format-PowerPair($Pair, [scriptblock]$Format) {
+    if (-not $Pair) { return '' }
+    $Ac = & $Format $Pair.AC
+    if (-not $HasBattery) { return $Ac }
+    return "$Ac plugged in, $(& $Format $Pair.DC) on battery"
+}
+
 Invoke-Check 'Battery' {
     $Bat = Get-CimInstance Win32_Battery | Select-Object -First 1
-    if ($Bat) {
-        $Design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Select-Object -First 1).DesignedCapacity
-        $Full = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
-        if ($Design -and $Full) {
-            $Health = [int](100 * $Full / $Design)
-            $Level = if ($Health -lt 50) { 'Warning' } elseif ($Health -lt 70) { 'Note' } else { 'OK' }
-            $Detail = if ($Health -lt 70) { 'A worn battery runs out quickly and can make a laptop switch off suddenly. It can be replaced.' } else { "Charged $($Bat.EstimatedChargeRemaining)% now." }
-            Add-Item 'Battery' "$([Math]::Min(100, $Health))% of its original capacity" $Level $Detail
-        } else {
-            Add-Item 'Battery' "Charged $($Bat.EstimatedChargeRemaining)%" 'Info'
-        }
+    if (-not $Bat) { return }
+    $Design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Select-Object -First 1).DesignedCapacity
+    $Full = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
+    $Cycles = (Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount | Select-Object -First 1).CycleCount
+    $Plugged = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1).PowerOnline
+    $Fields = @(
+        (New-Field 'Charged' "$($Bat.EstimatedChargeRemaining)%$(if ($null -ne $Plugged) { if ($Plugged) { ', plugged in' } else { ', on battery' } })")
+        (New-Field 'Holds now' $(if ($Full) { "$([Math]::Round($Full / 1000, 1)) Wh" }))
+        (New-Field 'Held when new' $(if ($Design) { "$([Math]::Round($Design / 1000, 1)) Wh" }))
+        (New-Field 'Charge cycles' $(if ($Cycles) { "$Cycles" }))
+    )
+    if ($Design -and $Full) {
+        $Health = [int](100 * $Full / $Design)
+        $Level = if ($Health -lt 50) { 'Warning' } elseif ($Health -lt 70) { 'Note' } else { 'OK' }
+        $Detail = if ($Health -lt 70) { 'A worn battery runs out quickly and can make a laptop switch off suddenly. It can be replaced.' } else { '' }
+        Add-Item 'Battery' "$([Math]::Min(100, $Health))% of its original capacity" $Level $Detail -Fields $Fields
+    } else {
+        Add-Item 'Battery' "Charged $($Bat.EstimatedChargeRemaining)%" 'Info' '' -Fields $Fields
     }
 }
 Invoke-Check 'Power plan' {
     $Scheme = (& powercfg.exe /getactivescheme) -join ' '
-    if ($Scheme -match '\(([^)]+)\)\s*\*?\s*$') { Add-Item 'Power plan' $Matches[1] 'Info' }
+    $Guid = if ($Scheme -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $Matches[1].ToLowerInvariant() } else { '' }
+    $Name = if ($Scheme -match '\s\((.+)\)\s*\*?\s*$') { $Matches[1] } else { 'Unknown' }
+    $Plans = @(& powercfg.exe /list | ForEach-Object { if ($_ -match '[0-9a-fA-F-]{36}\s+\((.+)\)\s*\*?\s*$') { $Matches[1] } })
+    # Windows 11's power mode (Settings > System > Power) adjusts the Balanced plan.
+    $Mode = ''
+    if ($Guid -eq '381b4222-f694-41f0-9685-ff5bb260df2e') {
+        $Modes = @{ '' = 'Balanced'; '00000000-0000-0000-0000-000000000000' = 'Balanced'; '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Best power efficiency'; '3af9b8d9-7c97-431d-ad78-34a8bfea439f' = 'Better performance'; 'ded574b5-45a0-4f42-8737-46345c09c238' = 'Best performance' }
+        $Overlay = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes' -ErrorAction SilentlyContinue
+        if ($Overlay) {
+            $Ac = $Modes["$($Overlay.ActiveOverlayAcPowerScheme)".ToLowerInvariant()]
+            $Dc = $Modes["$($Overlay.ActiveOverlayDcPowerScheme)".ToLowerInvariant()]
+            $Mode = if ($HasBattery) { "$Ac plugged in, $Dc on battery" } else { $Ac }
+        }
+    }
+    $Level = 'Info'; $Detail = ''
+    if ($Guid -eq 'a1841308-3541-4fab-bc81-f71556f20b4a') { $Level = 'Note'; $Detail = 'Power saver slows the computer down to save energy. For everyday use choose Balanced in Control Panel > Power Options.' }
+    Add-Item 'Power plan' $Name $Level $Detail -Fields @((New-Field 'Power mode' $Mode), (New-Field 'Plans on this computer' ($Plans -join ', ')))
 }
-
+Invoke-Check 'Screen and sleep' {
+    $Screen = Get-PowerSetting 'SUB_VIDEO' 'VIDEOIDLE'
+    $Sleep = Get-PowerSetting 'SUB_SLEEP' 'STANDBYIDLE'
+    $Hibernate = Get-PowerSetting 'SUB_SLEEP' 'HIBERNATEIDLE'
+    $Timers = Get-PowerSetting 'SUB_SLEEP' 'RTCWAKE'
+    $TimerNames = @{ 0 = 'Off'; 1 = 'On'; 2 = 'Important ones only' }
+    if (-not $Screen -and -not $Sleep) { return }
+    $HibernationOn = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue).HibernateEnabled -ne 0
+    $Level = 'Info'; $Detail = ''
+    if ($HasBattery -and $Sleep -and $Sleep.DC -eq 0) { $Level = 'Note'; $Detail = 'On battery the computer never goes to sleep, so the battery runs flat if it is left on, for example in a bag. Settings > System > Power & battery.' }
+    $SleepText = if ($Sleep.AC -eq 0) { 'never sleeps' } else { "sleeps after $((Format-Timeout $Sleep.AC).ToLowerInvariant())" }
+    $ScreenText = if ($Screen.AC -eq 0) { 'Screen stays on' } else { "Screen off after $((Format-Timeout $Screen.AC).ToLowerInvariant())" }
+    Add-Item 'Screen and sleep' "$ScreenText, $SleepText$(if ($HasBattery) { ' (plugged in)' })" $Level $Detail -Fields @(
+        (New-Field 'Turn off the screen' (Format-PowerPair $Screen { Format-Timeout $args[0] }))
+        (New-Field 'Sleep' (Format-PowerPair $Sleep { Format-Timeout $args[0] }))
+        (New-Field 'Hibernate' $(if ($HibernationOn) { Format-PowerPair $Hibernate { Format-Timeout $args[0] } }))
+        (New-Field 'Wake timers' (Format-PowerPair $Timers { $TimerNames[[int]$args[0]] }))
+    )
+}
+Invoke-Check 'Buttons and lid' {
+    $Actions = @{ 0 = 'Do nothing'; 1 = 'Sleep'; 2 = 'Hibernate'; 3 = 'Shut down'; 4 = 'Turn off the screen' }
+    $Power = Get-PowerSetting 'SUB_BUTTONS' 'PBUTTONACTION'
+    $Lid = Get-PowerSetting 'SUB_BUTTONS' 'LIDACTION'
+    if (-not $Power) { return }
+    Add-Item 'Power button' $Actions[[int]$Power.AC] 'Info' '' -Fields @(
+        (New-Field 'Power button' $(if ($HasBattery) { Format-PowerPair $Power { $Actions[[int]$args[0]] } }))
+        (New-Field 'Closing the lid' $(if ($HasBattery -and $Lid) { Format-PowerPair $Lid { $Actions[[int]$args[0]] } }))
+    )
+}
+Invoke-Check 'Processor power' {
+    $Max = Get-PowerSetting 'SUB_PROCESSOR' 'PROCTHROTTLEMAX'
+    $Min = Get-PowerSetting 'SUB_PROCESSOR' 'PROCTHROTTLEMIN'
+    if (-not $Max) { return }
+    $Level = 'Info'; $Detail = ''
+    $Where = 'Control Panel > Power Options > Change plan settings > Change advanced power settings > Processor power management.'
+    if ($Max.AC -eq 99) { $Level = 'Note'; $Detail = "The power plan caps the processor at 99% when plugged in, which turns off its boost speed (Turbo Boost or Precision Boost). That runs cooler and quieter but slower; set it to 100% for full speed. $Where" }
+    elseif ($Max.AC -lt 99) { $Level = 'Warning'; $Detail = "The power plan holds the processor to $($Max.AC)% when plugged in, so the computer is much slower than it can be. $Where" }
+    Add-Item 'Processor power' "Up to $($Max.AC)%$(if ($HasBattery) { ' plugged in' })" $Level $Detail -Fields @(
+        (New-Field 'Maximum' (Format-PowerPair $Max { "$($args[0])%" }))
+        (New-Field 'Minimum' (Format-PowerPair $Min { "$($args[0])%" }))
+    )
+}
+Invoke-Check 'Hibernation' {
+    $Power = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue
+    $On = $Power.HibernateEnabled -ne 0
+    $Fast = $On -and (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1
+    $File = Get-Item -LiteralPath "$env:SystemDrive\hiberfil.sys" -Force -ErrorAction SilentlyContinue
+    $Detail = if ($Fast) { 'With Fast Startup on, Shut down saves Windows to disk instead of closing it, so only Restart starts it fresh.' } else { '' }
+    Add-Item 'Hibernation' $(if ($On) { 'On' } else { 'Off' }) 'Info' $Detail -Fields @(
+        (New-Field 'Fast Startup' $(if ($Fast) { 'On' } else { 'Off' }))
+        (New-Field 'Hibernation file' $(if ($File) { "$(Format-Size $File.Length) ($env:SystemDrive\hiberfil.sys)" }))
+    )
+}
+Invoke-Check 'Waking up' {
+    $Devices = @(& powercfg.exe /devicequery wake_armed 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -ne 'NONE' } | Sort-Object -Unique)
+    $Wakes = @(Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $Since7 } 200)
+    $Source = if ($Wakes -and "$($Wakes[0].Message)" -match 'Wake Source:\s*(.+)') { $Matches[1].Trim() } else { '' }
+    $Fields = @(
+        (New-Field 'Woke from sleep (7 days)' "$($Wakes.Count) time$(if ($Wakes.Count -ne 1) { 's' })")
+        (New-Field 'Last woken by' $Source)
+    )
+    $Fields += @($Devices | ForEach-Object { New-Field 'Can wake it' $_ })
+    Add-Item 'Waking up' $(if ($Devices) { "$($Devices.Count) device$(if ($Devices.Count -ne 1) { 's' }) can wake the computer" } else { 'No device can wake the computer' }) 'Info' $(if ($Devices) { 'If the computer wakes up by itself, turn off "Allow this device to wake the computer" for the device in Device Manager (its Power Management tab).' } else { '' }) -Fields $Fields
+}
 # ---------------------------------------------------------------------------
 Start-Section 'Drives'
 Invoke-Check 'Drives' {
@@ -2437,6 +2712,46 @@ Invoke-Check 'Graphics' {
         $Mode = if ($G.CurrentHorizontalResolution) { " ($($G.CurrentHorizontalResolution) x $($G.CurrentVerticalResolution))" } else { '' }
         Add-Item 'Graphics' "$($G.Name)$Mode" $Level $Detail
     }
+}
+
+Invoke-Check 'Displays' {
+    $Makers = @{ ACR = 'Acer'; AOC = 'AOC'; APP = 'Apple'; AUS = 'ASUS'; BNQ = 'BenQ'; DEL = 'Dell'; GSM = 'LG'; HWP = 'HP'; LEN = 'Lenovo'; MSI = 'MSI'; PHL = 'Philips'; SAM = 'Samsung'; SNY = 'Sony'; VSC = 'ViewSonic'; GBT = 'Gigabyte'; HPN = 'HP'; IVM = 'iiyama'; NEC = 'NEC'; MEI = 'Panasonic'; SHP = 'Sharp'; TCL = 'TCL'; HSD = 'HannStar' }
+    $Links = @{}; foreach ($Pair in @{ 0 = 'VGA'; 4 = 'DVI'; 5 = 'HDMI'; 6 = 'built in'; 10 = 'DisplayPort'; 11 = 'built in'; 13 = 'built in'; 15 = 'wireless'; 16 = 'wireless'; 2147483648 = 'built in' }.GetEnumerator()) { $Links[[long]$Pair.Key] = $Pair.Value }
+    $Sizes = @{}; foreach ($B in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)) { if ($B.MaxHorizontalImageSize) { $Sizes[$B.InstanceName] = [Math]::Round([Math]::Sqrt([Math]::Pow($B.MaxHorizontalImageSize, 2) + [Math]::Pow($B.MaxVerticalImageSize, 2)) / 2.54) } }
+    $Kinds = @{}; foreach ($C in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue)) { $Kinds[$C.InstanceName] = $Links[[long]$C.VideoOutputTechnology] }
+    function Get-EdidText($Codes) { return (-join @($Codes | Where-Object { $_ } | ForEach-Object { [char]$_ })).Trim() }
+    $Monitors = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop | Where-Object { $_.Active })
+    if (-not $Monitors) { return }
+    $Fields = @($Monitors | ForEach-Object {
+        $Code = Get-EdidText $_.ManufacturerName
+        $Maker = if ($Makers[$Code]) { $Makers[$Code] } else { $Code }
+        $Name = Get-EdidText $_.UserFriendlyName
+        $Serial = Get-EdidText $_.SerialNumberID
+        $Bits = @($(if ($Sizes[$_.InstanceName]) { "$($Sizes[$_.InstanceName]) inch" }), $Kinds[$_.InstanceName], $(if ($Serial -and $Serial -ne '0') { "serial $Serial" })) | Where-Object { $_ }
+        $Label = if ($Name) { if ($Name -like "$Maker*") { $Name } else { "$Maker $Name" } } elseif ($Kinds[$_.InstanceName] -eq 'built in') { 'Built-in screen' } else { "$Maker screen" }
+        New-Field $Label ($Bits -join ', ')
+    })
+    Add-Item 'Displays' "$($Monitors.Count) connected" 'Info' '' -Fields $Fields
+}
+Invoke-Check 'Printers' {
+    $Spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
+    if ($Spooler -and "$($Spooler.Status)" -ne 'Running') {
+        Add-Item 'Printers' 'The Print Spooler service is not running' 'Warning' 'Nothing can print until it runs. Restarting the computer usually starts it; Windows Fix-Up also restarts it when it runs.'
+        return
+    }
+    $Printers = @(Get-CimInstance Win32_Printer | Sort-Object { -not $_.Default }, Name)
+    if (-not $Printers) { Add-Item 'Printers' 'None' 'Info'; return }
+    $Jobs = @(Get-CimInstance Win32_PrintJob -ErrorAction SilentlyContinue)
+    $States = @{ 4 = 'printing'; 5 = 'warming up'; 6 = 'stopped'; 7 = 'offline' }
+    $Fields = @($Printers | ForEach-Object {
+        $Bits = @($(if ($_.Default) { 'default' }), $(if ($_.WorkOffline) { 'set to work offline' } else { $States[[int]$_.PrinterStatus] }), "$($_.PortName)") | Where-Object { $_ }
+        New-Field $_.Name ($Bits -join ', ')
+    })
+    $Default = $Printers | Where-Object { $_.Default } | Select-Object -First 1
+    $Level = 'Info'; $Detail = @()
+    if ($Default.WorkOffline) { $Level = 'Note'; $Detail += "The default printer is set to work offline, so documents wait instead of printing (open it in Settings > Bluetooth & devices > Printers & scanners and turn that off)." }
+    if ($Jobs.Count) { $Level = 'Note'; $Detail += "$($Jobs.Count) document$(if ($Jobs.Count -ne 1) { 's are' } else { ' is' }) waiting to print. A stuck document blocks the ones after it; Windows Fix-Up clears stuck print jobs when it runs." }
+    Add-Item 'Printers' "$($Printers.Count)$(if ($Default) { ", default: $($Default.Name)" })" $Level ($Detail -join ' ') -Fields $Fields
 }
 
 # ---------------------------------------------------------------------------
@@ -2648,6 +2963,14 @@ Invoke-Check 'User Account Control' {
     $Lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
     if ($Lua -eq 0) { Add-Item 'User Account Control' 'Off' 'Warning' 'With User Account Control off, Store apps and some settings stop working, and any program gets full control of Windows. Turn it back on in Control Panel > User Accounts.' }
     else { Add-Item 'User Account Control' 'On' 'OK' }
+}
+Invoke-Check 'Core isolation' {
+    $Guard = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
+    $Integrity = @($Guard.SecurityServicesRunning) -contains 2
+    $Vbs = [int]$Guard.VirtualizationBasedSecurityStatus
+    $VbsText = switch ($Vbs) { 2 { 'Running' } 1 { 'Turned on, not running' } default { 'Off' } }
+    $Detail = if (-not $Integrity) { 'Memory integrity stops malicious and vulnerable drivers. Turn it on in Windows Security > Device security > Core isolation, unless an old driver keeps it off.' } else { '' }
+    Add-Item 'Core isolation' "Memory integrity $(if ($Integrity) { 'on' } else { 'off' })" $(if ($Integrity) { 'OK' } else { 'Info' }) $Detail -Fields @((New-Field 'Virtualization-based security' $VbsText))
 }
 Invoke-Check 'Secure Boot and TPM' {
     $Sb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -ErrorAction SilentlyContinue).UEFISecureBootEnabled
@@ -3017,6 +3340,10 @@ $OpenTargets = @(
     @{ Pattern = 'Virus & threat protection|Defender in Windows Security'; Label = 'Open Virus & threat protection'; Target = 'windowsdefender://threat' }
     @{ Pattern = 'Task Manager'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
     @{ Pattern = 'Resource Monitor'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
+    @{ Pattern = 'Power Options'; Label = 'Open Power Options'; Target = 'control.exe'; Arguments = '/name Microsoft.PowerOptions' }
+    @{ Pattern = 'Power & battery'; Label = 'Open Power & battery settings'; Target = 'ms-settings:powersleep' }
+    @{ Pattern = 'Printers & scanners'; Label = 'Open Printers & scanners'; Target = 'ms-settings:printers' }
+    @{ Pattern = 'Core isolation'; Label = 'Open Core isolation'; Target = 'windowsdefender://coreisolation' }
     @{ Pattern = 'Settings > System > Remote Desktop'; Label = 'Open Remote Desktop settings'; Target = 'ms-settings:remotedesktop' }
     @{ Pattern = 'Windows Memory Diagnostic'; Label = 'Open Windows Memory Diagnostic'; Target = 'mdsched.exe' }
     @{ Pattern = 'account\.microsoft\.com/devices/recoverykey'; Label = 'Open your recovery keys online'; Target = 'https://account.microsoft.com/devices/recoverykey' }
@@ -3030,7 +3357,7 @@ function Open-Target($Entry) {
         elseif ($Entry.Arguments) { Start-Process -FilePath $Entry.Target -ArgumentList $Entry.Arguments }
         else { Start-Process -FilePath $Entry.Target }
     } catch {
-        Show-Message "Could not open it: $($_.Exception.Message)" -Icon Warning | Out-Null
+        Show-Message $_.Exception.Message -Icon Warning -Title 'Could not open it' | Out-Null
     }
 }
 
@@ -3442,7 +3769,7 @@ function Copy-RecoveryKey($Button) {
         Copy-Text ([string]$Button.Tag) -Private
         $Button.Content = 'Copied'
     } catch {
-        Show-Message "The key could not be copied: $($_.Exception.Message)`n`nClick Show key and write it down instead." -Icon Warning | Out-Null
+        Show-Message "$($_.Exception.Message)`n`nClick Show key and write it down instead." -Icon Warning -Title 'The key could not be copied' | Out-Null
     }
 }
 
@@ -4050,7 +4377,7 @@ $Ui.RunDetailsButton.Add_Click({ Show-SystemDetails })
 $Window.Add_Closing({
     param($Sender, $E)
     if ($script:Proc -and -not $script:Finished -and -not $script:Proc.HasExited) {
-        $Answer = Show-Message "Windows Fix-Up is still running.`n`nStop it and close?" -Buttons YesNo -Icon Warning
+        $Answer = Show-Message 'Closing the window stops the current step. It is safe to run Windows Fix-Up again later.' -Buttons YesNo -Icon Warning -Title 'Windows Fix-Up is still running' -YesText 'Stop and close' -NoText 'Keep running'
         if ($Answer -ne 'Yes') { $E.Cancel = $true; return }
         $script:UserStopped = $true
         Stop-FixUpProcess
