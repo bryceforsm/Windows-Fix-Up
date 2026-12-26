@@ -125,7 +125,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.26.2'
+$ScriptVersion = '2026.12.26.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -594,6 +594,36 @@ function Convert-ThemeXaml([xml]$Doc) {
       </Setter.Value>
     </Setter>
   </Style>
+  <!-- A search box: a magnifier, a grey hint (its Tag) while it is empty, a blue border while typing in it. -->
+  <Style x:Key="SearchBox" TargetType="TextBox">
+    <Setter Property="Background" Value="#FFFFFF"/>
+    <Setter Property="Foreground" Value="#1F2328"/>
+    <Setter Property="BorderBrush" Value="#C9CED6"/>
+    <Setter Property="CaretBrush" Value="#1F2328"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="1" CornerRadius="6" Padding="8,5">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Left" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="#6B7280"
+                         VerticalAlignment="Center" Margin="0,0,7,0"/>
+              <Grid>
+                <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Foreground="#8A9099" VerticalAlignment="Center"
+                           IsHitTestVisible="False" Visibility="Collapsed" TextTrimming="CharacterEllipsis"/>
+                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+              </Grid>
+            </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Text" Value=""><Setter TargetName="Hint" Property="Visibility" Value="Visible"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource ThemeAccentFill}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="Background" Value="{DynamicResource ThemeAccentFill}"/>
     <Setter Property="Foreground" Value="White"/>
@@ -842,8 +872,11 @@ function Set-WindowFit($Win) {
     if ($Win.MinHeight -gt $MaxHeight) { $Win.MinHeight = $MaxHeight }
     if (-not [double]::IsNaN($Win.Width) -and $Win.Width -gt $MaxWidth) { $Win.Width = $MaxWidth }
     if (-not [double]::IsNaN($Win.Height) -and $Win.Height -gt $MaxHeight) { $Win.Height = $MaxHeight }
-    if ($Win.MaxWidth -gt $MaxWidth) { $Win.MaxWidth = $MaxWidth }
-    if ($Win.MaxHeight -gt $MaxHeight) { $Win.MaxHeight = $MaxHeight }
+    # Only a window that sizes itself to its content gets a cap: a cap on any other window keeps it from maximizing.
+    if ($Win.SizeToContent -ne 'Manual') {
+        if ($Win.MaxWidth -gt $MaxWidth) { $Win.MaxWidth = $MaxWidth }
+        if ($Win.MaxHeight -gt $MaxHeight) { $Win.MaxHeight = $MaxHeight }
+    }
 }
 
 # Loads a window from XAML with the theme applied: themed colors, text color and title bar. It fits the screen.
@@ -1285,6 +1318,8 @@ if (-not $Options) {
         <DockPanel>
           <DockPanel DockPanel.Dock="Top" Margin="8,0,14,0">
             <TextBlock x:Name="SelectedCount" DockPanel.Dock="Right" Foreground="#0067C0" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+            <TextBox x:Name="OptionSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find an option" Width="210"
+                     Margin="12,0,14,0" VerticalAlignment="Bottom" ToolTip="Type part of a name, what it does, or its switch (Esc clears)"/>
             <StackPanel>
               <TextBlock Text="Optional fixes" FontFamily="{StaticResource HeadingFont}" FontSize="16" FontWeight="SemiBold"/>
               <TextBlock Text="Switch on anything you want to add. Hover over an option to see its command-line switch." Foreground="#6B7280" FontSize="12" TextWrapping="Wrap"/>
@@ -1433,6 +1468,7 @@ function Update-WindowDensity {
     $Ui.HeaderTitle.FontSize = if ($Short) { 21 } else { 26 }
     $Ui.HeaderSubtitle.Visibility = if ($Short) { 'Collapsed' } else { 'Visible' }
     $Ui.EngineBadgeBox.Visibility = if ($Narrow) { 'Collapsed' } else { 'Visible' }
+    $Ui.OptionSearch.Width = if ($Narrow) { 150 } else { 210 }
     foreach ($View in $Ui.SetupGrid, $Ui.RunView) { $View.Margin = New-Object System.Windows.Thickness 18, $(if ($Short) { 10 } else { 16 }), 18, $(if ($View -eq $Ui.SetupGrid -and $script:SetupPaged) { 4 } else { 0 }) }
     $Ui.RunHint.Visibility = if ($VeryShort) { 'Collapsed' } else { 'Visible' }
     $Ui.StepsColumn.Width = New-Object System.Windows.GridLength $(if ($Narrow) { 240 } else { 310 })
@@ -1636,6 +1672,42 @@ foreach ($Group in $GroupOrder) {
 function Get-SelectedOptions {
     return @($CheckBoxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag })
 }
+
+# Search: true when every word typed is somewhere in the text (any order, any case). "-ResetNetwork" finds the switch.
+function Test-SearchMatch([string]$Text, [string]$Query) {
+    foreach ($Word in @($Query.Trim() -split '\s+' | Where-Object { $_ })) {
+        if ($Text.IndexOf($Word.TrimStart('-'), [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+    }
+    return $true
+}
+
+# "Find an option": shows the optional fixes that match and the group headings above them. Switches stay as they are.
+$OptionNoMatch = New-Object System.Windows.Controls.TextBlock
+$OptionNoMatch.TextWrapping = 'Wrap'; $OptionNoMatch.Foreground = New-Brush '#6B7280'
+$OptionNoMatch.Margin = New-Object System.Windows.Thickness(10, 14, 0, 0)
+$OptionNoMatch.Visibility = 'Collapsed'
+[void]$Ui.OptionsPanel.Children.Add($OptionNoMatch)
+function Update-OptionFilter {
+    $Query = $Ui.OptionSearch.Text
+    $Header = $null; $HeaderUsed = $false; $Shown = 0
+    foreach ($Child in @($Ui.OptionsPanel.Children)) {
+        if ($Child -is [System.Windows.Controls.CheckBox]) {
+            $Opt = $Child.Tag
+            $Match = Test-SearchMatch "$($Opt.Label) $($Opt.Detail) $($Opt.Caution) $($Opt.Name) $($Opt.Group)" $Query
+            $Child.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
+            if ($Match) { $Shown++; $HeaderUsed = $true }
+        } elseif ($Child -ne $OptionNoMatch) {
+            if ($Header) { $Header.Visibility = if ($HeaderUsed) { 'Visible' } else { 'Collapsed' } }
+            $Header = $Child; $HeaderUsed = $false
+        }
+    }
+    if ($Header) { $Header.Visibility = if ($HeaderUsed) { 'Visible' } else { 'Collapsed' } }
+    $OptionNoMatch.Text = "No optional fix matches `"$($Query.Trim())`". Standard steps always run: Choose steps lists them all."
+    $OptionNoMatch.Visibility = if ($Shown) { 'Collapsed' } else { 'Visible' }
+    $Ui.OptionsScroll.ScrollToTop()
+}
+$Ui.OptionSearch.Add_TextChanged({ Update-OptionFilter })
+$Ui.OptionSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
 
 function Update-RestartState {
     $Selected = @(Get-SelectedOptions)
@@ -3572,7 +3644,11 @@ function Show-StepPicker {
     </Grid.RowDefinitions>
     <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
       <StackPanel>
-        <TextBlock Text="Choose steps" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold"/>
+        <DockPanel>
+          <TextBox x:Name="PickSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find a step" Width="230"
+                   VerticalAlignment="Center" ToolTip="Type part of a step's name or what it does (Esc clears)"/>
+          <TextBlock Text="Choose steps" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
         <TextBlock x:Name="PickIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
       </StackPanel>
     </Border>
@@ -3594,7 +3670,7 @@ function Show-StepPicker {
     $PickWindow.Owner = $Window
     $PickWindow.Icon = $Window.Icon
     $Catalog = @(Get-StepCatalog)
-    $PickWindow.FindName('PickIntro').Text = "All $($Catalog.Count) steps, in the order they run. Run one with its Run button, or switch on a few and run them together with Run selected: they run in this order, and the summary at the end lists what they found. Steps that belong to an optional fix say which one."
+    $PickWindow.FindName('PickIntro').Text = "All $($Catalog.Count) steps, in the order they run. Run one with its Run button, or switch on a few and run them together with Run selected: they run in this order, and the summary at the end lists what they found. Steps that belong to an optional fix say which one. Type in the box to find a step."
     $List = $PickWindow.FindName('PickList')
     $State = @{ Boxes = @(); Window = $PickWindow; Chosen = $null; Count = $PickWindow.FindName('PickCount'); Run = $PickWindow.FindName('PickRun') }
     $Update = {
@@ -3637,6 +3713,7 @@ function Show-StepPicker {
 
         $Row = New-Object System.Windows.Controls.DockPanel
         $Row.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
+        $Row.Tag = "$($Step.Text) $($Info.What) $($Info.Why) $($Entry.Option.Label) $($Entry.Option.Detail) $($Entry.Option.Name)"
         $RunOne = New-Object System.Windows.Controls.Button
         $RunOne.Content = 'Run'
         $RunOne.MinWidth = 0
@@ -3657,6 +3734,26 @@ function Show-StepPicker {
         $State.Boxes += $Box
         [void]$List.Children.Add($Row)
     }
+    $NoMatch = New-StepText '' '#6B7280' 0
+    $NoMatch.Margin = New-Object System.Windows.Thickness(6, 14, 0, 14)
+    $NoMatch.Visibility = 'Collapsed'
+    [void]$List.Children.Add($NoMatch)
+    $Search = $PickWindow.FindName('PickSearch')
+    $IsMatch = ${function:Test-SearchMatch} # (the closure below cannot see the script's functions)
+    $Search.Add_TextChanged({
+        param($S, $E)
+        $Shown = 0
+        foreach ($Row in @($List.Children)) {
+            if ($Row -eq $NoMatch) { continue }
+            $Match = & $IsMatch $Row.Tag $S.Text
+            $Row.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
+            if ($Match) { $Shown++ }
+        }
+        $NoMatch.Text = "No step matches `"$($S.Text.Trim())`"."
+        $NoMatch.Visibility = if ($Shown) { 'Collapsed' } else { 'Visible' }
+    }.GetNewClosure())
+    $Search.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
+    $PickWindow.Add_ContentRendered({ $Search.Focus() }.GetNewClosure())
     $PickWindow.FindName('PickNone').Add_Click({ foreach ($B in $State.Boxes) { $B.IsChecked = $false }; & $Update }.GetNewClosure())
     $State.Run.Add_Click({ $State.Chosen = @($State.Boxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag }); $State.Window.Close() }.GetNewClosure())
     $PickWindow.FindName('PickClose').Add_Click({ $State.Window.Close() }.GetNewClosure())

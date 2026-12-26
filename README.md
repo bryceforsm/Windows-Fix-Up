@@ -11,15 +11,15 @@ No PowerShell knowledge needed.
 
 1.  **Download:** Open [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/blob/main/Windows-Fix-Up.bat) and click the **Download raw file** button (the downward arrow ⤓ at the top right of the file). It's one file with everything inside; you don't need anything else from this page.
 2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder. A small window explains why it needs administrator rights: click **Continue**, then **Yes** on the Windows permission prompt. (The prompt names *PowerShell*, the program Windows Fix-Up runs in.)
-3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
+3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. Type in **Find an option** to narrow the list (a word from the name or description, or the command-line switch). The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
 
 <p align="center">
-  <img src="docs/screenshots/setup.png" alt="The Windows Fix-Up window: computer details with the Choose steps and System details buttons, a list of optional fixes with on/off switches, the restore point and automatic restart settings, and the Start Fix-Up button" width="760">
+  <img src="docs/screenshots/setup.png" alt="The Windows Fix-Up window: computer details with the Choose steps and System details buttons, a list of optional fixes with a search box and on/off switches, the restore point and automatic restart settings, and the Start Fix-Up button" width="760">
 </p>
 
 While it runs, the window shows which step it's on, a checklist of the steps that are done and still to come, overall progress, and the full log. It keeps the computer awake and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
-The window is light or dark to match Windows' own setting (**Settings > Personalization > Colors > Choose your app mode**), and follows it if you change it. It also fits small screens: on a short laptop screen the header gets slimmer and the setup page scrolls as a whole, with the **Start Fix-Up** button always in view. The round button at the top right switches between **same as Windows**, **light** and **dark**; a light or dark choice is remembered for next time.
+Every window can be resized and maximized. The window is light or dark to match Windows' own setting (**Settings > Personalization > Colors > Choose your app mode**), and follows it if you change it. It also fits small screens: on a short laptop screen the header gets slimmer and the setup page scrolls as a whole, with the **Start Fix-Up** button always in view. The round button at the top right switches between **same as Windows**, **light** and **dark**; a light or dark choice is remembered for next time.
 
 <p align="center">
   <img src="docs/screenshots/running.png" alt="Windows Fix-Up during a run: the current step and its progress at the top, a checklist of finished and remaining steps on the left, and the live log on the right" width="760">
@@ -27,7 +27,7 @@ The window is light or dark to match Windows' own setting (**Settings > Personal
 
 ### Running Single Steps
 
-To run one step, or a few, instead of the whole repair, click **Choose steps** (next to **System details**). It lists every step, the standard ones and those of the optional fixes, in the order they run, each with what it does and why. Click a step's **Run** button to run just that step, or switch on several and click **Run selected**: they run in the listed order, with the same progress, log and summary as a full run. A step that needs another one brings it along (clearing a browser's files first closes the browsers). When it's done, **Back to the start** returns to the first page to run something else.
+To run one step, or a few, instead of the whole repair, click **Choose steps** (next to **System details**). It lists every step, the standard ones and those of the optional fixes, in the order they run, each with what it does and why. Type in **Find a step** to narrow the list. Click a step's **Run** button to run just that step, or switch on several and click **Run selected**: they run in the listed order, with the same progress, log and summary as a full run. A step that needs another one brings it along (clearing a browser's files first closes the browsers). When it's done, **Back to the start** returns to the first page to run something else.
 
 <p align="center">
   <img src="docs/screenshots/choose-steps.png" alt="The Choose steps window: every step with what it does and why, an on/off switch and a Run button on each, and Run selected at the bottom" width="640">
