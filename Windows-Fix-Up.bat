@@ -107,10 +107,14 @@ exit /b %errorlevel%
     [switch]$ScheduleMemoryTest,
     [Parameter(HelpMessage = 'Restores the default Windows power plans')]
     [switch]$RestorePowerPlans,
+    [Parameter(HelpMessage = 'Clears the cache of Edge, Chrome, Firefox and other browsers, for every account. Closes open browsers')]
+    [switch]$ClearBrowserCache,
+    [Parameter(HelpMessage = 'Clears browsing history, form entries and saved addresses in Edge, Chrome, Firefox and other browsers, for every account. Not part of -All')]
+    [switch]$ClearBrowserHistory,
     # Skips the System Restore point made before the repairs. A setting of its own, not an optional fix (no
     # HelpMessage), so it is never in the options list, "Select all" or -All.
     [switch]$SkipRestorePoint,
-    [switch]$All, # CAUTION: Overrides all parameters and enables them
+    [switch]$All, # CAUTION: Overrides all parameters and enables them (except -ClearBrowserHistory, which must be chosen on its own)
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
     [switch]$UseWindowsPowerShell # Always uses Windows PowerShell 5.1, even if PowerShell 7 is installed
@@ -118,7 +122,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.22.5'
+$ScriptVersion = '2026.12.26.1'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -290,11 +294,18 @@ $OptionInfo = @{
     ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
                                Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
                                Caution = 'The next restart takes 10 to 30 minutes longer. Let it finish.' }
+    ClearBrowserCache     = @{ Group = 'Browsers'; Label = 'Clear browser cache'
+                               Detail = 'Clears the saved copies of websites in Edge, Chrome, Firefox, Brave, Opera and Vivaldi, for every account on this computer. Fixes pages that load wrong or look broken, and frees space. Sign-ins, history, bookmarks and passwords stay.'
+                               Caution = 'Open browsers are closed (they offer to restore your tabs). Websites load a little slower the first time.' }
+    # Not part of "Select all" or -All (NotInAll): it erases things people may want to keep.
+    ClearBrowserHistory   = @{ Group = 'Browsers'; Label = 'Clear browser history and autofill'; NotInAll = $true
+                               Detail = 'Deletes browsing and download history, form entries and saved addresses in the same browsers, for every account on this computer. Bookmarks, passwords, payment cards and sign-ins stay.'
+                               Caution = 'History and autofill cannot be brought back. Open browsers are closed, and a browser that syncs may bring history back from the cloud.' }
     RestorePowerPlans     = @{ Group = 'Power'; Label = 'Restore the default power plans'
                                Detail = 'Brings back Windows'' own power plans. Fixes missing plans and broken sleep, screen-off or battery settings.'
                                Caution = 'Custom power plans, and plans added by the computer maker, are removed.' }
 }
-$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Security', 'Power', 'Advanced', 'Other')
+$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Browsers', 'Security', 'Power', 'Advanced', 'Other')
 $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
 # The restore point setting (-SkipRestorePoint) has its own toggle in the GUI and the console menu.
 $RestorePointLabel = 'Create a restore point first'
@@ -1576,7 +1587,7 @@ $Ui.RecommendedButton.Add_Click({
     Update-RestartState
 })
 $Ui.SelectAllButton.Add_Click({
-    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $true }
+    foreach ($Cb in $CheckBoxes) { if (-not $OptionInfo[$Cb.Tag.Name].NotInAll) { $Cb.IsChecked = $true } }
     Update-RestartState
 })
 $Ui.ClearButton.Add_Click({
@@ -3907,7 +3918,9 @@ function Copy-RecoveryKey($Button) {
 # switch's name, the port, and the port's VLAN. Windows has no tool that shows these, but Packet Monitor (pktmon, part
 # of Windows 10 2004 and later) can capture them. This runs in the background: capture for 32 seconds, look, and if
 # nothing came, another 33 (CDP comes every 60). It needs administrator rights, and leaves Packet Monitor as it found
-# it: it does not run when Packet Monitor already has filters, and removes its own.
+# it: it removes its own filters. When another program's filters or capture are there it stops and shows what it can
+# find out about them (Packet Monitor does not record who set them up), and runs anyway only when asked to (Force).
+# Its own filters left from a search that was cut off (the window was killed) are removed without asking.
 $SwitchProbeScript = @'
 $ErrorActionPreference = 'Continue' # (with SilentlyContinue, Windows PowerShell drops what pktmon writes to stderr)
 
@@ -4010,19 +4023,91 @@ function Read-Pcapng([string]$Path) {
     }
 }
 
+# What is set up in Packet Monitor now, from "pktmon filter list" ($List), "pktmon status" and Windows' list of trace
+# sessions: the filters (ours are the ones named Windows Fix-Up), whether a capture is running and the file it writes
+# (ours go to Windows\Temp\WindowsFixUp-switch-...), and pktmon programs still running and what started them.
+function Get-PacketMonitorState([string]$List, $Status = $null, $Sessions = $null, $Processes = $null) {
+    $Pkt = Join-Path $env:windir 'System32\PktMon.exe'
+    $Result = @{ Ours = @(); Theirs = @(); Running = $false; TheirCapture = $false; Clues = @() }
+    # The filters: a row per filter under a header ("#  Name  EtherType  Protocol  IP Address  Port"); the header's
+    # column positions split each row.
+    $Lines = @($List -split "`r?`n")
+    $Header = $Lines | Where-Object { $_ -match '^\s*#\s+Name\b' } | Select-Object -First 1
+    # (the # column holds the row number: blanked so it does not join the Name column, which is one space away)
+    $Columns = if ($Header) { @([regex]::Matches(($Header -replace '#', ' '), '\S+(?: \S+)*') | ForEach-Object { @{ Name = $_.Value; At = $_.Index } }) } else { @() }
+    foreach ($Line in $Lines) {
+        if ($Line -notmatch '^\s*\d+\s+\S') { continue }
+        $Name = ''; $Parts = @()
+        if ($Columns.Count -ge 2) {
+            for ($I = 0; $I -lt $Columns.Count; $I++) {
+                $Start = $Columns[$I].At
+                if ($Start -ge $Line.Length) { continue }
+                $End = if ($I + 1 -lt $Columns.Count) { [Math]::Min($Columns[$I + 1].At, $Line.Length) } else { $Line.Length }
+                $Value = $Line.Substring($Start, $End - $Start).Trim()
+                if (-not $Value) { continue }
+                if ($I -eq 0) { $Name = $Value } else { $Parts += "$($Columns[$I].Name) $Value" }
+            }
+        }
+        if (-not $Name -and -not $Parts) { $Name = ($Line.Trim() -replace '^\d+\s+', '' -replace '\s{2,}', ', ') }
+        if ($Name -match '^Windows ?Fix') { $Result.Ours += $Name; continue }
+        $Result.Theirs += $Name
+        $Result.Clues += @{ Label = 'Filter'; Value = "$(if ($Name -and $Name -ne '<empty>') { $Name } else { '(no name)' })$(if ($Parts) { " ($($Parts -join ', '))" })" }
+    }
+    # A capture running: Windows' trace session list names Packet Monitor's session; pktmon status names its file.
+    if ($null -eq $Sessions) { $Sessions = (& logman.exe query -ets 2>&1 | ForEach-Object { "$_" }) -join "`n" }
+    if ($null -eq $Status) { $Status = (& $Pkt status 2>&1 | ForEach-Object { "$_" }) -join "`n" }
+    $Session = [regex]::Match($Sessions, '(?im)^\s*(PktMon\S*)\s')
+    $Result.Running = $Session.Success -or ($Status -and $Status -notmatch 'not running|Access is denied|^\s*$' -and $Status -match '(?i)\.etl|Logger|Collected')
+    $File = [regex]::Match($Status, '(?i)[A-Z]:\\[^\r\n]*?\.etl').Value
+    if (-not $File -and $Session.Success) {
+        $Detail = (& logman.exe query $Session.Groups[1].Value -ets 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $File = [regex]::Match($Detail, '(?i)[A-Z]:\\[^\r\n]*?\.etl').Value
+    }
+    if ($Result.Running -and $File -notmatch 'WindowsFixUp-switch-') {
+        $Result.TheirCapture = $true
+        $Result.Clues += @{ Label = 'Capture running'; Value = $(if ($File) { "Yes, saving to $File" } else { 'Yes' }) }
+    }
+    # pktmon itself still running (a live capture keeps it open), with its command and what started it.
+    if ($null -eq $Processes) { $Processes = @(Get-CimInstance Win32_Process -Filter "Name='pktmon.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID }) }
+    foreach ($P in @($Processes)) {
+        $Parent = Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$P.ParentProcessId)" -ErrorAction SilentlyContinue
+        $Owner = try { $O = Invoke-CimMethod -InputObject $P -MethodName GetOwner -ErrorAction Stop; if ($O.User) { "$(if ($O.Domain) { "$($O.Domain)\" })$($O.User)" } } catch { '' }
+        $Bits = @("$($P.CommandLine)".Trim(), $(if ($Parent) { "started by $($Parent.Name)" }), $(if ($Owner) { "as $Owner" }), $(if ($P.CreationDate) { "at $(([datetime]$P.CreationDate).ToString('g'))" })) | Where-Object { $_ }
+        $Result.Clues += @{ Label = 'Program running'; Value = ($Bits -join ', ') }
+        $Result.TheirCapture = $true
+    }
+    if ($Result.Theirs.Count -and -not $Result.TheirCapture) { $Result.Clues += @{ Label = ''; Value = 'No capture is running now, so these may be left over: filters stay until they are removed or the computer restarts.' } }
+    return $Result
+}
+
 if ($args.Count -and $args[0] -eq 'ParseOnly') { return } # (tests load the functions above)
 $Pkt = Join-Path $env:windir 'System32\PktMon.exe'
 if (-not (Test-Path $Pkt)) { return @{ Error = 'This version of Windows does not have Packet Monitor (pktmon), which this needs. It came with Windows 10 version 2004.' } }
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $IsAdmin) { return @{ Error = 'This needs administrator rights.' } }
+$Shared = @($args | Where-Object { $_ -is [hashtable] })[0] # (tells the window when there is something of ours to clean up)
+if (-not $Shared) { $Shared = @{} }
+$Force = $args -contains 'Force'
 $Before = (& $Pkt filter list 2>&1 | ForEach-Object { "$_" }) -join "`n"
 if ($Before -match 'Access is denied') { return @{ Error = 'This needs administrator rights.' } }
-if ($Before -match '(?m)^\s*\d+\s+\S') { return @{ Error = 'Packet Monitor already has filters set up (someone else may be using it), so this did not run.' } }
+$State = Get-PacketMonitorState $Before
+if ($State.Theirs.Count -or $State.TheirCapture) {
+    if (-not $Force) {
+        $What = if ($State.Theirs.Count -and $State.TheirCapture) { 'Another program is capturing with Packet Monitor and has set up filters' } elseif ($State.TheirCapture) { 'Another program is capturing with Packet Monitor' } else { 'Packet Monitor already has filters that something else set up' }
+        return @{ Error = "$What, so this did not run. Packet Monitor does not record who set them up; this is what it shows:"; Clues = @($State.Clues); Capture = [bool]$State.TheirCapture }
+    }
+}
+$Shared.Added = $true
+if ($State.Theirs.Count -or $State.Ours.Count -or $State.Running) {
+    # Ours left over from a search that was cut off, or theirs when asked to (Force). pktmon removes all filters at once.
+    [void](& $Pkt stop 2>&1)
+    [void](& $Pkt filter remove 2>&1)
+}
 $Base = Join-Path $env:windir "Temp\WindowsFixUp-switch-$([guid]::NewGuid().ToString('N'))"
 $Found = $null
 try {
-    [void](& $Pkt filter add 'Windows Fix-Up LLDP' -d 35020 2>&1)
-    [void](& $Pkt filter add 'Windows Fix-Up CDP' -m 01-00-0C-CC-CC-CC 2>&1)
+    [void](& $Pkt filter add 'WindowsFixUp-LLDP' -d 35020 2>&1)
+    [void](& $Pkt filter add 'WindowsFixUp-CDP' -m 01-00-0C-CC-CC-CC 2>&1)
     foreach ($Seconds in 32, 33) {
         $Etl = "$Base-$Seconds.etl"
         $Out = (& $Pkt start --capture --comp nics --pkt-size 0 --file-name $Etl 2>&1 | ForEach-Object { "$_" }) -join ' '
@@ -4054,6 +4139,7 @@ function New-SwitchProbePanel($Item, $Row) {
     $Button.FontSize = 12
     $Button.Padding = New-Object System.Windows.Thickness 10, 3, 10, 3
     $Button.MinWidth = 0
+    $Button.Margin = New-Object System.Windows.Thickness 0
     $Button.HorizontalAlignment = 'Left'
     $Button.ToolTip = 'Listens for up to a minute for the network switch to announce itself (LLDP or CDP): the switch, the port this cable is plugged into, and its VLAN. Office switches do this; home routers usually do not.'
     $Status = New-DetailText '' '#6B7280' 'Normal' 12
@@ -4061,7 +4147,7 @@ function New-SwitchProbePanel($Item, $Row) {
     $Status.Visibility = 'Collapsed'
     [void]$Panel.Children.Add($Button)
     [void]$Panel.Children.Add($Status)
-    $Button.Tag = @{ Item = $Item; Row = $Row; Panel = $Panel; Button = $Button; Status = $Status; Shell = $null; Handle = $null; Timer = $null; Start = $null }
+    $Button.Tag = @{ Item = $Item; Row = $Row; Panel = $Panel; Button = $Button; Status = $Status; Shell = $null; Handle = $null; Timer = $null; Start = $null; Force = $false; Clues = $null; Shared = $null }
     $Button.Add_Click({ Start-SwitchProbe $this.Tag })
     return $Panel
 }
@@ -4071,8 +4157,11 @@ function Start-SwitchProbe($State) {
     $State.Button.IsEnabled = $false
     $State.Status.Visibility = 'Visible'
     $State.Status.Text = 'Listening for the switch...'
+    if ($State.Clues) { $State.Panel.Children.Remove($State.Clues); $State.Clues = $null }
+    $State.Shared = [hashtable]::Synchronized(@{ Added = $false })
     $Shell = [powershell]::Create()
-    [void]$Shell.AddScript($SwitchProbeScript)
+    [void]$Shell.AddScript($SwitchProbeScript).AddArgument($State.Shared)
+    if ($State.Force) { [void]$Shell.AddArgument('Force'); $State.Force = $false }
     $State.Shell = $Shell
     $State.Handle = $Shell.BeginInvoke()
     $State.Start = Get-Date
@@ -4099,6 +4188,19 @@ function Update-SwitchProbe($State) {
     if ($Result.Error) {
         $State.Status.Text = $Result.Error
         $State.Button.Content = 'Try again'
+        if ($Result.Clues) {
+            # What Packet Monitor shows about the other program, and the choice to clear it away and search anyway.
+            $List = New-FieldList @($Result.Clues)
+            $List.Margin = New-Object System.Windows.Thickness 0, 4, 0, 4
+            $State.Panel.Children.Insert(0, $List)
+            Set-TextBoxMenu $List $State.Row.ContextMenu
+            $State.Clues = $List
+            $State.Status.Text = $Result.Error
+            $State.Panel.Children.Remove($State.Status); $State.Panel.Children.Insert(0, $State.Status)
+            $State.Button.Content = if ($Result.Capture) { 'Stop that capture, remove the filters and search' } else { 'Remove these filters and search' }
+            $State.Button.ToolTip = 'Only if nobody is using Packet Monitor: this ends their capture and removes all of its filters. Restarting the computer also clears them.'
+            $State.Force = $true
+        }
         return
     }
     if (-not @($Result.Fields).Count) {
@@ -4123,8 +4225,9 @@ function Stop-SwitchProbe {
     try { $State.Timer.Stop() } catch { }
     if (-not $State.Handle.IsCompleted) {
         try { $State.Shell.Stop() } catch { }
+        # Only once the search has set up its own filters: before that, whatever is there belongs to someone else.
         $Pkt = Join-Path $env:windir 'System32\PktMon.exe'
-        if (Test-Path $Pkt) { & $Pkt stop 2>&1 | Out-Null; & $Pkt filter remove 2>&1 | Out-Null }
+        if ($State.Shared -and $State.Shared.Added -and (Test-Path $Pkt)) { & $Pkt stop 2>&1 | Out-Null; & $Pkt filter remove 2>&1 | Out-Null }
     }
     try { $State.Shell.Dispose() } catch { }
 }
@@ -4715,7 +4818,7 @@ function Read-OptionMenu([object[]]$MenuOptions) {
         if ([string]::IsNullOrWhiteSpace($Selection)) { break }
         foreach ($Item in ($Selection -split '[,\s]+' | Where-Object { $_ })) {
             if ($Item -match '^r$') { $RestorePoint = -not $RestorePoint }
-            elseif ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { $Option.Selected = $true } }
+            elseif ($Item -match '^(a|all)$') { foreach ($Option in $Ordered) { if (-not $Option.NotInAll) { $Option.Selected = $true } } }
             elseif ($Item -match '^(n|none)$') { foreach ($Option in $Ordered) { $Option.Selected = $false } }
             elseif ($Item -match '^(\d+)-(\d+)$') {
                 foreach ($Index in ([int]$Matches[1])..([int]$Matches[2])) { if ($Index -ge 1 -and $Index -le $Ordered.Count) { $Ordered[$Index - 1].Selected = -not $Ordered[$Index - 1].Selected } }
@@ -4734,7 +4837,7 @@ foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
     $Info = $OptionInfo[$Key]
     if (-not $Info) { $Info = @{ Group = 'Other'; Label = $Help } }
     $MenuOptions += [PSCustomObject]@{
-        Name = $Key; Order = $MenuOptions.Count; Group = $Info.Group; Label = $Info.Label; Caution = $Info.Caution
+        Name = $Key; Order = $MenuOptions.Count; Group = $Info.Group; Label = $Info.Label; Caution = $Info.Caution; NotInAll = [bool]$Info.NotInAll
         Selected = [bool](Get-Variable -Name $Key -ValueOnly -ErrorAction SilentlyContinue)
     }
 }
@@ -4746,7 +4849,7 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
         $Picked = @(Read-OptionMenu $MenuOptions)
         $Chosen = @($Chosen | Where-Object { $MenuOptions.Name -notcontains $_ -and $_ -ne 'SkipRestorePoint' }) + $Picked
     }
-    $On = if ($Chosen -contains 'All') { @($MenuOptions.Name) + $Chosen } else { $Chosen }
+    $On = if ($Chosen -contains 'All') { @($MenuOptions | Where-Object { -not $_.NotInAll } | ForEach-Object Name) + $Chosen } else { $Chosen }
 
     Clear-Host
     Write-ViewHeader
@@ -5181,9 +5284,9 @@ if ($Interactive -and -not $SkipInteractive) {
     }
 }
 
-# -All switches on every optional fix.
+# -All switches on every optional fix, except those that erase personal things (NotInAll), which are chosen on their own.
 if ($All) {
-    $AllOn = @($MenuOptions)
+    $AllOn = @($MenuOptions | Where-Object { -not $_.NotInAll })
     foreach ($Option in $AllOn) { Set-Variable -Name $Option.Name -Value ([switch]$true) }
     Write-Host "All optional fixes are switched on: $(($AllOn | ForEach-Object Name) -join ', ')"
 } elseif ($PSBoundParameters.Count -gt 0) {
@@ -6967,6 +7070,188 @@ if ($RunDefenderScan) {
         } else {
             Add-Finding OK 'The Microsoft Defender quick scan found no threats.'
         }
+    }
+}
+
+# --- Browsers: cache, and history and autofill ---
+# For every account on this computer. Chromium-based browsers (Edge, Chrome, Brave, Vivaldi, Opera) keep each profile
+# in a folder of its own with a Preferences file; Firefox keeps profiles in Profiles\<name>, with the cache in the
+# matching folder under AppData\Local (Opera too). Bookmarks, passwords, payment cards, cookies (sign-ins), open tabs,
+# extensions and settings are not touched.
+function Get-BrowserProfiles {
+    $Chromium = [ordered]@{
+        'Edge' = 'Microsoft\Edge\User Data'; 'Edge Beta' = 'Microsoft\Edge Beta\User Data'; 'Edge Dev' = 'Microsoft\Edge Dev\User Data'
+        'Chrome' = 'Google\Chrome\User Data'; 'Brave' = 'BraveSoftware\Brave-Browser\User Data'; 'Vivaldi' = 'Vivaldi\User Data'; 'Chromium' = 'Chromium\User Data'
+    }
+    $Root = Split-Path $env:PUBLIC
+    foreach ($Account in @(Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction SilentlyContinue | Where-Object { @('Public', 'Default', 'Default User', 'All Users') -notcontains $_.Name })) {
+        $Local = Join-Path $Account.FullName 'AppData\Local'
+        $Roaming = Join-Path $Account.FullName 'AppData\Roaming'
+        foreach ($Browser in $Chromium.Keys) {
+            $Data = Join-Path $Local $Chromium[$Browser]
+            foreach ($Dir in @(Get-ChildItem -LiteralPath $Data -Directory -Force -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Preferences') })) {
+                [PSCustomObject]@{ Browser = $Browser; Kind = 'Chromium'; Account = $Account.Name; Profile = $Dir.FullName; Cache = $Dir.FullName; Shared = $Data }
+            }
+        }
+        # Opera: the profile under AppData\Roaming (newer versions in a Default folder inside it), its cache under Local.
+        foreach ($Opera in @{ Name = 'Opera'; Folder = 'Opera Software\Opera Stable' }, @{ Name = 'Opera GX'; Folder = 'Opera Software\Opera GX Stable' }) {
+            foreach ($Sub in '', 'Default') {
+                $Dir = Join-Path (Join-Path $Roaming $Opera.Folder) $Sub
+                if (Test-Path -LiteralPath (Join-Path $Dir 'Preferences')) {
+                    [PSCustomObject]@{ Browser = $Opera.Name; Kind = 'Chromium'; Account = $Account.Name; Profile = $Dir; Cache = (Join-Path (Join-Path $Local $Opera.Folder) $Sub); Shared = $null }
+                }
+            }
+        }
+        foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $Roaming 'Mozilla\Firefox\Profiles') -Directory -Force -ErrorAction SilentlyContinue)) {
+            [PSCustomObject]@{ Browser = 'Firefox'; Kind = 'Firefox'; Account = $Account.Name; Profile = $Dir.FullName; Cache = (Join-Path $Local "Mozilla\Firefox\Profiles\$($Dir.Name)"); Shared = $null }
+        }
+    }
+}
+
+# Deletes a file or folder and returns how many bytes went (0 if it was not there); what is in use stays.
+function Remove-BrowserItem([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return [double]0 }
+    $Size = {
+        param($P)
+        $Item = Get-Item -LiteralPath $P -Force -ErrorAction SilentlyContinue
+        if (-not $Item) { return [double]0 }
+        if (-not $Item.PSIsContainer) { return [double]$Item.Length }
+        return [double](@(Get-ChildItem -LiteralPath $P -Recurse -File -Force -ErrorAction SilentlyContinue) | Measure-Object Length -Sum).Sum
+    }
+    $Before = & $Size $Path
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    $After = if (Test-Path -LiteralPath $Path) { & $Size $Path } else { [double]0 }
+    return [Math]::Max([double]0, $Before - $After)
+}
+
+# Runs SQL statements on a browser's database with Windows' own SQLite (winsqlite3.dll). A statement for a table this
+# browser version does not have just fails on its own. Returns $false if the database is missing or in use.
+function Invoke-BrowserSql([string]$Path, [string[]]$Statements) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    if (-not ('FixUp.Sqlite' -as [type])) {
+        Add-Type -Namespace FixUp -Name Sqlite -MemberDefinition @'
+[DllImport("winsqlite3.dll", EntryPoint = "sqlite3_open16", CharSet = CharSet.Unicode)] public static extern int Open(string path, out IntPtr db);
+[DllImport("winsqlite3.dll", EntryPoint = "sqlite3_exec")] public static extern int Exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr arg, IntPtr errmsg);
+[DllImport("winsqlite3.dll", EntryPoint = "sqlite3_busy_timeout")] public static extern int BusyTimeout(IntPtr db, int ms);
+[DllImport("winsqlite3.dll", EntryPoint = "sqlite3_close")] public static extern int Close(IntPtr db);
+'@
+    }
+    $Db = [IntPtr]::Zero
+    if ([FixUp.Sqlite]::Open($Path, [ref]$Db) -ne 0) { if ($Db -ne [IntPtr]::Zero) { [void][FixUp.Sqlite]::Close($Db) }; return $false }
+    try {
+        [void][FixUp.Sqlite]::BusyTimeout($Db, 2000)
+        # Taking the write lock first tells whether the browser still has the database open (code 5: busy).
+        if ([FixUp.Sqlite]::Exec($Db, [Text.Encoding]::UTF8.GetBytes("BEGIN IMMEDIATE`0"), [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero) -ne 0) { return $false }
+        foreach ($Sql in $Statements) { [void][FixUp.Sqlite]::Exec($Db, [Text.Encoding]::UTF8.GetBytes("$Sql`0"), [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero) }
+        if ([FixUp.Sqlite]::Exec($Db, [Text.Encoding]::UTF8.GetBytes("COMMIT`0"), [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero) -ne 0) { return $false }
+        # Rewrites the file so the deleted entries do not linger in its free space.
+        [void][FixUp.Sqlite]::Exec($Db, [Text.Encoding]::UTF8.GetBytes("VACUUM`0"), [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+        return $true
+    } finally { [void][FixUp.Sqlite]::Close($Db) }
+}
+
+function Format-BrowserSize([double]$Bytes) {
+    if ($Bytes -ge 1GB) { return '{0:N1} GB' -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return '{0:N0} MB' -f ($Bytes / 1MB) }
+    return '{0:N0} KB' -f ($Bytes / 1KB)
+}
+
+if ($ClearBrowserCache -or $ClearBrowserHistory) {
+    # Browsers lock their files while they run. Those open on this desktop are asked to close (they offer to restore
+    # the tabs next time), then the rest, such as Edge's background startup boost, are stopped. Browsers open in
+    # another account that is signed in are left alone, and that account's browser is skipped.
+    Invoke-Task -Description 'Closing web browsers...' -ScriptBlock {
+        $Names = 'msedge', 'chrome', 'brave', 'vivaldi', 'opera', 'firefox', 'chromium'
+        $Session = (Get-Process -Id $PID).SessionId
+        $Open = @(Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Session })
+        if (-not $Open) { Write-HostTimestamp 'No browsers are open.'; return }
+        Write-HostTimestamp "Closing: $(($Open | Select-Object -ExpandProperty ProcessName -Unique) -join ', ')."
+        foreach ($Round in 1..3) {
+            $Windows = @(Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+            if (-not $Windows) { break }
+            foreach ($P in $Windows) { try { [void]$P.CloseMainWindow() } catch { } }
+            Start-Sleep -Seconds 3
+        }
+        Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Session } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+}
+
+if ($ClearBrowserCache) {
+    Invoke-Task -Description 'Clearing browser caches...' -ScriptBlock {
+        $Chromium = 'Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Service Worker\CacheStorage', 'Service Worker\ScriptCache'
+        $ChromiumShared = 'ShaderCache', 'GrShaderCache', 'GraphiteDawnCache', 'GPUPersistentCache'
+        $Firefox = 'cache2', 'startupCache', 'thumbnails', 'jumpListCache'
+        $Total = [double]0; $Done = @{}; $Stuck = @{}
+        $Profiles = @(Get-BrowserProfiles)
+        foreach ($P in $Profiles) {
+            $Freed = [double]0
+            foreach ($Sub in $(if ($P.Kind -eq 'Firefox') { $Firefox } else { $Chromium })) { $Freed += Remove-BrowserItem (Join-Path $P.Cache $Sub) }
+            $Left = @($(if ($P.Kind -eq 'Firefox') { $Firefox } else { $Chromium }) | Where-Object { Test-Path -LiteralPath (Join-Path $P.Cache "$_\*") })
+            Write-HostTimestamp "$($P.Browser), $($P.Account), $(Split-Path $P.Profile -Leaf): $(Format-BrowserSize $Freed) cleared$(if ($Left) { " (in use: $($Left -join ', '))" })."
+            $Total += $Freed
+            $Done["$($P.Browser)"] = $true
+            if ($Left) { $Stuck["$($P.Browser) ($($P.Account))"] = $true }
+        }
+        foreach ($Shared in @($Profiles | Where-Object { $_.Shared } | Select-Object -ExpandProperty Shared -Unique)) {
+            foreach ($Sub in $ChromiumShared) { $Total += Remove-BrowserItem (Join-Path $Shared $Sub) }
+        }
+        $Accounts = @($Profiles | Select-Object -ExpandProperty Account -Unique).Count
+        if (-not $Profiles) { Write-HostTimestamp 'No browser profiles were found.'; return }
+        Add-Finding OK "Cleared $(Format-BrowserSize $Total) of browser cache ($(@($Done.Keys | Sort-Object) -join ', '); $Accounts account$(if ($Accounts -ne 1) { 's' }))."
+        if ($Stuck.Count) { Add-Finding Note "Part of the cache of $(@($Stuck.Keys | Sort-Object) -join ', ') was in use, most likely because the browser is open in another account that is signed in. Close it there and run this again." }
+    }
+}
+
+if ($ClearBrowserHistory) {
+    Invoke-Task -Description 'Clearing browser history and autofill...' -ScriptBlock {
+        # Chromium: the history databases are files of their own and are deleted (the browser makes new, empty ones).
+        # Autofill is in "Web Data" next to passwords' metadata, payment cards and search engines, so only the autofill
+        # and address tables are emptied there (their names changed over the years; all are tried).
+        $ChromiumHistory = 'History', 'History-journal', 'Visited Links', 'Top Sites', 'Top Sites-journal', 'Shortcuts', 'Shortcuts-journal', 'Network Action Predictor', 'Network Action Predictor-journal', 'History Provider Cache'
+        $ChromiumAutofill = @('autofill', 'autofill_profiles', 'autofill_profile_names', 'autofill_profile_emails', 'autofill_profile_phones', 'autofill_profile_addresses', 'addresses', 'address_type_tokens', 'local_addresses', 'local_addresses_type_tokens') | ForEach-Object { "DELETE FROM $_" }
+        # Firefox: history shares places.sqlite with the bookmarks, so only visits, and pages that nothing (a bookmark or
+        # a keyword) refers to, are deleted. Form entries are in formhistory.sqlite; saved addresses are in
+        # autofill-profiles.json, next to payment cards, so only the addresses are taken out of it.
+        $FirefoxHistory = @(
+            'DELETE FROM moz_historyvisits', 'DELETE FROM moz_inputhistory', 'DELETE FROM moz_places_metadata', 'DELETE FROM moz_places_metadata_search_queries',
+            'DELETE FROM moz_annos WHERE place_id IN (SELECT id FROM moz_places WHERE foreign_count = 0)',
+            'DELETE FROM moz_places WHERE foreign_count = 0',
+            'UPDATE moz_places SET visit_count = 0, last_visit_date = NULL',
+            'DELETE FROM moz_origins WHERE id NOT IN (SELECT origin_id FROM moz_places WHERE origin_id IS NOT NULL)'
+        )
+        $Done = @{}; $Stuck = @{}
+        $Profiles = @(Get-BrowserProfiles)
+        if (-not $Profiles) { Write-HostTimestamp 'No browser profiles were found.'; return }
+        foreach ($P in $Profiles) {
+            $Failed = @()
+            if ($P.Kind -eq 'Chromium') {
+                foreach ($File in $ChromiumHistory) { [void](Remove-BrowserItem (Join-Path $P.Profile $File)) }
+                if (Test-Path -LiteralPath (Join-Path $P.Profile 'History')) { $Failed += 'history' }
+                $WebData = Join-Path $P.Profile 'Web Data'
+                if ((Test-Path -LiteralPath $WebData) -and -not (Invoke-BrowserSql $WebData $ChromiumAutofill)) { $Failed += 'autofill' }
+            } else {
+                $Places = Join-Path $P.Profile 'places.sqlite'
+                if ((Test-Path -LiteralPath $Places) -and -not (Invoke-BrowserSql $Places $FirefoxHistory)) { $Failed += 'history' }
+                foreach ($File in 'formhistory.sqlite', 'formhistory.sqlite-wal', 'formhistory.sqlite-shm') { [void](Remove-BrowserItem (Join-Path $P.Profile $File)) }
+                if (Test-Path -LiteralPath (Join-Path $P.Profile 'formhistory.sqlite')) { $Failed += 'form entries' }
+                $Json = Join-Path $P.Profile 'autofill-profiles.json'
+                if (Test-Path -LiteralPath $Json) {
+                    try {
+                        $Data = Get-Content -LiteralPath $Json -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                        if ($Data.PSObject.Properties['addresses'] -and @($Data.addresses).Count) {
+                            $Data.addresses = @()
+                            [IO.File]::WriteAllText($Json, ($Data | ConvertTo-Json -Depth 20 -Compress))
+                        }
+                    } catch { $Failed += 'addresses' }
+                }
+            }
+            Write-HostTimestamp "$($P.Browser), $($P.Account), $(Split-Path $P.Profile -Leaf): $(if ($Failed) { "could not clear $($Failed -join ', ') (in use)" } else { 'history and autofill cleared' })."
+            if ($Failed) { $Stuck["$($P.Browser) ($($P.Account))"] = $true } else { $Done["$($P.Browser)"] = $true }
+        }
+        $Accounts = @($Profiles | Select-Object -ExpandProperty Account -Unique).Count
+        if ($Done.Count) { Add-Finding OK "Cleared browser history and autofill ($(@($Done.Keys | Sort-Object) -join ', '); $Accounts account$(if ($Accounts -ne 1) { 's' })). Bookmarks, passwords and payment cards were kept. A browser that syncs history may bring it back from the cloud." }
+        if ($Stuck.Count) { Add-Finding Note "Could not clear all history and autofill of $(@($Stuck.Keys | Sort-Object) -join ', '), most likely because the browser is open in another account that is signed in. Close it there and run this again." }
     }
 }
 

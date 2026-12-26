@@ -40,7 +40,7 @@ Click **System details** (top right of the window, or at the bottom while it run
 * **Security:** more than one antivirus at once, Defender definitions, firewall, User Account Control, core isolation (memory integrity), Secure Boot and TPM, and Windows Hello: whether the computer has a face camera or fingerprint reader, who has set up face or fingerprint sign-in (and when it was last used), what the last sign-in used, and settings such as Windows Hello-only sign-in, Enhanced Sign-in Security, dynamic lock and an organization's Windows Hello for Business policy.
 * **Accounts and groups:** who is signed in, the local user accounts (administrator or standard, and built-in accounts that are turned on), and who is in each local group, Administrators first: also domain and Microsoft Entra ID accounts and groups, and accounts that were deleted.
 * **BitLocker drive encryption:** for each drive, whether it is encrypted (also Windows Home's "device encryption"), and whether protection is on, suspended or still waiting to be turned on. For each recovery key it shows the key ID and whether a copy was saved to a work or school account. **Show key** and **Copy key** let you save the key before you need it: after a BIOS update or a repair, Windows can ask for it, and without it the files are gone. A copied key is kept out of clipboard history and cloud clipboard sync, and keys are never included in the copied or saved report.
-* **Network:** adapters with their IPv4 and IPv6 addresses, MAC address, gateway, DNS servers, Wi-Fi network name and a VLAN set on the adapter (also the MAC address of adapters that are not connected). On a wired adapter, **Find switch port and VLAN** listens for up to a minute for the network switch to announce itself (LLDP, or CDP on Cisco) and shows the switch, the port the cable is plugged into, its VLAN and voice VLAN. Office switches send this; home routers and unmanaged switches usually do not. It uses Windows' Packet Monitor (pktmon) and leaves it as it was. The section also shows Windows' own internet test, proxies, and hosts-file entries that block Microsoft sites.
+* **Network:** adapters with their IPv4 and IPv6 addresses, MAC address, gateway, DNS servers, Wi-Fi network name and a VLAN set on the adapter (also the MAC address of adapters that are not connected). On a wired adapter, **Find switch port and VLAN** listens for up to a minute for the network switch to announce itself (LLDP, or CDP on Cisco) and shows the switch, the port the cable is plugged into, its VLAN and voice VLAN. Office switches send this; home routers and unmanaged switches usually do not. It uses Windows' Packet Monitor (pktmon) and leaves it as it was. If another program is already using Packet Monitor, it shows what it can find out about it (its filters, a capture that is running and the file it saves to, and the pktmon command and what started it), and offers to clear them away and search anyway. Its own filters left from a search that was cut off are removed by themselves. The section also shows Windows' own internet test, proxies, and hosts-file entries that block Microsoft sites.
 * **Network connections:** a snapshot of the connections in and out, by program, with the host name, IP address and port at the other end, the ports other computers can connect to, and whether Remote Desktop is on.
 * **Startup and running programs:** how long Windows took to start the last few times, startup programs, what is using memory and the processor, automatic services that are not running, temporary files.
 
@@ -100,9 +100,11 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-RunDefenderScan` | Runs a Microsoft Defender quick scan (5 to 15 minutes) and lists any threats it finds. Skipped when another antivirus is in charge. |
 | `-ScheduleMemoryTest` | Schedules Windows Memory Diagnostic for the next restart (the restart takes 10 to 30 minutes longer). Use it for blue screens and random crashes. |
 | `-RestorePowerPlans` | Restores Windows' default power plans (`powercfg -restoredefaultschemes`). Custom and manufacturer plans are removed. |
+| `-ClearBrowserCache` | Clears the cache of Edge, Chrome, Firefox, Brave, Opera and Vivaldi for every user profile (saved copies of websites, script and graphics caches). Fixes pages that load wrong and frees space. Sign-ins, history, bookmarks and passwords are kept. **Open browsers are closed** (they offer to restore the tabs). |
+| `-ClearBrowserHistory` | Clears browsing and download history, form entries and saved addresses in the same browsers, for every user profile. Bookmarks, passwords, payment cards, sign-ins and search engines are kept. **This cannot be undone**, and open browsers are closed. It is not part of `-All` or **Select all**: it has to be chosen on its own. |
 | `-SkipRestorePoint` | Skips the System Restore point made before the repairs (and does not turn System Protection on). It is a setting, not an optional fix: in the GUI it is the **Create a restore point first** toggle at the bottom (on by default), and in the text menu it is **R**. `-All` and "Select all" never change it. |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
-| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). It does not switch on `-SkipRestorePoint`. |
+| `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). It does not switch on `-SkipRestorePoint` or `-ClearBrowserHistory`. |
 | `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
 | `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
@@ -250,13 +252,18 @@ The script performs the following actions in sequence to repair and optimize you
 37.  **Malware Quick Scan (Optional)**
     *   If the `-RunDefenderScan` parameter is used and Microsoft Defender is the antivirus, runs a quick scan (5 to 15 minutes) and lists any threats it finds.
 
-38.  **Icon and Thumbnail Cache Rebuild (Optional)**
+38.  **Browser Cache, History and Autofill (Optional)**
+    *   If the `-ClearBrowserCache` or `-ClearBrowserHistory` parameter is used, browsers open on the desktop are asked to close (they offer to restore the tabs next time), and browsers still running in the background, such as Edge's startup boost, are stopped. Browsers open in another account that is signed in are left alone, and that account's browser is skipped and listed.
+    *   `-ClearBrowserCache` deletes the cache folders of every profile of Edge, Chrome, Brave, Vivaldi, Opera and Firefox in every user profile, and says how much space that freed.
+    *   `-ClearBrowserHistory` deletes the history databases of Chromium-based browsers, and empties only the autofill and address tables in their "Web Data" database (which also holds payment cards and search engines), using Windows' own SQLite (`winsqlite3.dll`). In Firefox it deletes visits, and pages no bookmark refers to, from `places.sqlite` (which also holds the bookmarks), deletes the form history, and takes the saved addresses out of `autofill-profiles.json` (which also holds payment cards). Passwords, cookies, bookmarks, extensions and settings are not touched.
+
+39.  **Icon and Thumbnail Cache Rebuild (Optional)**
     *   If the `-ResetIconCache` parameter is used, Explorer is closed, the icon and thumbnail cache files are deleted for every user profile, and Explorer is started again. This fixes blank, wrong or blurry icons and thumbnails.
 
-39.  **Cleanup Networking Devices (Optional)**
+40.  **Cleanup Networking Devices (Optional)**
     *   If the `-CleanupNetworking` parameter is used, this runs `netcfg -d` to perform a hard reset on all networking components. This removes all network adapters (virtual and physical) and their settings. Windows will attempt to reinstall them upon the next reboot. **This forces an automatic reboot.**
 
-40.  **Summary and Final Restart**
+41.  **Summary and Final Restart**
     *   Lists what the script found. Then, if you agreed to the automatic restart at the beginning or used the `-AutoReboot` parameter, the script will initiate a 60-second countdown before rebooting. Otherwise, it will remind you to restart manually.
 
 ## Companion Scripts
