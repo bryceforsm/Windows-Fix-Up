@@ -114,6 +114,9 @@ exit /b %errorlevel%
     # Skips the System Restore point made before the repairs. A setting of its own, not an optional fix (no
     # HelpMessage), so it is never in the options list, "Select all" or -All.
     [switch]$SkipRestorePoint,
+    # Runs only the steps whose Invoke-Task call starts on one of these lines ("5329,6012"): the GUI's "Choose
+    # steps" window passes it. One string, because powershell.exe -File cannot pass an array. Not an optional fix.
+    [string]$OnlySteps,
     [switch]$All, # CAUTION: Overrides all parameters and enables them (except -ClearBrowserHistory, which must be chosen on its own)
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
@@ -122,7 +125,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.26.1'
+$ScriptVersion = '2026.12.26.2'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -425,6 +428,7 @@ function Get-PlannedSteps([string[]]$On) {
             State   = 'Pending'
             Icon    = $null
             Label   = $null
+            Line    = $Call.Extent.StartLineNumber # What -OnlySteps knows the step by
         }
     }
     return $Planned
@@ -827,13 +831,29 @@ try {
 function Get-ChosenTheme { if ($script:ThemeChoice -eq 'System') { return Get-SystemTheme } else { return $script:ThemeChoice } }
 Set-Theme (Get-ChosenTheme)
 
-# Loads a window from XAML with the theme applied: themed colors, text color and title bar.
+# Keeps a window on the screen. On a small screen (a 1366 x 768 laptop at 125% scaling leaves about 1090 x 570 for
+# windows) the window, and the smallest size it can be dragged to, are made to fit the work area: the screen without
+# the taskbar. A window that sizes itself to its content gets a cap instead.
+function Set-WindowFit($Win) {
+    $Area = [System.Windows.SystemParameters]::WorkArea
+    $MaxWidth = [Math]::Max([double]320, $Area.Width - 16)
+    $MaxHeight = [Math]::Max([double]240, $Area.Height - 16)
+    if ($Win.MinWidth -gt $MaxWidth) { $Win.MinWidth = $MaxWidth }
+    if ($Win.MinHeight -gt $MaxHeight) { $Win.MinHeight = $MaxHeight }
+    if (-not [double]::IsNaN($Win.Width) -and $Win.Width -gt $MaxWidth) { $Win.Width = $MaxWidth }
+    if (-not [double]::IsNaN($Win.Height) -and $Win.Height -gt $MaxHeight) { $Win.Height = $MaxHeight }
+    if ($Win.MaxWidth -gt $MaxWidth) { $Win.MaxWidth = $MaxWidth }
+    if ($Win.MaxHeight -gt $MaxHeight) { $Win.MaxHeight = $MaxHeight }
+}
+
+# Loads a window from XAML with the theme applied: themed colors, text color and title bar. It fits the screen.
 function New-ThemedWindow([xml]$Doc) {
     Convert-ThemeXaml $Doc
     $Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $Doc))
     $Win.Resources.MergedDictionaries.Add($ThemeResources)
     $Win.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Theme1F2328')
     $Win.Add_SourceInitialized({ Set-TitleBarTheme $this })
+    Set-WindowFit $Win
     return $Win
 }
 
@@ -872,14 +892,16 @@ function Show-Message {
       <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="$($Kind.Fill)" VerticalAlignment="Top" Margin="0,2,16,0">
         <TextBlock Text="$($Kind.Glyph)" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
-      <StackPanel>
-        <TextBlock x:Name="MsgTitle" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
-        <StackPanel x:Name="MsgBody" Margin="0,2,0,0"/>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+      <DockPanel>
+        <TextBlock x:Name="MsgTitle" DockPanel.Dock="Top" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
           <Button x:Name="MsgNo" Padding="16,6" MinWidth="88" Margin="0,0,8,0" IsCancel="True"/>
           <Button x:Name="MsgYes" Style="{StaticResource Primary}" FontSize="13" Padding="18,6" MinWidth="96" Margin="0" IsDefault="True"/>
         </StackPanel>
-      </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="MsgBody" Margin="0,2,0,0"/>
+        </ScrollViewer>
+      </DockPanel>
     </DockPanel>
   </Border>
 </Window>
@@ -1179,7 +1201,7 @@ if (-not $Options) {
 [xml]$Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up" Width="920" Height="800" MinWidth="760" MinHeight="600"
+        Title="Windows Fix-Up" Width="920" Height="800" MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterScreen" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
 
@@ -1203,7 +1225,7 @@ if (-not $Options) {
         <!-- Falling snow in December (see the holiday touch below); behind the text, never in the way of clicks -->
         <Canvas x:Name="HeaderSnow" Margin="-24,-18" ClipToBounds="True" IsHitTestVisible="False" Visibility="Collapsed"/>
         <DockPanel>
-          <Border DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
+          <Border x:Name="HeaderIconBox" DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
             <TextBlock x:Name="HeaderIcon" Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
@@ -1211,10 +1233,10 @@ if (-not $Options) {
           <Grid VerticalAlignment="Center">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <TextBlock Grid.Row="0" Grid.Column="0" Text="Windows Fix-Up" FontFamily="{StaticResource HeadingFont}" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
+            <TextBlock x:Name="HeaderTitle" Grid.Row="0" Grid.Column="0" Text="Windows Fix-Up" FontFamily="{StaticResource HeadingFont}" FontSize="26" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
               <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12"><Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up" Foreground="#DCEBFA" ToolTip="Open the Windows Fix-Up page on GitHub">GitHub</Hyperlink></TextBlock>
-              <Border VerticalAlignment="Center" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
+              <Border x:Name="EngineBadgeBox" VerticalAlignment="Center" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
                 <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
               </Border>
               <!-- Light, dark or the same as Windows (see "Light and dark theme") -->
@@ -1228,8 +1250,9 @@ if (-not $Options) {
       </Grid>
     </Border>
 
-    <!-- Setup view -->
-    <Grid x:Name="SetupView" Grid.Row="1" Margin="18,16,18,0">
+    <!-- Setup view. On a short window it scrolls as one page (see "Small screens"); otherwise only the list of optional fixes scrolls. -->
+    <ScrollViewer x:Name="SetupView" Grid.Row="1" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <Grid x:Name="SetupGrid" Margin="18,16,18,0">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
@@ -1248,6 +1271,8 @@ if (-not $Options) {
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
               <Button x:Name="HistoryButton" Content="Previous runs" Padding="12,5" MinWidth="0" Visibility="Collapsed"
                       ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"/>
+              <Button x:Name="PickStepsButton" Content="Choose steps" Padding="12,5" MinWidth="0"
+                      ToolTip="Run one step, or a few, instead of the whole repair"/>
               <Button x:Name="DetailsButton" Content="System details" Padding="12,5" MinWidth="0"
                       ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"/>
             </StackPanel>
@@ -1265,7 +1290,7 @@ if (-not $Options) {
               <TextBlock Text="Switch on anything you want to add. Hover over an option to see its command-line switch." Foreground="#6B7280" FontSize="12" TextWrapping="Wrap"/>
             </StackPanel>
           </DockPanel>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
+          <ScrollViewer x:Name="OptionsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
             <StackPanel x:Name="OptionsPanel" Margin="0,0,10,0"/>
           </ScrollViewer>
         </DockPanel>
@@ -1284,7 +1309,7 @@ if (-not $Options) {
           <CheckBox x:Name="RestartCheck" Style="{StaticResource Toggle}">
             <StackPanel>
               <TextBlock Text="Restart automatically when finished" FontWeight="SemiBold"/>
-              <TextBlock Text="A 60-second countdown that you can cancel." Foreground="#4B5563" TextWrapping="Wrap"/>
+              <TextBlock x:Name="RestartDetail" Text="A 60-second countdown that you can cancel." Foreground="#4B5563" TextWrapping="Wrap"/>
               <TextBlock x:Name="RestartNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"
                          Text="Required because 'Remove and reinstall all network adapters' is switched on."/>
             </StackPanel>
@@ -1292,6 +1317,7 @@ if (-not $Options) {
         </StackPanel>
       </Border>
     </Grid>
+    </ScrollViewer>
 
     <!-- Run view -->
     <Grid x:Name="RunView" Grid.Row="1" Margin="18,16,18,0" Visibility="Collapsed">
@@ -1316,7 +1342,7 @@ if (-not $Options) {
             <ProgressBar x:Name="Progress" Height="8" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,10,0,0"/>
             <StackPanel x:Name="SummaryPanel" Margin="0,14,0,0" Visibility="Collapsed">
               <TextBlock Text="What Windows Fix-Up found" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
-              <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ScrollViewer x:Name="SummaryScroll" MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel x:Name="SummaryList" Margin="0,0,8,0"/>
               </ScrollViewer>
             </StackPanel>
@@ -1327,7 +1353,7 @@ if (-not $Options) {
       </Border>
       <Grid Grid.Row="1" Margin="0,12,0,0">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="310"/>
+          <ColumnDefinition x:Name="StepsColumn" Width="310"/>
           <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,12,4,12" Margin="0,0,12,0">
@@ -1344,7 +1370,10 @@ if (-not $Options) {
         <Border Grid.Column="1" Background="#16181D" CornerRadius="10" Padding="6">
           <TextBox x:Name="LogBox" TextOptions.TextFormattingMode="Display" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
                    FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
-                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+            <!-- The square where the two scroll bars meet takes this system color: dark like the log, not white. -->
+            <TextBox.Resources><SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="#16181D"/></TextBox.Resources>
+          </TextBox>
         </Border>
       </Grid>
     </Grid>
@@ -1358,6 +1387,7 @@ if (-not $Options) {
       </StackPanel>
       <Button x:Name="OpenLogButton" DockPanel.Dock="Left" Content="Open log file" Margin="0" Visibility="Collapsed"/>
       <Button x:Name="RunDetailsButton" DockPanel.Dock="Left" Content="System details" Visibility="Collapsed"/>
+      <Button x:Name="BackButton" DockPanel.Dock="Left" Content="Back to the start" Visibility="Collapsed" ToolTip="Choose more steps or other fixes and run again"/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button x:Name="StopButton" Content="Stop" Visibility="Collapsed"/>
         <Button x:Name="CancelRestartButton" Content="Cancel restart" Visibility="Collapsed"/>
@@ -1377,6 +1407,45 @@ foreach ($Node in $Xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $ElementName = $Node.Attributes | Where-Object { $_.LocalName -eq 'Name' } | Select-Object -ExpandProperty Value -First 1
     $Ui[$ElementName] = $Window.FindName($ElementName)
 }
+
+# --- Small screens ---
+# When the window is short, the header gets slimmer. Shorter still, the setup page scrolls as a whole, with the list of
+# optional fixes at full length, instead of squeezing that list to a sliver; the buttons at the bottom stay in view.
+# When it is narrow, the engine badge goes and the step list gets narrower. The summary of findings gets a share of
+# the height rather than a fixed size.
+$script:SetupPaged = $false
+function Update-WindowDensity {
+    $Short = $Window.ActualHeight -lt 700
+    $VeryShort = $Window.ActualHeight -lt 600
+    $Paged = $Window.ActualHeight -lt 660
+    if ($Paged -ne $script:SetupPaged) {
+        $script:SetupPaged = $Paged
+        $Ui.SetupView.VerticalScrollBarVisibility = if ($Paged) { 'Auto' } else { 'Disabled' }
+        $Ui.OptionsScroll.VerticalScrollBarVisibility = if ($Paged) { 'Disabled' } else { 'Auto' }
+        if (-not $Paged) { $Ui.SetupView.ScrollToTop() }
+    }
+    $Narrow = $Window.ActualWidth -lt 800
+    $Ui.HeaderBorder.Padding = if ($Short) { New-Object System.Windows.Thickness 20, 10, 20, 10 } else { New-Object System.Windows.Thickness 24, 18, 24, 18 }
+    $Ui.HeaderSnow.Margin = if ($Short) { New-Object System.Windows.Thickness -20, -10, -20, -10 } else { New-Object System.Windows.Thickness -24, -18, -24, -18 }
+    $Ui.HeaderIconBox.Width = $(if ($Short) { 40 } else { 52 }); $Ui.HeaderIconBox.Height = $Ui.HeaderIconBox.Width
+    $Ui.HeaderIconBox.Margin = New-Object System.Windows.Thickness 0, 0, $(if ($Short) { 12 } else { 16 }), 0
+    $Ui.HeaderIcon.FontSize = if ($Short) { 20 } else { 26 }
+    $Ui.HeaderTitle.FontSize = if ($Short) { 21 } else { 26 }
+    $Ui.HeaderSubtitle.Visibility = if ($Short) { 'Collapsed' } else { 'Visible' }
+    $Ui.EngineBadgeBox.Visibility = if ($Narrow) { 'Collapsed' } else { 'Visible' }
+    foreach ($View in $Ui.SetupGrid, $Ui.RunView) { $View.Margin = New-Object System.Windows.Thickness 18, $(if ($Short) { 10 } else { 16 }), 18, $(if ($View -eq $Ui.SetupGrid -and $script:SetupPaged) { 4 } else { 0 }) }
+    $Ui.RunHint.Visibility = if ($VeryShort) { 'Collapsed' } else { 'Visible' }
+    $Ui.StepsColumn.Width = New-Object System.Windows.GridLength $(if ($Narrow) { 240 } else { 310 })
+    $Ui.SummaryScroll.MaxHeight = [Math]::Max([double]90, [Math]::Min([double]260, $Window.ActualHeight * 0.25))
+}
+$Window.Add_SizeChanged({ Update-WindowDensity })
+# As one page, the wheel scrolls the page wherever the pointer is (the list inside would otherwise take the wheel).
+$Ui.SetupView.Add_PreviewMouseWheel({
+    param($Sender, $E)
+    if (-not $script:SetupPaged) { return }
+    $Sender.ScrollToVerticalOffset($Sender.VerticalOffset - $E.Delta / 2)
+    $E.Handled = $true
+})
 
 # --- The theme button: same as Windows, light or dark, in turn ---
 function Update-ThemeButton {
@@ -1614,6 +1683,7 @@ $script:RestartSecondsLeft = 0
 $script:SummaryItems = New-Object System.Collections.ArrayList
 $script:FinishedTitle = 'Windows Fix-Up finished.'
 $script:InInventory = $false
+$script:PickedRun = $false  # Only steps from the "Choose steps" window
 
 $StepLook = @{
     Pending = @{ Glyph = [char]0xEA3A; IconColor = '#B0B6BE'; TextColor = '#6B7280'; Weight = 'Normal' }
@@ -1772,21 +1842,42 @@ function Stop-FixUpProcess {
     }
 }
 
-function Start-FixUp {
-    $Selected = Get-SelectedOptions
-    $NoRestorePoint = -not $Ui.RestorePointCheck.IsChecked
-    $Switches = @($Selected | ForEach-Object { $_.Name })
-    if ($NoRestorePoint) { $Switches += 'SkipRestorePoint' }
-    $Planned = @(Get-PlannedSteps ($Switches + @('Unattended', 'SkipInteractive')))
+# -Picked: only these steps (from the "Choose steps" window), with the optional fixes they belong to switched on.
+function Start-FixUp([object[]]$Picked) {
+    if ($Picked) {
+        $Selected = @($Picked | Where-Object { $_.Option } | ForEach-Object { $_.Option } | Sort-Object Name -Unique)
+        $Switches = @($Selected | ForEach-Object { $_.Name })
+        $Planned = @($Picked | ForEach-Object {
+            [PSCustomObject]@{ Text = $_.Step.Text; Pattern = $_.Step.Pattern; State = 'Pending'; Icon = $null; Label = $null; Line = $_.Step.Line }
+        })
+        $Summary = if ($Planned.Count -eq 1) { "Run this step:`n" } else { "Run these $($Planned.Count) steps, in this order:`n" }
+        $Summary += ($Planned | ForEach-Object { "  - $($_.Text)" }) -join "`n"
+        $Cautions = @($Selected | Where-Object { $_.Caution } | ForEach-Object { "  - $($_.Caution)" })
+        if ($Cautions) { $Summary += "`n`nPlease note:`n" + ($Cautions -join "`n") }
+        $Answer = Show-Message "$Summary`n`nSome steps take a long time (SFC and DISM can take an hour). Save your work first." -Buttons YesNo -Icon Question -Title 'Run the chosen steps?' -YesText 'Run' -NoText 'Not now'
+        if ($Answer -ne 'Yes') { return }
+        $Switches += 'OnlySteps'
+        $OnlyValue = ($Planned | ForEach-Object { $_.Line }) -join ','
+        $WantRestart = $false # A restart after a step or two is the user's call: the Restart now button is there
+        $script:PickedRun = $true
+    } else {
+        $Selected = Get-SelectedOptions
+        $NoRestorePoint = -not $Ui.RestorePointCheck.IsChecked
+        $Switches = @($Selected | ForEach-Object { $_.Name })
+        if ($NoRestorePoint) { $Switches += 'SkipRestorePoint' }
+        $Planned = @(Get-PlannedSteps ($Switches + @('Unattended', 'SkipInteractive')))
 
-    $Summary = if ($Selected) { "Optional fixes:`n" + (($Selected | ForEach-Object { "  - $($_.Label)" }) -join "`n") } else { 'No optional fixes selected (standard repairs only).' }
-    if ($NoRestorePoint) { $Summary += "`n`nNo restore point will be made." }
-    $Cautions = @($Selected | Where-Object { $_.Caution } | ForEach-Object { "  - $($_.Caution)" })
-    if ($NoRestorePoint) { $Cautions += "  - $RestorePointCaution" }
-    $CautionText = if ($Cautions) { "`n`nPlease note:`n" + ($Cautions -join "`n") } else { '' }
-    $StepCountText = if ($Planned.Count) { "That is $($Planned.Count) steps, which " } else { 'This ' }
-    $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first." -Buttons YesNo -Icon Question -Title 'Start the repairs?' -YesText 'Start' -NoText 'Not now'
-    if ($Answer -ne 'Yes') { return }
+        $Summary = if ($Selected) { "Optional fixes:`n" + (($Selected | ForEach-Object { "  - $($_.Label)" }) -join "`n") } else { 'No optional fixes selected (standard repairs only).' }
+        if ($NoRestorePoint) { $Summary += "`n`nNo restore point will be made." }
+        $Cautions = @($Selected | Where-Object { $_.Caution } | ForEach-Object { "  - $($_.Caution)" })
+        if ($NoRestorePoint) { $Cautions += "  - $RestorePointCaution" }
+        $CautionText = if ($Cautions) { "`n`nPlease note:`n" + ($Cautions -join "`n") } else { '' }
+        $StepCountText = if ($Planned.Count) { "That is $($Planned.Count) steps, which " } else { 'This ' }
+        $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first." -Buttons YesNo -Icon Question -Title 'Start the repairs?' -YesText 'Start' -NoText 'Not now'
+        if ($Answer -ne 'Yes') { return }
+        $WantRestart = [bool]$Ui.RestartCheck.IsChecked
+        $script:PickedRun = $false
+    }
 
     $script:Steps = $Planned
     $script:StepIndex = -1
@@ -1794,11 +1885,11 @@ function Start-FixUp {
     $Ui.StepsCount.Text = "0 of $($script:Steps.Count) done"
     $Ui.StatusDetail.Text = "$($script:Steps.Count) steps to run"
 
-    $script:WantRestart = [bool]$Ui.RestartCheck.IsChecked
+    $script:WantRestart = $WantRestart
     $script:StartTime = Get-Date
 
     $ArgList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$MainScript`"", '-Unattended', '-SkipInteractive')
-    $ArgList += $Switches | ForEach-Object { "-$_" }
+    $ArgList += $Switches | ForEach-Object { if ($_ -eq 'OnlySteps') { "-OnlySteps $OnlyValue" } else { "-$_" } }
 
     # Run the fix-up script in the same PowerShell as this window (7 if installed, otherwise 5.1).
     $Psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -1876,6 +1967,7 @@ function Complete-FixUp {
 
     $Ui.StopButton.Visibility = 'Collapsed'
     $Ui.CloseButton.Visibility = 'Visible'
+    $Ui.BackButton.Visibility = 'Visible'
     $Ui.Progress.IsIndeterminate = $false
     $Ui.Progress.Value = 100
     $Ui.RunHint.Visibility = 'Collapsed'
@@ -1905,7 +1997,7 @@ function Complete-FixUp {
             $script:FinishedTitle = 'Windows Fix-Up finished.'
         }
         $Ui.StatusTitle.Text = $script:FinishedTitle
-        $Ui.StatusDetail.Text = if (@($script:SummaryItems | Where-Object { $_.Text -match 'CHKDSK' }).Count) { 'Restart the computer to finish the repairs (the disk check runs during the restart).' } else { 'Restart the computer to finish the repairs.' }
+        $Ui.StatusDetail.Text = if (@($script:SummaryItems | Where-Object { $_.Text -match 'CHKDSK' }).Count) { 'Restart the computer to finish the repairs (the disk check runs during the restart).' } elseif ($script:PickedRun) { 'The chosen steps are done.' } else { 'Restart the computer to finish the repairs.' }
         $Ui.RestartNowButton.Visibility = 'Visible'
         $Window.Title = 'Windows Fix-Up - Finished'
         if ($script:WantRestart) { Start-RestartCountdown }
@@ -1920,6 +2012,28 @@ function Complete-FixUp {
         $Ui.StatusDetail.Text = "Exit code $($script:Proc.ExitCode). Check the log below or open the log file for details."
         $Window.Title = 'Windows Fix-Up - Ended'
     }
+}
+
+# Back to the setup page after a run, to choose more steps or other fixes. Clears what the last run showed.
+function Reset-RunView {
+    Stop-RestartCountdown
+    $script:Proc = $null
+    $script:Readers = @()
+    $Line = $null; while ($script:Queue.TryDequeue([ref]$Line)) { }
+    foreach ($Name in 'SawCompleted', 'UserStopped', 'LastLineBlank', 'Finished', 'InInventory', 'PickedRun') { Set-Variable -Scope Script -Name $Name -Value $false }
+    $script:Steps = @(); $script:StepIndex = -1; $script:StepPercent = $null; $script:LogFile = $null
+    $script:SummaryItems.Clear(); $Ui.SummaryList.Children.Clear(); $Ui.SummaryPanel.Visibility = 'Collapsed'
+    $Ui.LogBox.Clear()
+    Set-StatusLook -Glyph ([char]0xE895) -Color '#0067C0' -Background '#E8F1FB'
+    $Ui.StatusCard.ClearValue([System.Windows.Controls.Border]::BackgroundProperty)
+    $Ui.StatusTitle.Text = 'Starting...'; $Ui.StatusDetail.Text = ''; $Ui.StepNote.Text = ''; $Ui.ElapsedText.Text = ''
+    $Ui.Progress.IsIndeterminate = $true; $Ui.Progress.Value = 0
+    $Ui.RunHint.Visibility = 'Visible'
+    foreach ($Name in 'RunView', 'StopButton', 'OpenLogButton', 'RunDetailsButton', 'BackButton', 'CloseButton', 'RestartNowButton') { $Ui[$Name].Visibility = 'Collapsed' }
+    foreach ($Name in 'SetupView', 'SetupButtons', 'StartButton') { $Ui[$Name].Visibility = 'Visible' }
+    if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
+    $Window.Title = 'Windows Fix-Up'
+    Update-WindowDensity
 }
 
 function Start-RestartCountdown {
@@ -1998,6 +2112,7 @@ $Ui.OpenLogButton.Add_Click({
 $Ui.RestartNowButton.Add_Click({ Invoke-Restart })
 $Ui.CancelRestartButton.Add_Click({ Stop-RestartCountdown })
 $Ui.CloseButton.Add_Click({ $Window.Close() })
+$Ui.BackButton.Add_Click({ Reset-RunView })
 
 # --- System details: a read-only look at what could be breaking Windows ---
 # Collected in the background (nothing is changed) and shown section by section in its own window. Each item is
@@ -3419,6 +3534,147 @@ function Show-DefaultSteps {
     [void]$StepsWindow.ShowDialog()
 }
 
+# --- "Choose steps" window: run single steps, or a few, instead of the whole repair ---
+# Every step there is, in the order the repairs run them: the default ones, then each optional fix's own steps
+# (the steps that switch adds), marked with the fix they belong to. -OnlySteps runs them by line number.
+function Get-StepCatalog {
+    $Base = @(Get-PlannedSteps @('Unattended', 'SkipInteractive'))
+    $Catalog = @($Base | ForEach-Object { [PSCustomObject]@{ Step = $_; Option = $null } })
+    $Seen = @{}
+    foreach ($Step in $Base) { $Seen[$Step.Line] = $true }
+    foreach ($Opt in $Options) {
+        foreach ($Step in @(Get-PlannedSteps @($Opt.Name, 'Unattended', 'SkipInteractive'))) {
+            if ($Seen.ContainsKey($Step.Line)) { continue }
+            $Seen[$Step.Line] = $true
+            $Catalog += [PSCustomObject]@{ Step = $Step; Option = $Opt }
+        }
+    }
+    return @($Catalog | Sort-Object { $_.Step.Line })
+}
+
+# Steps that cannot do their job without another one first: clearing a browser's files needs the browser closed.
+$StepNeeds = @(
+    @{ Match = '^Clearing browser'; Needs = '^Closing web browsers' }
+)
+
+function Show-StepPicker {
+    [xml]$PickXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up - Choose steps" Width="820" Height="760" MinWidth="560" MinHeight="420"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Grid Margin="18,16,18,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+      <StackPanel>
+        <TextBlock Text="Choose steps" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock x:Name="PickIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+    </Border>
+    <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="PickList" Margin="8,4,14,4"/>
+      </ScrollViewer>
+    </Border>
+    <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+      <Button x:Name="PickNone" DockPanel.Dock="Left" Content="Clear" Padding="12,5" MinWidth="0" Margin="0,0,10,0"/>
+      <TextBlock x:Name="PickCount" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12"/>
+      <Button x:Name="PickClose" DockPanel.Dock="Right" Content="Close" IsCancel="True" Margin="8,0,0,0"/>
+      <Button x:Name="PickRun" DockPanel.Dock="Right" Content="Run selected" Style="{StaticResource Primary}" IsEnabled="False"/>
+    </DockPanel>
+  </Grid>
+</Window>
+'@
+    $PickWindow = New-ThemedWindow $PickXaml
+    $PickWindow.Owner = $Window
+    $PickWindow.Icon = $Window.Icon
+    $Catalog = @(Get-StepCatalog)
+    $PickWindow.FindName('PickIntro').Text = "All $($Catalog.Count) steps, in the order they run. Run one with its Run button, or switch on a few and run them together with Run selected: they run in this order, and the summary at the end lists what they found. Steps that belong to an optional fix say which one."
+    $List = $PickWindow.FindName('PickList')
+    $State = @{ Boxes = @(); Window = $PickWindow; Chosen = $null; Count = $PickWindow.FindName('PickCount'); Run = $PickWindow.FindName('PickRun') }
+    $Update = {
+        $On = @($State.Boxes | Where-Object { $_.IsChecked }).Count
+        $State.Count.Text = if ($On) { "$On of $($State.Boxes.Count) chosen" } else { 'None chosen' }
+        $State.Run.IsEnabled = $On -gt 0
+        $State.Run.Content = if ($On -gt 1) { "Run $On steps" } else { 'Run selected' }
+    }.GetNewClosure()
+
+    $Number = 0
+    foreach ($Entry in $Catalog) {
+        $Number++
+        $Step = $Entry.Step
+        $Text = New-Object System.Windows.Controls.StackPanel
+        $Title = New-StepText "$Number. $($Step.Text)" '#111827' 0
+        $Title.FontWeight = 'SemiBold'
+        [void]$Text.Children.Add($Title)
+        if ($Entry.Option) {
+            $Tag = New-StepText "Optional fix: $($Entry.Option.Label)" '#0067C0' 2
+            $Tag.FontSize = 12
+            [void]$Text.Children.Add($Tag)
+        }
+        $Info = $DefaultStepInfo | Where-Object { $Step.Text -match $_.Match } | Select-Object -First 1
+        if ($Info) {
+            [void]$Text.Children.Add((New-StepText $Info.What '#374151' 3))
+            $Why = New-StepText '' '#4B5563' 3
+            $WhyLabel = New-Object System.Windows.Documents.Run('Why: ')
+            $WhyLabel.FontWeight = 'SemiBold'
+            $Why.Inlines.Add($WhyLabel)
+            $Why.Inlines.Add((New-Object System.Windows.Documents.Run($Info.Why)))
+            [void]$Text.Children.Add($Why)
+        } elseif ($Entry.Option) {
+            [void]$Text.Children.Add((New-StepText $Entry.Option.Detail '#374151' 3))
+        }
+        if ($Entry.Option.Caution) {
+            $Caution = New-StepText "Caution: $($Entry.Option.Caution)" '#B54708' 3
+            $Caution.FontSize = 12
+            [void]$Text.Children.Add($Caution)
+        }
+
+        $Row = New-Object System.Windows.Controls.DockPanel
+        $Row.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
+        $RunOne = New-Object System.Windows.Controls.Button
+        $RunOne.Content = 'Run'
+        $RunOne.MinWidth = 0
+        $RunOne.Padding = New-Object System.Windows.Thickness(14, 4, 14, 4)
+        $RunOne.Margin = New-Object System.Windows.Thickness(8, 8, 0, 0)
+        $RunOne.VerticalAlignment = 'Top'
+        $RunOne.Tag = $Entry
+        $RunOne.ToolTip = "Run only this step now"
+        $RunOne.Add_Click({ param($ClickSender, $E) $State.Chosen = @($ClickSender.Tag); $State.Window.Close() }.GetNewClosure())
+        [System.Windows.Controls.DockPanel]::SetDock($RunOne, 'Right')
+        [void]$Row.Children.Add($RunOne)
+        $Box = New-Object System.Windows.Controls.CheckBox
+        $Box.Style = $PickWindow.FindResource('Toggle')
+        $Box.Content = $Text
+        $Box.Tag = $Entry
+        $Box.Add_Click($Update)
+        [void]$Row.Children.Add($Box)
+        $State.Boxes += $Box
+        [void]$List.Children.Add($Row)
+    }
+    $PickWindow.FindName('PickNone').Add_Click({ foreach ($B in $State.Boxes) { $B.IsChecked = $false }; & $Update }.GetNewClosure())
+    $State.Run.Add_Click({ $State.Chosen = @($State.Boxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag }); $State.Window.Close() }.GetNewClosure())
+    $PickWindow.FindName('PickClose').Add_Click({ $State.Window.Close() }.GetNewClosure())
+    & $Update
+    [void]$PickWindow.ShowDialog()
+    if (-not $State.Chosen) { return }
+
+    # Add what the chosen steps need, then put them in the order they run.
+    $Chosen = [System.Collections.ArrayList]@($State.Chosen)
+    foreach ($Rule in $StepNeeds) {
+        if (@($Chosen | Where-Object { $_.Step.Text -match $Rule.Match }).Count -and -not @($Chosen | Where-Object { $_.Step.Text -match $Rule.Needs }).Count) {
+            $Needed = $Catalog | Where-Object { $_.Step.Text -match $Rule.Needs } | Select-Object -First 1
+            if ($Needed) { [void]$Chosen.Add($Needed) }
+        }
+    }
+    Start-FixUp -Picked @($Chosen | Sort-Object { $_.Step.Line })
+}
+
 # --- "Previous runs" window: earlier runs, read from their log files ---
 function Get-RunLogs {
     return @(Get-ChildItem -LiteralPath $ScriptRoot -Filter 'Windows-Fix-Up_*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 50)
@@ -3440,6 +3696,7 @@ function Read-RunLog([IO.FileInfo]$Log) {
         elseif ($Line -match '^PSVersion: (\d+\.\d+)' -and -not $Run.Engine) { $Run.Engine = "PowerShell $($Matches[1])" }
         elseif ($Line -match '^Options: (.+)$') {
             $Run.Options = @($Matches[1] -split '\s+' | ForEach-Object { $_.TrimStart('-') } | Where-Object { $OptionInfo.ContainsKey($_) } | ForEach-Object { $OptionInfo[$_].Label })
+            if ($Matches[1] -match '-OnlySteps\b') { $Run.Options += 'Chosen steps only' }
         }
         elseif ($Line -match '^All optional fixes are switched on') { $Run.AllOptions = $true }
         elseif ($Line -match $SummaryPattern) { $Findings.Add([PSCustomObject]@{ Level = $Matches[1]; Text = $Matches[2] }) }
@@ -4602,6 +4859,7 @@ function Get-DetailReport {
 }
 $Ui.DetailsButton.Add_Click({ Show-SystemDetails })
 $Ui.HistoryButton.Add_Click({ Show-RunHistory })
+$Ui.PickStepsButton.Add_Click({ Show-StepPicker })
 if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
 $Ui.RunDetailsButton.Add_Click({ Show-SystemDetails })
 
@@ -4635,7 +4893,7 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
 
 # -UseWindowsPowerShell: run this whole fix-up in Windows PowerShell 5.1 instead of PowerShell 7.
 if ($UseWindowsPowerShell -and $IsPwsh -and (Test-Path -LiteralPath $WinPowerShellExe)) {
-    $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath) + @($PSBoundParameters.Keys | ForEach-Object { "-$_" })
+    $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath) + @($PSBoundParameters.Keys | ForEach-Object { "-$_"; if ($PSBoundParameters[$_] -is [string]) { $PSBoundParameters[$_] } })
     & $WinPowerShellExe @RelaunchArgs
     exit $LASTEXITCODE
 }
@@ -4656,9 +4914,10 @@ if ([int]($OsInfo).BuildNumber -lt 10240) {
 if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] 'Administrator')) {
     if ([int](Get-CimInstance -Class Win32_OperatingSystem | Select-Object -ExpandProperty BuildNumber) -ge 6000) {
         $ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($MyInvocation.MyCommand.Path)`"")
-        # Re-add any passed parameters
+        # Re-add any passed parameters (switches by name; -OnlySteps with its value)
         foreach ($Parameter in $PSBoundParameters.Keys) {
-            $ArgumentList += "-$Parameter"
+            if ($PSBoundParameters[$Parameter] -is [string]) { $ArgumentList += "-$Parameter `"$($PSBoundParameters[$Parameter])`"" }
+            else { $ArgumentList += "-$Parameter" }
         }
 
         # Say why and wait for Enter before Windows asks (not with -Unattended); ask again if the prompt is declined.
@@ -4884,10 +5143,14 @@ if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
     $ScriptAst = [System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$null, [ref]$null)
     $SwitchNames = @($ScriptAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
     $Steps = @(Get-PlannedSteps (@($On) + @('SkipInteractive')))
+    if ($OnlySteps) {
+        $OnlyLines = @($OnlySteps -split '[,; ]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+        $Steps = @($Steps | Where-Object { $OnlyLines -contains $_.Line })
+    }
 
     # --- Start the repairs: this same file, its output read here ---
     $WorkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") +
-        @($Chosen | Where-Object { $_ -ne 'Cli' } | Select-Object -Unique | ForEach-Object { "-$_" }) + @('-SkipInteractive')
+        @($Chosen | Where-Object { $_ -ne 'Cli' } | Select-Object -Unique | ForEach-Object { if ($_ -eq 'OnlySteps') { "-OnlySteps `"$OnlySteps`"" } else { "-$_" } }) + @('-SkipInteractive')
     $Psi = New-Object System.Diagnostics.ProcessStartInfo
     $Psi.FileName = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     $Psi.Arguments = $WorkerArgs -join ' '
@@ -5189,6 +5452,8 @@ function Invoke-Task {
         [scriptblock]$ScriptBlock
     )
 
+    # -OnlySteps: skip every step that was not chosen (a step is known by the line its Invoke-Task call is on).
+    if ($OnlyStepLines.Count -and $OnlyStepLines -notcontains $MyInvocation.ScriptLineNumber) { return }
     Write-HostTimestamp $Description
     # Start each step with a clean error list and exit code, so what is logged below belongs to this step.
     $Error.Clear()
@@ -5292,6 +5557,8 @@ if ($All) {
 } elseif ($PSBoundParameters.Count -gt 0) {
     Write-Host "Options: $(($PSBoundParameters.Keys | ForEach-Object { '-' + $_ }) -join ' ')"
 }
+$OnlyStepLines = @(if ($OnlySteps) { $OnlySteps -split '[,; ]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ } })
+if ($OnlyStepLines.Count) { Write-Host "Only the chosen steps run ($($OnlyStepLines.Count)); the rest are skipped." }
 if ($Unattended) { Write-Host 'Running in Unattended mode. User prompts will be skipped.' }
 
 # Change directory to System32 in case path is not set correctly
@@ -7325,7 +7592,7 @@ if ($script:Findings.Count) {
 Save-RunTime (Get-Date).ToString('s')
 Write-HostTimestamp 'Windows Fix Up completed!' -Foreground Green
 if ($script:DiskCheckScheduled) { Write-HostTimestamp 'A restart is required to complete the repairs and the disk check (CHKDSK).' }
-else { Write-HostTimestamp 'A restart is recommended to complete the repairs.' }
+elseif (-not $OnlyStepLines.Count) { Write-HostTimestamp 'A restart is recommended to complete the repairs.' }
 if ($AutoReboot) {
     (60..1) | ForEach-Object {
         if ($_ -lt 10) {

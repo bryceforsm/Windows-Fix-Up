@@ -14,20 +14,32 @@ No PowerShell knowledge needed.
 3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
 
 <p align="center">
-  <img src="docs/screenshots/setup.png" alt="The Windows Fix-Up window: computer details, a list of optional fixes with on/off switches, and the Start Fix-Up button" width="760">
+  <img src="docs/screenshots/setup.png" alt="The Windows Fix-Up window: computer details with the Choose steps and System details buttons, a list of optional fixes with on/off switches, the restore point and automatic restart settings, and the Start Fix-Up button" width="760">
 </p>
 
 While it runs, the window shows which step it's on, a checklist of the steps that are done and still to come, overall progress, and the full log. It keeps the computer awake and offers to restart when it's done. You can stop at any time. Log files are saved in `%LOCALAPPDATA%\Windows-Fix-Up`.
 
-The window is light or dark to match Windows' own setting (**Settings > Personalization > Colors > Choose your app mode**), and follows it if you change it. The round button at the top right switches between **same as Windows**, **light** and **dark**; a light or dark choice is remembered for next time.
+The window is light or dark to match Windows' own setting (**Settings > Personalization > Colors > Choose your app mode**), and follows it if you change it. It also fits small screens: on a short laptop screen the header gets slimmer and the setup page scrolls as a whole, with the **Start Fix-Up** button always in view. The round button at the top right switches between **same as Windows**, **light** and **dark**; a light or dark choice is remembered for next time.
 
 <p align="center">
   <img src="docs/screenshots/running.png" alt="Windows Fix-Up during a run: the current step and its progress at the top, a checklist of finished and remaining steps on the left, and the live log on the right" width="760">
 </p>
 
+### Running Single Steps
+
+To run one step, or a few, instead of the whole repair, click **Choose steps** (next to **System details**). It lists every step, the standard ones and those of the optional fixes, in the order they run, each with what it does and why. Click a step's **Run** button to run just that step, or switch on several and click **Run selected**: they run in the listed order, with the same progress, log and summary as a full run. A step that needs another one brings it along (clearing a browser's files first closes the browsers). When it's done, **Back to the start** returns to the first page to run something else.
+
+<p align="center">
+  <img src="docs/screenshots/choose-steps.png" alt="The Choose steps window: every step with what it does and why, an on/off switch and a Run button on each, and Run selected at the bottom" width="640">
+</p>
+
 ### System Details (Finding What's Wrong)
 
 Click **System details** (top right of the window, or at the bottom while it runs) for a read-only look at anything that could be breaking Windows. Nothing is changed. It takes up to a minute and fills in section by section, with a link to each section under the title:
+
+<p align="center">
+  <img src="docs/screenshots/system-details.png" alt="The System details window: links to each section, a Worth a look list of warnings, and sections with copyable details, including a drive space bar and a drawing of the disk's partitions" width="760">
+</p>
 
 * **Computer and Windows:** model, serial number (the motherboard's on a computer someone built), BIOS age, Windows version and install date, time since the last real restart (and whether Fast Startup is on), pending restarts, whether it is joined to a work or school (Microsoft Entra ID) or a domain, language, region format and time zone, activation, and the Windows product key stored in the firmware (hidden until **Show key**, like the BitLocker keys below).
 * **Windows 11 compatibility** (only shown when something is not met, or on Windows 10): which of Microsoft's requirements the computer misses (processor, cores and speed, memory, disk size, UEFI, GPT disk, Secure Boot, TPM 2.0), Windows Update's own verdict if it says no, and one line summing it up. On Windows 10 it also points out that support has ended. On Windows 11 it shows whether the computer was upgraded despite unsupported hardware, which can stop feature updates.
@@ -103,6 +115,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-ClearBrowserCache` | Clears the cache of Edge, Chrome, Firefox, Brave, Opera and Vivaldi for every user profile (saved copies of websites, script and graphics caches). Fixes pages that load wrong and frees space. Sign-ins, history, bookmarks and passwords are kept. **Open browsers are closed** (they offer to restore the tabs). |
 | `-ClearBrowserHistory` | Clears browsing and download history, form entries and saved addresses in the same browsers, for every user profile. Bookmarks, passwords, payment cards, sign-ins and search engines are kept. **This cannot be undone**, and open browsers are closed. It is not part of `-All` or **Select all**: it has to be chosen on its own. |
 | `-SkipRestorePoint` | Skips the System Restore point made before the repairs (and does not turn System Protection on). It is a setting, not an optional fix: in the GUI it is the **Create a restore point first** toggle at the bottom (on by default), and in the text menu it is **R**. `-All` and "Select all" never change it. |
+| `-OnlySteps` | Runs only the steps whose `Invoke-Task` call starts on the given line numbers of the script (for example `-OnlySteps "5530,6273"`), and skips the rest. The GUI's **Choose steps** window uses it; the line numbers change from version to version, so it is meant for the GUI, not for typing by hand. |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
 | `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). It does not switch on `-SkipRestorePoint` or `-ClearBrowserHistory`. |
 | `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
