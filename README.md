@@ -9,7 +9,7 @@ This PowerShell script automates a sequence of common Windows repair and mainten
 
 No PowerShell knowledge needed.
 
-1.  **Download:** Open [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/blob/main/Windows-Fix-Up.bat) and click the **Download raw file** button (the downward arrow ⤓ at the top right of the file). It's one file with everything inside; you don't need anything else from this page.
+1.  **Download:** Click [**Windows-Fix-Up.bat**](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.bat) to download the latest release. It's one file with everything inside; you don't need anything else from this page. If your browser blocks the download, get [**Windows-Fix-Up.zip**](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest/download/Windows-Fix-Up.zip) instead and extract it. Every release, with what changed and the file checksums, is on the [Releases page](https://github.com/bryceforsm/Windows-Fix-Up/releases).
 2.  **Run:** Double-click **`Windows-Fix-Up.bat`** in your Downloads folder. A small window explains why it needs administrator rights: click **Continue**, then **Yes** on the Windows permission prompt. (The prompt names *PowerShell*, the program Windows Fix-Up runs in.)
 3.  **Choose and start:** Switch on any optional fixes you want (or click **Recommended**), then click **Start Fix-Up**. Type in **Find an option** to narrow the list (a word from the name or description, or the command-line switch). The standard repairs always run; **See everything it does by default, and why** lists each one, what it does and why.
 
@@ -298,11 +298,9 @@ Each lives in its own folder under [`Additional/`](Additional/) with its own bat
 
 ## Versions
 
-Each script carries a version number near its top (`$ScriptVersion`), shown in the window's header, the console header, the log file and the System details report, so it is easy to tell which copy someone ran. The version is the date of the release plus a revision number for that day: **year.month.day.revision**. For example, 2026.12.19.1 is the first release on 19 December 2026, and 2026.12.19.2 is a second one later that day. A newer date always means a newer version. The version is set automatically when a change is committed (the pre-commit hook in `.githooks`; enable it once per clone with `git config core.hooksPath .githooks`).
+Each script carries a version number near its top (`$ScriptVersion`), shown in the window's header, the console header, the log file and the System details report, so it is easy to tell which copy someone ran. The version is the date of the change plus a revision number for that day: **year.month.day.revision**. For example, 2026.12.19.1 is the first version on 19 December 2026, and 2026.12.19.2 is a second one later that day. A newer date always means a newer version.
 
-* Windows Fix-Up: 2026.12.19.1
-* Windows Profile Cleanup: 2026.12.19.1
-
+The download link above always gets the newest **release**. Each release is listed on the [Releases page](https://github.com/bryceforsm/Windows-Fix-Up/releases) with what changed since the one before and the SHA-256 checksum of each file (check a download with `Get-FileHash .\Windows-Fix-Up.bat`). The copy of `Windows-Fix-Up.bat` in the repository itself follows the latest changes, including ones not released yet. How a release is made is in [docs/RELEASING.md](docs/RELEASING.md).
 ## Additional Information
 ### Does This Script Work?
 
