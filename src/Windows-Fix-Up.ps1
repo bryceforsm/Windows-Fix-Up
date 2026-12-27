@@ -71,7 +71,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.27.1'
+$ScriptVersion = '2026.12.27.2'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -2137,6 +2137,9 @@ $Ui.BackButton.Add_Click({ Reset-RunView })
 # OK, Info, Note, Warning or Problem with a plain explanation; warnings and problems are also listed at the top.
 $DiagnosticsScript = @'
 $Queue = $args[0] # (not param(): a function is put in front of this script)
+# The checks to run, by name: all when empty. The window's live updates run a few of them again and again.
+$OnlyChecks = @($args[1] | Where-Object { $_ })
+$script:Check = ''
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 $script:Section = ''
@@ -2146,15 +2149,17 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # Invoke-Check 'Partitions'). -Table: tab-separated text for "Copy as a table" (it pastes into Excel). -Probe: the row
 # gets a "Find switch port and VLAN" button (wired adapters). -Usage: a drive's size and free space, drawn as a bar.
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null) {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage })
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage })
 }
 function New-Field([string]$Label, [string]$Value) { if ("$Value".Trim()) { @{ Label = $Label; Value = "$Value".Trim() } } }
 # A key (BitLocker recovery key, Windows product key): the window shows it only on request, and the text report never
 # contains it.
 function Add-KeyItem([string]$Name, [string]$Value, [string]$Level, [string]$Detail, [string]$Key) {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); RecoveryKey = $Key })
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); RecoveryKey = $Key })
 }
 function Invoke-Check([string]$Name, [scriptblock]$Block) {
+    if ($OnlyChecks.Count -and $OnlyChecks -notcontains $Name) { return }
+    $script:Check = $Name # each item names the check that made it, so the window can replace a check's rows
     try { & $Block } catch { Add-Item $Name "Could not be read ($($_.Exception.Message))" 'Info' }
 }
 function Format-Size([double]$Bytes) {
@@ -2172,6 +2177,17 @@ function Format-Age([datetime]$When) {
 }
 function Get-Events([hashtable]$Filter, [int]$Max = 500) { return @(Get-WinEvent -FilterHashtable $Filter -MaxEvents $Max -ErrorAction SilentlyContinue) }
 function Get-TopList($Groups, [int]$First = 6) { return (($Groups | Sort-Object Count -Descending | Select-Object -First $First | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ') }
+# The program file named in an event (Application Error, Application Hang): its first value that is a full .exe path.
+function Get-EventExePath($Event) { "$(@($Event.Properties | ForEach-Object { "$($_.Value)" } | Where-Object { $_ -match '^[A-Za-z]:\\.+\.exe$' })[0])" }
+# A field per group, in Get-TopList's order, with the program's file: programs with the same or a vague name can be told apart.
+function Get-PathFields($Groups, [int]$First = 6) {
+    @(foreach ($G in @($Groups | Sort-Object Count -Descending | Select-Object -First $First)) {
+        $Paths = @($G.Group | ForEach-Object { Get-EventExePath $_ } | Where-Object { $_ } | Select-Object -Unique)
+        if ($Paths) { New-Field $G.Name ($Paths -join '; ') }
+    })
+}
+# The file of a running process, or '' where Windows does not tell (protected and system processes).
+function Get-ProcessPath($Process) { try { "$($Process.Path)" } catch { '' } }
 $Since30 = (Get-Date).AddDays(-30); $Since14 = (Get-Date).AddDays(-14); $Since7 = (Get-Date).AddDays(-7)
 # Windows Fix-Up's own runs (written by Save-RunTime). A run without an end (stopped, or still running) counts for 4 hours.
 $FixUpRuns = @(Get-Content -LiteralPath (Join-Path $env:ProgramData 'Windows-Fix-Up\Fix-Up-runs.txt') -ErrorAction SilentlyContinue | ForEach-Object {
@@ -2185,6 +2201,32 @@ $FixUpRuns = @(Get-Content -LiteralPath (Join-Path $env:ProgramData 'Windows-Fix
 function Test-DuringFixUp([datetime]$When) {
     foreach ($Run in $FixUpRuns) { if ($When -ge $Run.Start -and $When -le $Run.End) { return $true } }
     return $false
+}
+# The signed-in user. Windows Fix-Up runs as administrator, perhaps as another account, so HKCU, the drive mappings and
+# the profile folder of this process may not be theirs: their SID, their registry hive (loaded while they are signed in)
+# and their profile folder.
+$UserSid = try { (New-Object System.Security.Principal.NTAccount (Get-CimInstance Win32_ComputerSystem).UserName).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $null }
+$UserHive = if ($UserSid -and (Test-Path -LiteralPath "Registry::HKEY_USERS\$UserSid")) { "Registry::HKEY_USERS\$UserSid" } else { $null }
+$UserProfile = if ($UserSid) { (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$UserSid" -ErrorAction SilentlyContinue).ProfileImagePath } else { $null }
+# Whether an organization manages the computer: joined to a domain or to Microsoft Entra ID, or enrolled in device
+# management (Intune or another MDM). Checks that would call organization settings suspicious ask this first.
+function Get-Management {
+    if ($script:Management) { return $script:Management }
+    $Cs = Get-CimInstance Win32_ComputerSystem
+    $Dsreg = (& dsregcmd.exe /status 2>$null | Out-String)
+    # Windows has built-in enrollments of its own (Local Authority, Cloud Authority, ...) on every computer: a real one
+    # (Intune or another management service) names the account and the server it enrolled with.
+    $Mdm = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Enrollments' -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } |
+        Where-Object { $_.ProviderID -and [int]$_.EnrollmentState -eq 1 -and ($_.UPN -or $_.DiscoveryServiceFullURL) } | ForEach-Object {
+            [PSCustomObject]@{ Provider = $(if ($_.ProviderID -eq 'MS DM Server') { 'Microsoft Intune' } else { "$($_.ProviderID)" }); Account = "$($_.UPN)" }
+        } | Sort-Object Provider -Unique)
+    $script:Management = [PSCustomObject]@{
+        Domain  = $(if ($Cs.PartOfDomain) { "$($Cs.Domain)" } else { '' })
+        Entra   = $Dsreg -match 'AzureAdJoined\s*:\s*YES'
+        Mdm     = $Mdm
+        Managed = [bool]($Cs.PartOfDomain -or ($Dsreg -match 'AzureAdJoined\s*:\s*YES') -or $Mdm)
+    }
+    return $script:Management
 }
 
 # ---------------------------------------------------------------------------
@@ -2279,6 +2321,98 @@ Invoke-Check 'Product key' {
     if ($Key) {
         $Edition = "$($Sls.OA3xOriginalProductKeyDescription)" -replace '^\[\d+\]\s*', '' -replace '\s+OEM.*$', ''
         Add-KeyItem 'Product key' "Stored in this computer by its maker$(if ($Edition) { " ($Edition)" })" 'Info' 'After a reinstall Windows activates by itself, so this key is rarely needed. Keep a copy in case it does not.' $Key
+    }
+}
+# Managed by work or school: which organization controls settings, so it is clear why some cannot be changed, and that
+# resetting them may be undone or may break the organization's access.
+Invoke-Check 'Management' {
+    $M = Get-Management
+    $Gpos = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\GPO-List' -ErrorAction SilentlyContinue |
+        ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DisplayName } | Where-Object { $_ -and $_ -ne 'Local Group Policy' } | Select-Object -Unique)
+    $Fields = @(
+        if ($M.Domain) { New-Field 'Domain' $M.Domain }
+        if ($M.Entra) { New-Field 'Microsoft Entra ID' 'Joined (work or school)' }
+        foreach ($E in $M.Mdm) { New-Field 'Device management' "$($E.Provider)$(if ($E.Account) { " ($($E.Account))" })" }
+        if ($Gpos) { New-Field 'Group Policy' "$($Gpos.Count) from the domain: $(($Gpos | Select-Object -First 8) -join ', ')$(if ($Gpos.Count -gt 8) { ', ...' })" }
+    )
+    if ($M.Managed) {
+        $By = @(if ($M.Mdm) { ($M.Mdm | ForEach-Object Provider) -join ', ' }; if ($M.Domain) { "domain $($M.Domain)" }; if ($M.Entra -and -not $M.Mdm) { 'Microsoft Entra ID' }) -join ', '
+        Add-Item 'Management' "Managed by an organization ($By)" 'Info' 'A work or school organization controls some settings, which is why they cannot be changed here. Resets of policies, network or Windows Update may be undone by it, or may cut off its access: check with its IT first.' $Fields
+    } else {
+        Add-Item 'Management' 'Not managed by an organization' 'OK' '' $Fields
+    }
+}
+# Clock: a clock that is minutes off breaks secure websites, Windows Update, the Store and signing in. The offset is
+# measured against time.windows.com (NTP), or the Date of a plain web page when NTP is blocked.
+Invoke-Check 'Clock' {
+    $Params = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' -ErrorAction SilentlyContinue
+    $Svc = Get-CimInstance Win32_Service -Filter "Name='W32Time'"
+    $AutoZone = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\tzautoupdate' -ErrorAction SilentlyContinue).Start
+    $Offset = $null; $Against = ''
+    try {
+        $Udp = New-Object System.Net.Sockets.UdpClient
+        $Udp.Client.ReceiveTimeout = 2000
+        $Udp.Connect('time.windows.com', 123)
+        $Packet = New-Object byte[] 48; $Packet[0] = 0x1B # SNTP request (version 3, client)
+        $Sent = [DateTime]::UtcNow
+        [void]$Udp.Send($Packet, 48)
+        $Remote = New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Any), 0
+        $Reply = $Udp.Receive([ref]$Remote)
+        $Back = [DateTime]::UtcNow
+        $Udp.Close()
+        # Transmit timestamp: seconds and fraction since 1900, big-endian, at bytes 40-47.
+        $Secs = [uint64]0; for ($i = 40; $i -le 43; $i++) { $Secs = ($Secs -shl 8) -bor $Reply[$i] }
+        $Frac = [uint64]0; for ($i = 44; $i -le 47; $i++) { $Frac = ($Frac -shl 8) -bor $Reply[$i] }
+        $Server = (New-Object DateTime 1900, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)).AddSeconds($Secs + $Frac / 4294967296.0)
+        $Offset = ($Server - $Sent.AddTicks([long](($Back - $Sent).Ticks / 2))).TotalSeconds # against the middle of the round trip
+        $Against = 'time.windows.com'
+    } catch {
+        try {
+            $Web = [System.Net.WebRequest]::Create('http://www.msftconnecttest.com/connecttest.txt')
+            $Web.Method = 'HEAD'; $Web.Timeout = 4000
+            $Response = $Web.GetResponse()
+            $Date = [DateTime]::ParseExact($Response.Headers['Date'], 'r', [Globalization.CultureInfo]::InvariantCulture, ([Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal))
+            $Response.Close()
+            $Offset = ($Date - [DateTime]::UtcNow).TotalSeconds
+            $Against = 'a Microsoft web server (to the second)'
+        } catch { }
+    }
+    $Type = "$($Params.Type)"
+    $SyncText = switch ($Type) {
+        'NoSync' { 'Off ("Set time automatically" is off)' }
+        'NT5DS' { 'From the domain' }
+        'AllSync' { 'From the domain or a time server' }
+        default { "From $(("$($Params.NtpServer)" -split '[ ,]')[0])" }
+    }
+    $Fields = @(
+        New-Field 'Time sync' $SyncText
+        New-Field 'Time service' "$($Svc.State), starts $("$($Svc.StartMode)".ToLowerInvariant())"
+        New-Field 'Time zone' "$([TimeZoneInfo]::Local.DisplayName)$(if ($AutoZone -eq 3) { ', set automatically' })"
+        if ($null -ne $Offset) { New-Field 'Compared with' $Against }
+    )
+    $Ahead = if ($Offset -lt 0) { 'ahead' } else { 'behind' }
+    $Off = [Math]::Abs([double]$Offset)
+    $OffText = if ($Off -ge 3600) { '{0:N1} hours' -f ($Off / 3600) } elseif ($Off -ge 90) { '{0:N0} minutes' -f ($Off / 60) } else { '{0:N1} seconds' -f $Off }
+    if ($null -eq $Offset) {
+        $Level = if ($Type -eq 'NoSync' -or $Svc.StartMode -eq 'Disabled') { 'Warning' } else { 'Info' }
+        Add-Item 'Clock' 'Could not be compared (no internet, or time servers are blocked)' $Level $(if ($Level -eq 'Warning') { 'Windows does not set the clock automatically. Turn on Settings > Time & language > Date & time > Set time automatically.' }) $Fields
+    } elseif ($Off -ge 300) {
+        Add-Item 'Clock' "$OffText $Ahead" 'Problem' 'The clock is wrong by minutes or more: secure websites, Windows Update, the Store and signing in fail with certificate or time errors. The standard repairs set it from the internet; check "Set time automatically" and the time zone too.' $Fields
+    } elseif ($Off -ge 60 -or $Type -eq 'NoSync' -or $Svc.StartMode -eq 'Disabled') {
+        Add-Item 'Clock' "$OffText $Ahead" 'Warning' $(if ($Off -ge 60) { 'The clock is more than a minute off. Turn on "Set time automatically" (Settings > Time & language > Date & time) and click Sync now.' } else { 'Right now, but Windows does not keep it right by itself: turn on Settings > Time & language > Date & time > Set time automatically.' }) $Fields
+    } else {
+        Add-Item 'Clock' "Correct ($OffText $Ahead)" 'OK' '' $Fields
+    }
+}
+# The Windows Recovery Environment: "Reset this PC", startup repair and some updates need it. When it is on, reagentc
+# lists its location (\\?\GLOBALROOT\device\harddiskN\partitionM), in every language.
+Invoke-Check 'Recovery environment' {
+    $Info = (& reagentc.exe /info 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { Add-Item 'Recovery environment' 'Could not be read' 'Info'; return }
+    if ($Info -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)') {
+        Add-Item 'Recovery environment' 'On' 'OK' '' @(New-Field 'Location' "Disk $($Matches[1]), partition $($Matches[2])")
+    } else {
+        Add-Item 'Recovery environment' 'Off' 'Warning' '"Reset this PC", startup repair and some updates need it, and fail with unclear errors while it is off. The standard repairs turn it back on (step "Checking the Windows Recovery Environment").'
     }
 }
 
@@ -2433,10 +2567,16 @@ Invoke-Check 'Program crashes (7 days)' {
     if ($Ev) {
         $Groups = @($Ev | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
         $Detail = if ($Groups.Name -contains 'explorer.exe') { 'File Explorer keeps crashing: often caused by an add-on from another program (right-click menu or preview extensions) or by damaged system files.' } else { 'A program that crashes again and again may need an update or a reinstall.' }
-        Add-Item 'Program crashes (7 days)' (Get-TopList $Groups) $(if ($Groups[0].Count -ge 3) { 'Warning' } else { 'Note' }) $Detail
+        Add-Item 'Program crashes (7 days)' (Get-TopList $Groups) $(if ($Groups[0].Count -ge 3) { 'Warning' } else { 'Note' }) $Detail (Get-PathFields $Groups)
     } else { Add-Item 'Program crashes (7 days)' 'None' 'OK' }
     $Hangs = Get-Events @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; StartTime = $Since7 } 1000
-    if ($Hangs) { Add-Item 'Programs not responding (7 days)' (Get-TopList ($Hangs | Group-Object { "$($_.Properties[0].Value)" })) 'Note' }
+    if ($Hangs) {
+        $HangGroups = @($Hangs | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
+        $HangDetail = "Programs that froze ('Not responding') and were closed, last on $($Hangs[0].TimeCreated.ToString('g')). " +
+            $(if ($HangGroups.Count -ge 4) { 'Many different programs freezing points at the computer rather than the programs: a slow or failing drive (see Drives), too little memory, or an overloaded processor (see Busiest programs).' }
+              else { 'One program freezing often: update or reinstall it.' })
+        Add-Item 'Programs not responding (7 days)' (Get-TopList $HangGroups) $(if ($HangGroups[0].Count -ge 3) { 'Warning' } else { 'Note' }) $HangDetail (Get-PathFields $HangGroups)
+    } else { Add-Item 'Programs not responding (7 days)' 'None' 'OK' }
 }
 Invoke-Check 'Services that crashed (7 days)' {
     $All = Get-Events @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since7 }
@@ -2560,9 +2700,12 @@ Invoke-Check 'Drivers installed (14 days)' {
 # ---------------------------------------------------------------------------
 Start-Section 'Startup and running programs'
 Invoke-Check 'Startup programs' {
-    $Names = @(Get-CimInstance Win32_StartupCommand | ForEach-Object Name | Select-Object -Unique)
-    if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) }
-    else { Add-Item 'Startup programs' "$($Names.Count)" 'Info' (($Names) -join ', ') }
+    $Commands = @(Get-CimInstance Win32_StartupCommand)
+    $Names = @($Commands | ForEach-Object Name | Select-Object -Unique)
+    # What each one runs, so an entry with a vague name (or a look-alike of a real program) can be checked.
+    $Fields = @($Commands | Group-Object Name | Select-Object -First 25 | ForEach-Object { New-Field $_.Name ((@($_.Group | ForEach-Object { "$($_.Command)" } | Select-Object -Unique)) -join '; ') })
+    if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) $Fields }
+    else { Add-Item 'Startup programs' "$($Names.Count)" 'Info' (($Names) -join ', ') $Fields }
 }
 Invoke-Check 'Startup time' {
     # Windows' own measurement of each start (event 100), from power on to a usable desktop. Needs administrator rights.
@@ -2580,10 +2723,21 @@ Invoke-Check 'Startup time' {
 }
 Invoke-Check 'Busiest programs' {
     $Memory = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6
-    Add-Item 'Using the most memory' (($Memory | ForEach-Object { "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" }) -join ', ') 'Info'
-    $Cpu = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.PercentProcessorTime -gt 0 } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
+    $MemFields = @($Memory | Group-Object ProcessName | ForEach-Object {
+        $Paths = @($_.Group | ForEach-Object { Get-ProcessPath $_ } | Where-Object { $_ } | Select-Object -Unique)
+        if ($Paths) { New-Field $_.Name ($Paths -join '; ') }
+    })
+    Add-Item 'Using the most memory' (($Memory | ForEach-Object { "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" }) -join ', ') 'Info' '' $MemFields
+    # Not Windows Fix-Up itself ($PID is the window's process): collecting these details, and updating them live, is what it is busy with.
+    $Cpu = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.PercentProcessorTime -gt 0 -and $_.IDProcess -ne $PID } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
     $Cores = [Environment]::ProcessorCount
-    if ($Cpu) { Add-Item 'Using the processor now' (($Cpu | ForEach-Object { "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" }) -join ', ') 'Info' }
+    if ($Cpu) {
+        $CpuFields = @($Cpu | Group-Object { $_.Name -replace '#\d+$', '' } | ForEach-Object {
+            $Paths = @($_.Group | ForEach-Object { Get-ProcessPath (Get-Process -Id $_.IDProcess -ErrorAction SilentlyContinue) } | Where-Object { $_ } | Select-Object -Unique)
+            if ($Paths) { New-Field $_.Name ($Paths -join '; ') }
+        })
+        Add-Item 'Using the processor now' (($Cpu | ForEach-Object { "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" }) -join ', ') 'Info' '' $CpuFields
+    }
 }
 Invoke-Check 'Services not running' {
     $Skip = 'sppsvc', 'RemoteRegistry', 'MapsBroker', 'gupdate', 'gupdatem', 'edgeupdate', 'edgeupdatem', 'MicrosoftEdgeElevationService', 'BITS', 'wuauserv', 'UsoSvc', 'WbioSrvc', 'DoSvc', 'TrustedInstaller', 'CDPSvc', 'tiledatamodelsvc', 'ShellHWDetection', 'sedsvc', 'WaaSMedicSvc', 'TabletInputService', 'IntelAudioService'
@@ -2652,6 +2806,24 @@ Invoke-Check 'Page file' {
         $Text = if ($Pf) { ($Pf | ForEach-Object { "$($_.Name), $($_.AllocatedBaseSize) MB (peak use $($_.PeakUsage) MB)" }) -join '; ' } else { 'Managed by Windows' }
         Add-Item 'Page file' $Text 'Info'
     }
+}
+# Slow from heat: Windows records when the firmware holds the processor below its normal speed (event 37: "limited by
+# system firmware", with how many seconds). That is nearly always heat (dust, a failing fan, a laptop on a soft surface)
+# or a weak power adapter. The ACPI temperature sensor is shown when the computer has a readable one.
+Invoke-Check 'Processor slowdowns (7 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = $Since7 } 5000
+    $Temps = @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue |
+        ForEach-Object { [Math]::Round($_.CurrentTemperature / 10 - 273.15) } | Where-Object { $_ -ge 15 -and $_ -le 120 })
+    $Fields = @(if ($Temps) { New-Field 'Temperature sensor' "$(($Temps | Sort-Object -Descending | Select-Object -First 1)) C now (the firmware's own sensor; not every computer reports it accurately)" })
+    if (-not $Ev) { Add-Item 'Processor slowdowns (7 days)' 'None recorded' 'OK' '' $Fields; return }
+    $Seconds = ($Ev | ForEach-Object { [double]$_.Properties[2].Value } | Measure-Object -Sum).Sum
+    $Days = @($Ev | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
+    # Each processor reports its own seconds, so the sum divided by the processors seen is the time per processor.
+    $Cpus = [Math]::Max(1, @($Ev | ForEach-Object { "$($_.Properties[0].Value)/$($_.Properties[1].Value)" } | Select-Object -Unique).Count)
+    $Minutes = [Math]::Round($Seconds / $Cpus / 60)
+    $Fields = @(New-Field 'Last' $Ev[0].TimeCreated.ToString('g')) + $Fields
+    $Level = if ($Days -ge 3 -or $Minutes -ge 60) { 'Warning' } else { 'Note' }
+    Add-Item 'Processor slowdowns (7 days)' "Slowed down by the firmware on $Days day(s), about $Minutes minute(s) in all" $Level 'The computer held its processor below normal speed, which makes everything slow. That is nearly always heat: dust in the vents, a failing fan, or a laptop on a bed or a lap. It can also be a weak or wrong power adapter, and some laptops do it on battery to save power.' $Fields
 }
 # ---------------------------------------------------------------------------
 # Power and sleep: the battery, the power plan and its settings, and what can wake the computer. Settings are read with
@@ -2784,25 +2956,113 @@ Invoke-Check 'Waking up' {
 }
 # ---------------------------------------------------------------------------
 Start-Section 'Drives'
+# Every drive with a letter: internal ones and removable ones (USB sticks, memory cards). Only the Windows drive is
+# judged strictly: a full Windows drive breaks updates and programs; a full data drive or USB stick is just full.
 Invoke-Check 'Drives' {
-    foreach ($V in @(Get-Volume | Where-Object { "$($_.DriveType)" -eq 'Fixed' -and $_.DriveLetter -and $_.Size } | Sort-Object DriveLetter)) {
+    foreach ($V in @(Get-Volume | Where-Object { "$($_.DriveType)" -in 'Fixed', 'Removable' -and $_.DriveLetter -and $_.Size } | Sort-Object DriveLetter)) {
         $Free = [double]$V.SizeRemaining; $Size = [double]$V.Size
         $Pct = [int](100 * $Free / $Size)
-        $IsSystem = "$($V.DriveLetter):" -eq $env:SystemDrive
+        $Letter = "$($V.DriveLetter):"
+        $IsSystem = $Letter -eq $env:SystemDrive
+        $IsRemovable = "$($V.DriveType)" -eq 'Removable'
         $Level = 'OK'; $Detail = ''
-        if ($Free -lt 5GB -or $Pct -lt 5) {
-            $Level = if ($IsSystem) { 'Problem' } else { 'Warning' }
-            $Detail = 'Almost full. Windows Update, the Store and many programs fail when the Windows drive is this full.'
-        } elseif ($Free -lt 20GB -or $Pct -lt 15) {
-            $Level = if ($IsSystem) { 'Warning' } else { 'Note' }
-            $Detail = 'Getting full. "Clean up junk files" and "Remove old Windows upgrade folders" can free space.'
+        if ($IsSystem) {
+            if ($Free -lt 5GB -or $Pct -lt 5) {
+                $Level = 'Problem'
+                $Detail = 'Almost full. Windows Update, the Store and many programs fail when the Windows drive is this full. "Clean up junk files" and "Remove old Windows upgrade folders" can free space.'
+            } elseif ($Free -lt 20GB -or $Pct -lt 15) {
+                $Level = 'Warning'
+                $Detail = 'Getting full. "Clean up junk files" and "Remove old Windows upgrade folders" can free space.'
+            }
+        } elseif ($Pct -lt 5 -or $Free -lt 1GB) {
+            $Level = if ($IsRemovable) { 'Note' } else { 'Warning' }
+            $Detail = if ($IsRemovable) { 'Almost full. Free space by moving or deleting files on it.' }
+                      else { 'Almost full. Programs that save to this drive can fail. Free space by moving or deleting files on it, or by uninstalling programs installed on it.' }
+        } elseif ($Pct -lt 10) {
+            $Level = 'Note'
+            $Detail = 'Getting full. Free space by moving or deleting files on it.'
         }
         if ($V.HealthStatus -and "$($V.HealthStatus)" -ne 'Healthy') {
             $Level = 'Problem'
-            $Detail = "File system status: $($V.HealthStatus). ""Always check the disk for errors"" schedules a repair."
+            $Detail = if ($IsSystem) { "File system status: $($V.HealthStatus). ""Always check the disk for errors"" schedules a repair." }
+                      else { "File system status: $($V.HealthStatus). To repair it: in File Explorer, right-click the drive > Properties > Tools > Check." }
         }
         $Name = "Drive $($V.DriveLetter)" + $(if ($V.FileSystemLabel) { " ($($V.FileSystemLabel))" })
-        Add-Item $Name "$(Format-Size $Free) free of $(Format-Size $Size) ($Pct%)" $Level $Detail -Usage @{ Size = $Size; Free = $Free }
+        $Fields = @(
+            if ($IsRemovable) { New-Field 'Kind' 'Removable (a USB stick or memory card)' }
+            New-Field 'File system' "$($V.FileSystem)"
+        )
+        Add-Item $Name "$(Format-Size $Free) free of $(Format-Size $Size) ($Pct%)" $Level $Detail $Fields -Usage @{ Size = $Size; Free = $Free }
+    }
+}
+# Mapped network drives. Windows Fix-Up runs as administrator, and Windows keeps an administrator's drive mappings apart
+# from the signed-in user's, so the user's saved mappings (HKEY_USERS\<user>\Network) are read as well. Each share's
+# space is asked for with a time limit: an offline server would otherwise hold everything up.
+Invoke-Check 'Network drives' {
+    $Mapped = [ordered]@{}
+    foreach ($D in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' -ErrorAction SilentlyContinue)) {
+        if ($D.ProviderName) { $Mapped[$D.DeviceID.ToUpperInvariant()] = "$($D.ProviderName)" }
+    }
+    if ($UserHive) {
+        foreach ($Key in @(Get-ChildItem -LiteralPath "$UserHive\Network" -ErrorAction SilentlyContinue)) {
+            $Letter = "$($Key.PSChildName.ToUpperInvariant()):"
+            $Remote = (Get-ItemProperty -LiteralPath $Key.PSPath -ErrorAction SilentlyContinue).RemotePath
+            if ($Remote -and -not $Mapped.Contains($Letter)) { $Mapped[$Letter] = "$Remote" }
+        }
+    }
+    foreach ($Letter in @($Mapped.Keys | Sort-Object)) {
+        $Path = $Mapped[$Letter]
+        $Probe = [PowerShell]::Create().AddScript({
+            param($P)
+            $Drive = (New-Object -ComObject Scripting.FileSystemObject).GetDrive($P)
+            @{ Size = [double]$Drive.TotalSize; Free = [double]$Drive.AvailableSpace }
+        }).AddArgument($Path)
+        $Async = $Probe.BeginInvoke()
+        $Space = $null
+        if ($Async.AsyncWaitHandle.WaitOne(3000)) { $Space = try { @($Probe.EndInvoke($Async))[0] } catch { $null } }
+        else { [void]$Probe.BeginStop($null, $null) } # gave up waiting; let it finish on its own
+        $Name = "Network drive $($Letter.TrimEnd(':'))"
+        $Fields = @(New-Field 'Shared folder' $Path)
+        if ($Space -and $Space.Size -gt 0) {
+            $Pct = [int](100 * $Space.Free / $Space.Size)
+            Add-Item $Name "$(Format-Size $Space.Free) free of $(Format-Size $Space.Size) ($Pct%)" 'Info' '' $Fields -Usage @{ Size = $Space.Size; Free = $Space.Free }
+        } else {
+            Add-Item $Name 'Space not available' 'Info' 'The shared folder did not answer in time, or it needs a sign-in. Open the drive in File Explorer to check that it works.' $Fields
+        }
+    }
+}
+# OneDrive: which accounts are signed in, whether it is running, and which of the user's folders (Desktop, Documents,
+# Pictures) it holds. Folders in OneDrive while OneDrive is not running are not being backed up; and "Files On-Demand"
+# can make files look present that need the internet to open. How full the OneDrive storage is cannot be read here.
+Invoke-Check 'OneDrive' {
+    if (-not $UserHive) { Add-Item 'OneDrive' 'Could not be read (no signed-in user found)' 'Info'; return }
+    $Accounts = @(Get-ChildItem -LiteralPath "$UserHive\Software\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -eq 'Personal' -or $_.PSChildName -like 'Business*' } |
+        ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | Where-Object { $_.UserFolder })
+    $Running = @(Get-Process -Name OneDrive -ErrorAction SilentlyContinue).Count -gt 0
+    $Shell = Get-ItemProperty -LiteralPath "$UserHive\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -ErrorAction SilentlyContinue
+    $Folders = foreach ($F in @(@('Desktop', 'Desktop'), @('Personal', 'Documents'), @('My Pictures', 'Pictures'))) {
+        $Path = "$($Shell.($F[0]))"
+        if ($UserProfile -and $Path -like '%USERPROFILE%*') { $Path = $UserProfile + $Path.Substring(13) }
+        foreach ($A in $Accounts) { if ($Path -and $Path.StartsWith("$($A.UserFolder)\", [StringComparison]::OrdinalIgnoreCase)) { $F[1]; break } }
+    }
+    $Folders = @($Folders)
+    if (-not $Accounts) { Add-Item 'OneDrive' 'Not set up' 'Info'; return }
+    $Fields = @(
+        foreach ($A in $Accounts) {
+            $Kind = if ($A.PSChildName -eq 'Personal') { 'Personal account' } else { "Work or school$(if ($A.DisplayName) { " ($($A.DisplayName))" })" }
+            New-Field $Kind "$(if ($A.UserEmail) { "$($A.UserEmail), " })folder $($A.UserFolder)"
+        }
+        New-Field 'Running' $(if ($Running) { 'Yes' } else { 'No' })
+        New-Field 'Folders it backs up' $(if ($Folders) { $Folders -join ', ' } else { 'None of Desktop, Documents and Pictures' })
+    )
+    $Hint = 'OneDrive storage that is full stops syncing without much notice: check the OneDrive icon by the clock.'
+    if (-not $Running -and $Folders) {
+        Add-Item 'OneDrive' "Not running, but it holds $($Folders -join ', ')" 'Warning' "Changes to those folders are not being backed up or synced, and files kept online only cannot be opened. Start OneDrive from the Start menu. $Hint" $Fields
+    } elseif (-not $Running) {
+        Add-Item 'OneDrive' 'Signed in, not running' 'Note' "Files in the OneDrive folder are not syncing. Start OneDrive from the Start menu if it should be on. $Hint" $Fields
+    } else {
+        Add-Item 'OneDrive' "Running$(if ($Folders) { "; holds $($Folders -join ', ')" })" 'OK' $(if ($Folders) { "Those folders live in OneDrive: files marked with a cloud icon need the internet to open. $Hint" } else { $Hint }) $Fields
     }
 }
 Invoke-Check 'Disks' {
@@ -3066,14 +3326,22 @@ Invoke-Check 'Connections' {
     foreach ($E in @(Get-DnsClientCache -ErrorAction SilentlyContinue | Where-Object { $_.Type -in 1, 28 -and $_.Data })) {
         if (-not $Hosts.ContainsKey("$($E.Data)")) { $Hosts["$($E.Data)"] = "$($E.Entry)" }
     }
-    $Lookups = @{}
-    foreach ($Ip in @($Open | ForEach-Object { "$($_.RemoteAddress)" -replace '^::ffff:', '' } | Select-Object -Unique | Where-Object { -not $Hosts.ContainsKey($_) })) {
-        try { $Lookups[$Ip] = [System.Net.Dns]::GetHostEntryAsync($Ip) } catch { }
-    }
-    if ($Lookups.Count) { try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($Lookups.Values), 3000) } catch { } }
-    foreach ($Ip in @($Lookups.Keys)) {
-        $Task = $Lookups[$Ip]
-        if ($Task.Status -eq 'RanToCompletion' -and $Task.Result.HostName -and $Task.Result.HostName -ne $Ip) { $Hosts[$Ip] = $Task.Result.HostName }
+    # Each address is looked up once and kept for the live updates: its name, '' when it has none, or the lookup while it
+    # is still running. The live updates do not wait: a name that comes late shows in the next update.
+    if (-not $global:DetailHostNames) { $global:DetailHostNames = @{} }
+    $Known = $global:DetailHostNames
+    $Lookups = @(foreach ($Ip in @($Open | ForEach-Object { "$($_.RemoteAddress)" -replace '^::ffff:', '' } | Select-Object -Unique | Where-Object { -not $Hosts.ContainsKey($_) -and -not $Known.ContainsKey($_) })) {
+        try { $Known[$Ip] = [System.Net.Dns]::GetHostEntryAsync($Ip); $Known[$Ip] } catch { $Known[$Ip] = '' }
+    })
+    if ($Lookups.Count -and -not $OnlyChecks.Count) { try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$Lookups, 3000) } catch { } }
+    foreach ($Ip in @($Known.Keys)) {
+        $Name = $Known[$Ip]
+        if ($Name -is [System.Threading.Tasks.Task]) {
+            if (-not $Name.IsCompleted) { continue }
+            $Name = if ($Name.Status -eq 'RanToCompletion' -and $Name.Result.HostName -and $Name.Result.HostName -ne $Ip) { $Name.Result.HostName } else { '' }
+            $Known[$Ip] = $Name
+        }
+        if ($Name -and -not $Hosts.ContainsKey($Ip)) { $Hosts[$Ip] = $Name }
     }
 
     $Rows = @(foreach ($C in $Open) {
@@ -3104,7 +3372,7 @@ Invoke-Check 'Connections' {
     $In = @($Rows | Where-Object Direction -eq 'In')
     $Out = @($Rows | Where-Object Direction -eq 'Out')
     $Summary = "$($In.Count) incoming, $($Out.Count) outgoing, with $(@($Rows | Select-Object -ExpandProperty Address -Unique).Count) addresses"
-    Add-Item 'Connections now' $Summary 'Info' 'A snapshot from when these details were collected. Open programs keep connections to their servers: that is normal. Resource Monitor (Network tab) shows them live. Right-click for all of them as a table.' -Table (Format-ConnectionTable $Rows)
+    Add-Item 'Connections now' $Summary 'Info' 'Updated every few seconds while this window is open. Open programs keep connections to their servers: that is normal. Right-click for all of them as a table.' -Table (Format-ConnectionTable $Rows)
 
     # Incoming: someone else's computer connected to this one. From the internet that deserves a look.
     foreach ($G in @($In | Group-Object Program | Sort-Object Count -Descending)) {
@@ -3251,6 +3519,134 @@ Invoke-Check 'Secure Boot and TPM' {
     $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $TpmText = if ($Tpm) { "TPM $(("$($Tpm.SpecVersion)" -split ',')[0].Trim())$(if (-not $Tpm.IsEnabled_InitialValue) { ' (disabled)' })" } elseif ($IsAdmin) { 'no TPM found' } else { 'TPM not readable without administrator rights' }
     Add-Item 'Secure Boot and TPM' "$SbText, $TpmText" 'Info'
+}
+
+# Remote access programs: scammers who call pretending to be support install one of these to control the computer, and
+# they can stay behind afterwards. Installed programs, services and running programs are matched by name. Quick Assist
+# and Remote Desktop are part of Windows and only work while someone lets them in, so they are not listed.
+Invoke-Check 'Remote access programs' {
+    $Known = [ordered]@{
+        'TeamViewer' = 'TeamViewer'; 'AnyDesk' = 'AnyDesk'; 'ScreenConnect' = 'ScreenConnect|ConnectWise Control'
+        'UltraViewer' = 'UltraViewer'; 'RustDesk' = 'RustDesk'; 'Splashtop' = 'Splashtop'; 'LogMeIn' = 'LogMeIn'
+        'GoTo' = '\bGoTo (Resolve|Assist|Opener)|GoToAssist'; 'RemotePC' = 'RemotePC'; 'Supremo' = 'Supremo'
+        'Zoho Assist' = 'Zoho Assist|ZohoMeeting|Zoho\.?Assist'; 'Chrome Remote Desktop' = 'Chrome Remote Desktop|remoting_host|chromoting'
+        'AeroAdmin' = 'AeroAdmin'; 'Ammyy Admin' = 'Ammyy'; 'Remote Utilities' = 'Remote Utilities|rutserv|rfusclient'
+        'VNC' = 'RealVNC|TightVNC|UltraVNC|TigerVNC|winvnc|vncserver'; 'Radmin' = '\bRadmin'; 'NoMachine' = 'NoMachine|nxservice'
+        'ISL Online' = 'ISL Light|ISL AlwaysOn'; 'BeyondTrust' = 'BeyondTrust|Bomgar'; 'SimpleHelp' = 'SimpleHelp'
+        'NetSupport' = 'NetSupport|\\client32\.exe'; 'MeshCentral' = 'MeshCentral|Mesh Agent|MeshAgent'; 'DWService' = 'DWService|DWAgent'
+        'Atera' = '\bAtera'; 'NinjaOne' = 'NinjaOne|NinjaRMM'; 'Action1' = '\bAction1\b'; 'Tactical RMM' = 'Tactical RMM|tacticalrmm'
+        'Kaseya' = 'Kaseya'; 'N-able' = '\bN-able|N-central|Take Control Agent|BASupSrvc'
+    }
+    $Uninstall = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') +
+        @(if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall" })
+    $Installed = @(foreach ($K in $Uninstall) { Get-ChildItem -LiteralPath $K -ErrorAction SilentlyContinue | ForEach-Object { $I = Get-ItemProperty -LiteralPath $_.PSPath; if ($I.DisplayName) { [pscustomobject]@{ Text = "$($I.DisplayName)"; Path = "$($I.InstallLocation)".Trim('"').TrimEnd('\') } } } })
+    $Services = @(Get-CimInstance Win32_Service | ForEach-Object { [pscustomobject]@{ Text = "$($_.Name) $($_.DisplayName) $($_.PathName)"; State = $_.State; Start = $_.StartMode; Path = $(if ("$($_.PathName)" -match '^\s*"([^"]+)"|^\s*(\S+\.exe)') { "$($Matches[1])$($Matches[2])" } else { "$($_.PathName)" }) } })
+    $Procs = @(Get-Process | ForEach-Object { $Path = Get-ProcessPath $_; [pscustomobject]@{ Text = "$($_.ProcessName) $Path"; Path = $Path } })
+    $Found = foreach ($Name in $Known.Keys) {
+        $Rx = $Known[$Name]
+        $Inst = @($Installed | Where-Object { $_.Text -match $Rx })
+        $Svc = @($Services | Where-Object { $_.Text -match $Rx })
+        $Proc = @($Procs | Where-Object { $_.Text -match $Rx })
+        $Run = $Proc.Count -gt 0 -or @($Svc | Where-Object State -eq 'Running').Count -gt 0
+        # Where it is: the running file first, then the service's file, then the folder it was installed to.
+        $Where = @(@($Proc.Path) + @($Svc.Path) + @($Inst.Path) | Where-Object { $_ } | Select-Object -Unique)
+        if ($Inst -or $Svc -or $Run) {
+            [pscustomobject]@{
+                Name = $Name; Running = $Run; Path = ($Where | Select-Object -First 2) -join '; '
+                Text = "$(if ($Run) { 'Running now' } elseif ($Svc | Where-Object Start -eq 'Auto') { 'Installed, starts with Windows' } else { 'Installed, not running' })$(if ($Inst) { " ($($Inst[0].Text))" })"
+            }
+        }
+    }
+    $Found = @($Found)
+    if (-not $Found) { Add-Item 'Remote access programs' 'None found' 'OK'; return }
+    $Fields = @(foreach ($F in $Found) { New-Field $F.Name "$($F.Text)$(if ($F.Path) { ", at $($F.Path)" })" })
+    $Managed = (Get-Management).Managed
+    $Names = ($Found | ForEach-Object Name) -join ', '
+    $Detail = 'These let someone control this computer from elsewhere. That is fine when it is your own, or your IT or a support company you trust. ' +
+        'If you do not know why it is here, or someone called or messaged you offering help: disconnect from the internet, uninstall it (Settings > Apps), change your passwords from another device, and check your bank.' +
+        $(if ($Managed) { ' This computer is managed by an organization, which often uses such a program.' })
+    $Level = if (@($Found | Where-Object Running).Count -and -not $Managed) { 'Warning' } else { 'Note' }
+    Add-Item 'Remote access programs' $Names $Level $Detail $Fields
+}
+# Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
+# and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
+# browser then says "Managed by your organization". Extension names come from the user's own browser profile.
+Invoke-Check 'Browser policies' {
+    $Roots = @('HKLM:\SOFTWARE\Policies') + @(if ($UserHive) { "$UserHive\Software\Policies" })
+    $LocalApp = if ($UserProfile) { Join-Path $UserProfile 'AppData\Local' } else { $null }
+    function Get-ExtensionName($Id, $DataDir) {
+        if (-not $DataDir) { return $Id }
+        foreach ($Manifest in @(Get-ChildItem -Path (Join-Path $DataDir "*\Extensions\$Id\*\manifest.json") -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+            try {
+                $J = Get-Content -LiteralPath $Manifest.FullName -Raw | ConvertFrom-Json
+                $N = "$($J.name)"
+                if ($N -match '^__MSG_(.+)__$') {
+                    $Key = $Matches[1]
+                    $Loc = if ($J.default_locale) { $J.default_locale } else { 'en' }
+                    $Msgs = Get-Content -LiteralPath (Join-Path $Manifest.DirectoryName "_locales\$Loc\messages.json") -Raw -ErrorAction Stop | ConvertFrom-Json
+                    $Prop = $Msgs.PSObject.Properties | Where-Object { $_.Name -ieq $Key } | Select-Object -First 1
+                    $N = "$($Prop.Value.message)"
+                }
+                if ($N) { return "$N ($Id)" }
+            } catch { }
+        }
+        $Id
+    }
+    $Browsers = @(
+        @{ Name = 'Edge'; Key = 'Microsoft\Edge'; Data = $(if ($LocalApp) { Join-Path $LocalApp 'Microsoft\Edge\User Data' }) }
+        @{ Name = 'Chrome'; Key = 'Google\Chrome'; Data = $(if ($LocalApp) { Join-Path $LocalApp 'Google\Chrome\User Data' }) }
+        @{ Name = 'Brave'; Key = 'BraveSoftware\Brave'; Data = $(if ($LocalApp) { Join-Path $LocalApp 'BraveSoftware\Brave-Browser\User Data' }) }
+    )
+    $Fields = [System.Collections.Generic.List[object]]::new()
+    $Forced = 0
+    foreach ($B in $Browsers) {
+        $Ext = [System.Collections.Generic.List[string]]::new(); $Set = [System.Collections.Generic.List[string]]::new()
+        foreach ($R in $Roots) {
+            $P = Join-Path $R $B.Key
+            if (-not (Test-Path -LiteralPath $P)) { continue }
+            $Pol = Get-ItemProperty -LiteralPath $P -ErrorAction SilentlyContinue
+            $List = Get-ItemProperty -LiteralPath (Join-Path $P 'ExtensionInstallForcelist') -ErrorAction SilentlyContinue
+            if ($List) { foreach ($V in $List.PSObject.Properties | Where-Object { $_.Name -match '^\d+$' }) { $Ext.Add((("$($V.Value)" -split ';')[0])) } }
+            if ($Pol.ExtensionSettings) {
+                try { foreach ($E in (ConvertFrom-Json "$($Pol.ExtensionSettings)").PSObject.Properties) { if ("$($E.Value.installation_mode)" -match 'force_installed|normal_installed') { $Ext.Add($E.Name) } } } catch { }
+            }
+            if ($Pol.DefaultSearchProviderSearchURL) {
+                $Url = "$($Pol.DefaultSearchProviderSearchURL)"
+                $SearchHost = try { ([uri]$Url.Replace('{searchTerms}', 'x')).Host } catch { $null }
+                $Set.Add("search $(if ($SearchHost) { $SearchHost } else { $Url })")
+            }
+            if ($Pol.HomepageLocation) { $Set.Add("home page $($Pol.HomepageLocation)") }
+            if ($Pol.NewTabPageLocation) { $Set.Add("new tab $($Pol.NewTabPageLocation)") }
+            $Start = Get-ItemProperty -LiteralPath (Join-Path $P 'RestoreOnStartupURLs') -ErrorAction SilentlyContinue
+            if ($Start) { foreach ($V in $Start.PSObject.Properties | Where-Object { $_.Name -match '^\d+$' }) { $Set.Add("opens $($V.Value)") } }
+        }
+        $Ext = @($Ext | Where-Object { $_ -and $_ -ne '*' } | Select-Object -Unique)
+        if ($Ext) { $Fields.Add((New-Field "$($B.Name) extensions" (($Ext | ForEach-Object { Get-ExtensionName $_ $B.Data }) -join '; '))); $Forced += $Ext.Count }
+        if ($Set.Count) { $Fields.Add((New-Field "$($B.Name) settings" (@($Set | Select-Object -Unique) -join '; '))); $Forced += $Set.Count }
+    }
+    # Firefox: registry policies, and a policies.json next to firefox.exe.
+    $Fx = [System.Collections.Generic.List[string]]::new()
+    foreach ($R in $Roots) {
+        $P = Join-Path $R 'Mozilla\Firefox'
+        if (-not (Test-Path -LiteralPath $P)) { continue }
+        $Inst = Get-ItemProperty -LiteralPath (Join-Path $P 'Extensions\Install') -ErrorAction SilentlyContinue
+        if ($Inst) { foreach ($V in $Inst.PSObject.Properties | Where-Object { $_.Name -match '^\d+$' }) { $Fx.Add("extension $($V.Value)") } }
+        $FxHome = (Get-ItemProperty -LiteralPath (Join-Path $P 'Homepage') -ErrorAction SilentlyContinue).URL
+        if ($FxHome) { $Fx.Add("home page $FxHome") }
+        $Search = (Get-ItemProperty -LiteralPath (Join-Path $P 'SearchEngines') -ErrorAction SilentlyContinue).Default
+        if ($Search) { $Fx.Add("search $Search") }
+    }
+    foreach ($Dir in @("$env:ProgramFiles\Mozilla Firefox", "${env:ProgramFiles(x86)}\Mozilla Firefox")) {
+        $Json = Join-Path $Dir 'distribution\policies.json'
+        if (Test-Path -LiteralPath $Json) { $Fx.Add("policies file $Json") }
+    }
+    if ($Fx.Count) { $Fields.Add((New-Field 'Firefox' (@($Fx | Select-Object -Unique) -join '; '))); $Forced += $Fx.Count }
+    if (-not $Forced) { Add-Item 'Browser policies' 'None' 'OK'; return }
+    $Managed = (Get-Management).Managed
+    $Detail = 'These are forced on the browser, which then says "Managed by your organization", and cannot be changed in its settings. ' +
+        $(if ($Managed) { 'This computer is managed by an organization, which usually sets them.' }
+          else { 'This computer is not managed by an organization, so a program put them there: often adware or a browser hijacker. Uninstall programs you do not recognize (Settings > Apps), then remove the policies (a malware scanner such as Malwarebytes does both).' })
+    Add-Item 'Browser policies' "$Forced forced setting(s) or extension(s)" $(if ($Managed) { 'Note' } else { 'Warning' }) $Detail @($Fields)
 }
 
 # ---------------------------------------------------------------------------
@@ -4041,7 +4437,119 @@ function Show-SystemDetails {
     Start-DetailCollection
 }
 
+# The collector with the functions it borrows from this script put in front.
+function Get-DetailCollector { "function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`n$DiagnosticsScript" }
+
+# Live updates: once the details are collected, these checks run again every few seconds (the collector runs only them,
+# in a runspace of its own) and their rows are replaced where they are, until the window closes or Refresh.
+$DetailLiveChecks = [string[]]@('Busiest programs', 'Connections')
+$DetailLiveScript = @'
+param($Queue, $Collector, $Checks, $Stop)
+$Body = [scriptblock]::Create($Collector)
+while (-not $Stop.WaitOne(2000)) {
+    $Round = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    try { & $Body $Round $Checks } catch { continue }
+    $Queue.Enqueue(@{ Kind = 'Live'; Checks = $Checks; Items = @($Round.ToArray() | Where-Object { $_.Kind -eq 'Item' }) })
+}
+'@
+
+function Start-DetailLive {
+    Stop-DetailLive
+    $script:Det.LiveQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    $script:Det.LiveStop = New-Object System.Threading.ManualResetEvent $false
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [powershell]::Create()
+    $Shell.Runspace = $Runspace
+    [void]$Shell.AddScript($DetailLiveScript).AddArgument($script:Det.LiveQueue).AddArgument((Get-DetailCollector)).AddArgument($DetailLiveChecks).AddArgument($script:Det.LiveStop)
+    [void]$Shell.BeginInvoke()
+    $script:Det.LiveShell = $Shell
+    if (-not $script:Det.LivePoll) {
+        $script:Det.LivePoll = New-Object System.Windows.Threading.DispatcherTimer
+        $script:Det.LivePoll.Interval = [TimeSpan]::FromMilliseconds(500)
+        $script:Det.LivePoll.Add_Tick({ Receive-DetailLive })
+    }
+    $script:Det.LivePoll.Start()
+}
+
+function Stop-DetailLive {
+    if ($script:Det.LivePoll) { $script:Det.LivePoll.Stop() }
+    if ($script:Det.LiveStop) { [void]$script:Det.LiveStop.Set() } # the loop ends at its next wait
+    if ($script:Det.LiveShell) {
+        $Shell = $script:Det.LiveShell
+        $script:Det.LiveShell = $null
+        try { [void]$Shell.BeginStop($null, $null) } catch { }
+    }
+}
+
+# Only the newest round matters; one that arrives while the person is busy in those rows is dropped (the next one comes
+# a few seconds later).
+function Receive-DetailLive {
+    $Msg = $null; $Last = $null
+    while ($script:Det.LiveQueue.TryDequeue([ref]$Msg)) { $Last = $Msg }
+    if ($Last) { Update-DetailCheckRows $Last.Checks $Last.Items }
+}
+
+# Replaces the rows of the checks named, and their lines in the report, with new items in the same place. Not while
+# text is being selected in one of those sections or a row's menu is open: the row would change under the mouse.
+# Sections above the part in view keep it still when they grow or shrink.
+function Update-DetailCheckRows([string[]]$Checks, $Items) {
+    $Items = @($Items)
+    $Stacks = New-Object System.Collections.Generic.List[object]
+    foreach ($I in @($script:Det.Items | Where-Object { $Checks -contains $_.Check }) + $Items) {
+        $S = $script:Det.Sections[$I.Section]
+        if ($S -and -not $Stacks.Contains($S)) { $Stacks.Add($S) }
+    }
+    $Focused = [System.Windows.Input.Keyboard]::FocusedElement
+    foreach ($Stack in $Stacks) {
+        if ($Stack.IsMouseOver -and [System.Windows.Input.Mouse]::LeftButton -eq 'Pressed') { return }
+        if ($Stack.IsKeyboardFocusWithin -and $Focused -is [System.Windows.Controls.TextBox] -and $Focused.SelectionLength -gt 0) { return }
+        foreach ($R in @($Stack.Children)) { if ($R.ContextMenu -and $R.ContextMenu.IsOpen) { return } }
+    }
+    $Scroll = $script:Det.DetailsScroll
+    $Above = @(foreach ($Stack in $Stacks) {
+        $Card = $Stack.Parent
+        if ($Card.IsVisible -and $Card.TranslatePoint((New-Object System.Windows.Point 0, $Card.ActualHeight), $Scroll).Y -le 0) { @{ Card = $Card; Height = $Card.ActualHeight } }
+    })
+    foreach ($Check in $Checks) {
+        $New = @($Items | Where-Object { $_.Check -eq $Check })
+        # The report: the check's items, where the first one was.
+        $Index = -1
+        for ($i = 0; $i -lt $script:Det.Items.Count; $i++) {
+            if ($script:Det.Items[$i].Check -eq $Check) { if ($Index -lt 0) { $Index = $i }; $script:Det.Items.RemoveAt($i); $i-- }
+        }
+        if ($Index -lt 0) { $Index = $script:Det.Items.Count }
+        if ($New) { $script:Det.Items.InsertRange($Index, [object[]]$New) }
+        # The window: the check's rows, where the first one was (and their Worth a look lines).
+        $Position = -1; $Stack = $null
+        foreach ($S in @($script:Det.Sections.Values)) {
+            foreach ($R in @($S.Children | Where-Object { $_ -is [System.Windows.Controls.Grid] -and $_.Tag -and $_.Tag.Check -eq $Check })) {
+                if ($Position -lt 0) { $Position = $S.Children.IndexOf($R); $Stack = $S }
+                $S.Children.Remove($R)
+                foreach ($L in @($script:Det.AttentionList.Children | Where-Object { $_.Tag -eq $R })) { $script:Det.AttentionList.Children.Remove($L) }
+            }
+        }
+        foreach ($I in $New) {
+            Add-DetailRow $I # added at the end of its section
+            $Target = $script:Det.Sections[$I.Section]
+            if ($Target -ne $Stack -or $Position -lt 0) { continue }
+            $Row = $Target.Children[$Target.Children.Count - 1]
+            $Target.Children.RemoveAt($Target.Children.Count - 1)
+            $Target.Children.Insert([Math]::Min($Position, $Target.Children.Count), $Row)
+            $Position++
+        }
+    }
+    if (-not $script:Det.AttentionList.Children.Count) { $script:Det.AttentionPanel.Visibility = 'Collapsed' }
+    if ($Above) {
+        $script:Det.SectionsPanel.UpdateLayout()
+        $Change = 0.0
+        foreach ($A in $Above) { $Change += $A.Card.ActualHeight - $A.Height }
+        if ($Change) { $Scroll.ScrollToVerticalOffset($Scroll.VerticalOffset + $Change) }
+    }
+}
+
 function Stop-DetailCollection {
+    Stop-DetailLive
     Stop-SwitchProbe
     $script:Det.Poll.Stop()
     if ($script:Det.Shell) {
@@ -4068,7 +4576,7 @@ function Start-DetailCollection {
     $Runspace.Open()
     $Shell = [powershell]::Create()
     $Shell.Runspace = $Runspace
-    [void]$Shell.AddScript("function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`n$DiagnosticsScript").AddArgument($script:Det.Queue)
+    [void]$Shell.AddScript((Get-DetailCollector)).AddArgument($script:Det.Queue)
     [void]$Shell.BeginInvoke()
     $script:Det.Shell = $Shell
     $script:Det.Poll.Start()
@@ -4085,8 +4593,9 @@ function Receive-DetailItem {
             $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
             $Warnings = @($script:Det.Items | Where-Object { $_.Level -eq 'Warning' }).Count
             $Tally = if ($Problems -or $Warnings) { "$Problems problem(s) and $Warnings warning(s), listed below." } else { 'Nothing looks wrong.' }
-            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $env:COMPUTERNAME. $Tally"
+            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $env:COMPUTERNAME. $Tally Busiest programs and network connections keep updating."
             foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
+            Start-DetailLive
         }
     }
 }
