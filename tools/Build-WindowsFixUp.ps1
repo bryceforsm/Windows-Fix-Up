@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     Edit src\Windows-Fix-Up.ps1 (the GUI and the repairs), then run this. You rarely need to run it by hand:
-    the pre-commit hook in .githooks rebuilds the .bat when a commit changes the .ps1, and the
-    "Rebuild Windows-Fix-Up.bat" GitHub Action does the same for anything pushed without the hook.
+    the pre-commit hook in .githooks rebuilds the .bat when a commit changes the .ps1, and the Checks workflow
+    on GitHub fails a pull request whose .bat is out of date.
 
     The output is both a batch file and a PowerShell script. Its first line, "<# :", is a label to cmd
     and the start of a comment to PowerShell. cmd runs the launcher lines (copy the file to

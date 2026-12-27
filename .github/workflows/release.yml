@@ -1,7 +1,9 @@
-# Attaches Windows-Fix-Up.bat (the whole tool, one file) to a GitHub Release.
-# Push a tag like v1.0.0 (git tag v1.0.0 && git push origin v1.0.0) to publish.
-# releases/latest/download/Windows-Fix-Up.bat always points at the newest release.
-name: Release package
+# Publishes a GitHub Release when a version tag is pushed (tools/New-Release.ps1 makes and pushes it).
+# The tag must be v + the $ScriptVersion in src/Windows-Fix-Up.ps1 (for example v2026.12.26.3), on main, and the
+# checks must pass. The release gets Windows-Fix-Up.bat, Windows-Fix-Up.zip (for browsers that block .bat
+# downloads) and SHA256SUMS.txt, with the changes since the previous release as its notes.
+# releases/latest/download/Windows-Fix-Up.bat, the README's download link, then points at it.
+name: Release
 
 on:
   push:
@@ -10,23 +12,69 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  package:
+  release:
     runs-on: windows-latest
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # all history and tags, for the notes and the check that the tag is on main
 
-      - name: Build zip
-        # Some browsers block downloading a .bat directly; the zip is the fallback.
-        run: Compress-Archive -Path Windows-Fix-Up.bat, README.md, LICENSE -DestinationPath Windows-Fix-Up.zip
+      - name: Check the tag
+        run: |
+          $Tag = $env:GITHUB_REF_NAME
+          $Line = Select-String -LiteralPath src/Windows-Fix-Up.ps1 -Pattern "^\`$ScriptVersion = '([^']+)'" | Select-Object -First 1
+          if (-not $Line) { throw 'No $ScriptVersion line in src/Windows-Fix-Up.ps1.' }
+          $Version = $Line.Matches[0].Groups[1].Value
+          if ($Tag -ne "v$Version") { throw "The tag $Tag does not match the version in src/Windows-Fix-Up.ps1 ($Version). Tag v$Version instead." }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw "The tag $Tag is not on main. Releases are made from main." }
+          "VERSION=$Version" >> $env:GITHUB_ENV
 
-      - name: Publish release
+      - name: Run the checks
+        run: ./tools/Test-WindowsFixUp.ps1
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item -LiteralPath Windows-Fix-Up.bat -Destination dist
+          Compress-Archive -Path Windows-Fix-Up.bat, README.md, LICENSE -DestinationPath dist/Windows-Fix-Up.zip
+          # The usual "hash  name" format, LF line endings, so sha256sum -c can check it too.
+          $Sums = Get-ChildItem -LiteralPath dist -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", ($Sums -join "`n") + "`n")
+
+      - name: Write the release notes
+        run: |
+          $Tag = $env:GITHUB_REF_NAME
+          $Previous = "$(git describe --tags --abbrev=0 --match 'v*' "$Tag^" 2>$null)".Trim()
+          $global:LASTEXITCODE = 0 # No earlier release is not an error (GitHub fails a step that ends on a non-zero exit code)
+          $Notes = @(
+            'Download **Windows-Fix-Up.bat** and double-click it: everything is inside that one file. If your browser blocks the download, use **Windows-Fix-Up.zip** instead and extract it.'
+            ''
+          )
+          if ($Previous) {
+            $Changes = @(git log "$Previous..$Tag" --no-merges --format='%s' | Where-Object { $_ -ne 'Rebuild Windows-Fix-Up.bat' })
+            $Notes += "## Changes since $($Previous.TrimStart('v'))", ''
+            $Notes += $Changes | ForEach-Object { "- $_" }
+          } else {
+            $Notes += '## First release', '', 'The first version published as a release. Earlier changes are in the commit history.'
+          }
+          $Notes += '', '## SHA-256 checksums', '', 'To check a download in PowerShell: `Get-FileHash .\Windows-Fix-Up.bat`', '', '```'
+          $Notes += Get-Content -LiteralPath dist/SHA256SUMS.txt
+          $Notes += '```'
+          [IO.File]::WriteAllText("$PWD/notes.md", ($Notes -join "`n") + "`n")
+          Get-Content -LiteralPath notes.md
+
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME Windows-Fix-Up.bat Windows-Fix-Up.zip `
-            --title "Windows Fix-Up $env:GITHUB_REF_NAME" `
-            --notes "Download **Windows-Fix-Up.bat** and double-click it. Everything is inside that one file. If your browser blocks the download, use **Windows-Fix-Up.zip** instead."
+          gh release create $env:GITHUB_REF_NAME dist/Windows-Fix-Up.bat dist/Windows-Fix-Up.zip dist/SHA256SUMS.txt `
+            --title "Windows Fix-Up $env:VERSION" --notes-file notes.md --verify-tag --latest

@@ -1,0 +1,23 @@
+# Runs tools/Test-WindowsFixUp.ps1 on every push to main and every pull request: every script parses in
+# PowerShell 7 and Windows PowerShell 5.1, src and tools are plain ASCII, and Windows-Fix-Up.bat matches the source.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the checks
+        run: ./tools/Test-WindowsFixUp.ps1
