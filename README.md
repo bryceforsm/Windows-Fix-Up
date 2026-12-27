@@ -1,5 +1,7 @@
 # Windows Fix-Up Script
 
+[![Latest release](https://img.shields.io/github/v/release/bryceforsm/Windows-Fix-Up?label=latest%20release)](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest)
+
 > [!NOTE]
 > This script was born out of the necessity for one IT professional to find a lazy-yet-effective way to fix the recurring computer problems of friends and family. Think of this as the 'shotgun' approach to Windows repair. It is not designed to isolate a root cause, it is a blunt instrument intended simply to force Windows back into a working state. While it's generally safe and has saved countless hours of phone support, please exercise caution when running it in a production or enterprise environment.
 
