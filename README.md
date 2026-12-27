@@ -37,7 +37,7 @@ To run one step, or a few, instead of the whole repair, click **Choose steps** (
 
 ### System Details (Finding What's Wrong)
 
-Click **System details** (top right of the window, or at the bottom while it runs) for a read-only look at anything that could be breaking Windows. Nothing is changed. It takes up to a minute and fills in section by section, with a link to each section under the title:
+Click **System details** (top right of the window, or at the bottom while it runs) for a read-only look at anything that could be breaking Windows. Nothing is changed. It takes up to a minute and fills in section by section. Type in **Find in details** to show only the rows that mention something (a word from a name, a value or a section). There is a link to each section under the title:
 
 <p align="center">
   <img src="docs/screenshots/system-details.png" alt="The System details window: links to each section, a Worth a look list of warnings, and sections with copyable details, including a drive space bar and a drawing of the disk's partitions" width="760">

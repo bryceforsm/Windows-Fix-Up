@@ -125,7 +125,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.26.3'
+$ScriptVersion = '2026.12.27.1'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -4029,7 +4029,11 @@ function Show-SystemDetails {
     </Grid.RowDefinitions>
     <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
       <StackPanel>
-        <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold"/>
+        <DockPanel>
+          <TextBox x:Name="DetailsSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find in details" Width="240"
+                   VerticalAlignment="Center" ToolTip="Shows only the rows that mention what you type: a name, a value or a section (Esc clears)"/>
+          <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
         <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" Margin="0,2,0,0" TextWrapping="Wrap" Text="Collecting..."/>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
         <WrapPanel x:Name="SectionLinks" Margin="0,10,0,0" Visibility="Collapsed"/>
@@ -4040,7 +4044,10 @@ function Show-SystemDetails {
       </StackPanel>
     </Border>
     <ScrollViewer x:Name="DetailsScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel x:Name="SectionsPanel" Margin="0,0,6,0"/>
+      <StackPanel Margin="0,0,6,0">
+        <TextBlock x:Name="DetailsNoMatch" Foreground="#6B7280" Margin="4,8,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
+        <StackPanel x:Name="SectionsPanel"/>
+      </StackPanel>
     </ScrollViewer>
     <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
       <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
@@ -4059,12 +4066,14 @@ function Show-SystemDetails {
     $Details.Owner = $Window
     $Details.Icon = $Window.Icon
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
-    foreach ($Name in 'DetailsStatus', 'DetailsProgress', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsProgress', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $script:Det.Poll = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.Poll.Interval = [TimeSpan]::FromMilliseconds(150)
     $script:Det.Poll.Add_Tick({ Receive-DetailItem })
+    $script:Det.DetailsSearch.Add_TextChanged({ Update-DetailFilter })
+    $script:Det.DetailsSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
     $script:Det.DetailsRefresh.Add_Click({ Start-DetailCollection })
     $script:Det.DetailsCopy.Add_Click({
         Copy-Text (Get-DetailReport)
@@ -4168,6 +4177,7 @@ function Get-DetailSection([string]$Name) {
     $Card.Padding = New-Object System.Windows.Thickness 18, 12, 18, 12
     $Card.Margin = New-Object System.Windows.Thickness 0, 0, 0, 10
     $Stack = New-Object System.Windows.Controls.StackPanel
+    [System.Windows.Controls.Grid]::SetIsSharedSizeScope($Stack, $true) # the rows' field labels share one column width
     $Title = New-DetailText $Name '#1F2328' 'SemiBold' 15
     $Title.FontFamily = $Window.FindResource('HeadingFont')
     $Title.Margin = New-Object System.Windows.Thickness 0, 0, 0, 6
@@ -4655,11 +4665,12 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
     return $Line
 }
 
-# The fields of a row, one per line.
-function New-FieldList($Fields) {
+# The fields of a row, one per line. -Section: the labels line up with those of the other rows of the section
+# (the section is the shared-size scope); otherwise only with each other.
+function New-FieldList($Fields, [switch]$Section) {
     $List = New-Object System.Windows.Controls.StackPanel
     $List.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
-    [System.Windows.Controls.Grid]::SetIsSharedSizeScope($List, $true)
+    if (-not $Section) { [System.Windows.Controls.Grid]::SetIsSharedSizeScope($List, $true) }
     $Labeled = @($Fields | Where-Object { $_.Label }).Count -gt 0
     foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled))) }
     return $List
@@ -4696,9 +4707,19 @@ $PartitionLook = @{
     Other = @{ Fill = '#F1F2F4'; Edge = '#C9CED6' }
     Free = @{ Fill = '#FFFFFF'; Edge = '#C9CED6' }
 }
+# The space bar and the partition map are drawn the same width, so they line up: up to this many pixels.
+$DetailGraphicWidth = 560
+
 function New-DiskMap($Map) {
+    # Capped at $DetailGraphicWidth like the space bar: a grid column with a maximum keeps it to the left.
+    $Box = New-Object System.Windows.Controls.Grid
+    $BoxColumn = New-Object System.Windows.Controls.ColumnDefinition
+    $BoxColumn.MaxWidth = $DetailGraphicWidth
+    [void]$Box.ColumnDefinitions.Add($BoxColumn)
+    [void]$Box.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Property @{ Width = [System.Windows.GridLength]::Auto }))
     $Outer = New-Object System.Windows.Controls.StackPanel
     $Outer.Margin = New-Object System.Windows.Thickness 0, 6, 0, 4
+    [void]$Box.Children.Add($Outer)
     $Bar = New-Object System.Windows.Controls.Grid
     $Bar.Height = 52
     [void]$Outer.Children.Add($Bar)
@@ -4764,7 +4785,7 @@ function New-DiskMap($Map) {
         $Index++
     }
 
-    return $Outer
+    return $Box
 }
 # How full a drive is, like File Explorer's bar: the used part in blue, amber when it is getting full, red when it is
 # almost full; under it, used and free.
@@ -4773,11 +4794,11 @@ function New-UsageBar($Usage, [string]$Level) {
     $Used = [Math]::Min($Size, [Math]::Max([double]0, $Size - [double]$Usage.Free))
     $Share = $Used / $Size
     $Color = switch ($Level) { 'Problem' { '#B42318' } 'Warning' { '#B42318' } 'Note' { '#B54708' } default { '#0067C0' } }
-    # Up to 460 px wide, narrower when the window is (a capped grid column keeps it to the left).
+    # As wide as the partition map ($DetailGraphicWidth), narrower when the window is (a capped column keeps it left).
     $Outer = New-Object System.Windows.Controls.Grid
     $Outer.Margin = New-Object System.Windows.Thickness 0, 5, 0, 2
     $Column = New-Object System.Windows.Controls.ColumnDefinition
-    $Column.MaxWidth = 460
+    $Column.MaxWidth = $DetailGraphicWidth
     [void]$Outer.ColumnDefinitions.Add($Column)
     [void]$Outer.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Property @{ Width = [System.Windows.GridLength]::Auto }))
     $Panel = New-Object System.Windows.Controls.StackPanel
@@ -4892,7 +4913,7 @@ function Add-DetailRow($Item) {
     if ($Item.RecoveryKey) { [void]$Right.Children.Add((New-RecoveryKeyPanel $Item.RecoveryKey)) }
     if ($Item.Usage) { [void]$Right.Children.Add((New-UsageBar $Item.Usage $Item.Level)) }
     if ($Item.Map) { [void]$Right.Children.Add((New-DiskMap $Item.Map)) }
-    if (@($Item.Fields).Count) { [void]$Right.Children.Add((New-FieldList $Item.Fields)) }
+    if (@($Item.Fields).Count) { [void]$Right.Children.Add((New-FieldList $Item.Fields -Section)) }
     if ($Item.Probe) { [void]$Right.Children.Add((New-SwitchProbePanel $Item $Row)) }
     if ($Item.Detail) {
         $DetailText = New-SelectableText $Item.Detail '#6B7280' 12
@@ -4913,6 +4934,7 @@ function Add-DetailRow($Item) {
     [System.Windows.Controls.Grid]::SetColumn($Right, 2)
     foreach ($Element in $Icon, $Name, $Right) { [void]$Row.Children.Add($Element) }
     [void]$Stack.Children.Add($Row)
+    if ("$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter }
 
     # Warnings and problems are also listed at the top; clicking one scrolls to it. Problems come first.
     if ($Item.Level -in 'Problem', 'Warning') {
@@ -4926,11 +4948,32 @@ function Add-DetailRow($Item) {
         [System.Windows.Controls.DockPanel]::SetDock($LineIcon, 'Left')
         [void]$Line.Children.Add($LineIcon)
         [void]$Line.Children.Add((New-DetailText "$($Item.Name): $($Item.Value)" $DetailLook[$Item.Level].Color))
-        $Line.Add_MouseLeftButtonUp({ param($Sender) $Sender.Tag.BringIntoView() })
+        $Line.Add_MouseLeftButtonUp({ param($Sender) if (-not $Sender.Tag.IsVisible) { $script:Det.DetailsSearch.Text = '' }; $Sender.Tag.BringIntoView() })
         $Index = $script:Det.AttentionList.Children.Count
         if ($Item.Level -eq 'Problem') { $Index = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count - 1 }
         $script:Det.AttentionList.Children.Insert([Math]::Max(0, [Math]::Min($Index, $script:Det.AttentionList.Children.Count)), $Line)
     }
+}
+
+# "Find in details": shows the rows whose section, name, value, fields or explanation contain every word typed, and
+# hides sections left empty. The report (Copy, Save) always has everything.
+function Update-DetailFilter {
+    $Query = "$($script:Det.DetailsSearch.Text)".Trim()
+    $Shown = 0
+    foreach ($Card in @($script:Det.SectionsPanel.Children)) {
+        $Any = $false
+        foreach ($Row in @($Card.Child.Children)) {
+            if ($Row -isnot [System.Windows.Controls.Grid] -or -not $Row.Tag) { continue }
+            $I = $Row.Tag
+            $Text = "$($I.Section) $($I.Name) $($I.Value) $($I.Detail) " + ((@($I.Fields) | ForEach-Object { "$($_.Label) $($_.Value)" }) -join ' ')
+            $Match = -not $Query -or (Test-SearchMatch $Text $Query)
+            $Row.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
+            if ($Match) { $Any = $true; $Shown++ }
+        }
+        $Card.Visibility = if ($Any -or -not $Query) { 'Visible' } else { 'Collapsed' }
+    }
+    $script:Det.DetailsNoMatch.Text = "Nothing in the details matches `"$Query`"."
+    $script:Det.DetailsNoMatch.Visibility = if ($Query -and -not $Shown) { 'Visible' } else { 'Collapsed' }
 }
 
 # The details as plain text, for pasting into a message or saving.
