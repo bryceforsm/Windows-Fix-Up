@@ -19,7 +19,7 @@ Users download the newest **GitHub Release** (the README links to `releases/late
 2. Try it: run the GUI from `Windows-Fix-Up.bat` on a test computer, or at least start it and open **System details** and **Choose steps**.
 3. Run `.\tools\New-Release.ps1 -DryRun`. It checks that:
    - you are on `main`;
-   - nothing is uncommitted;
+   - nothing is uncommitted (untracked files are ignored);
    - `main` matches GitHub;
    - the checks pass.
 

@@ -37,7 +37,8 @@ function Invoke-Git {
 Write-Host 'Checking the repository...' -ForegroundColor Cyan
 $Branch = "$(Invoke-Git rev-parse --abbrev-ref HEAD)".Trim()
 if ($Branch -ne 'main') { Stop-Release "you are on '$Branch'. Releases are made from main." }
-if (@(Invoke-Git status --porcelain).Count) { Stop-Release 'there are uncommitted changes. Commit or put them aside first.' }
+# Untracked files are ignored: a release is built from the tagged commit on GitHub, so they never end up in it.
+if (@(Invoke-Git status --porcelain --untracked-files=no).Count) { Stop-Release 'there are uncommitted changes to tracked files. Commit or put them aside first.' }
 [void](Invoke-Git fetch origin main --tags --quiet)
 $Local = "$(Invoke-Git rev-parse HEAD)".Trim()
 $Remote = "$(Invoke-Git rev-parse origin/main)".Trim()
