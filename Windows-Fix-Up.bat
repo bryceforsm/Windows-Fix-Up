@@ -128,7 +128,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.27.3'
+$ScriptVersion = '2026.12.27.4'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -3389,7 +3389,7 @@ Invoke-Check 'Display driver resets (30 days)' {
 }
 # Sound, microphone and camera. The default speaker and microphone, their volume and mute come from Windows' Core Audio
 # (a little C#, the same calls the volume icon uses). Turned-off devices come from the audio device list in the
-# registry. Privacy settings that block camera or microphone, and which app uses them, are the signed-in person's.
+# registry. Privacy settings that block camera or microphone are the signed-in person's.
 Invoke-Check 'Sound' {
     $Audio = [bool]('FixUpAudio.Audio' -as [type])
     if (-not $Audio) {
@@ -3401,8 +3401,39 @@ namespace FixUpAudio {
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
     [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDeviceEnumerator {
-        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
         [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceCollection {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int Item(int index, out IMMDevice device);
+    }
+    [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2 {
+        [PreserveSig] int GetAudioSessionControl(IntPtr sessionGuid, int flags, out IntPtr control);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr sessionGuid, int flags, out IntPtr volume);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator sessions);
+    }
+    [Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, out IAudioSessionControl2 session);
+    }
+    [Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2 {
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName(out IntPtr name);
+        [PreserveSig] int SetDisplayName(IntPtr name, IntPtr context);
+        [PreserveSig] int GetIconPath(out IntPtr path);
+        [PreserveSig] int SetIconPath(IntPtr path, IntPtr context);
+        [PreserveSig] int GetGroupingParam(out Guid grouping);
+        [PreserveSig] int SetGroupingParam(IntPtr grouping, IntPtr context);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr notify);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr notify);
+        [PreserveSig] int GetSessionIdentifier(out IntPtr id);
+        [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
+        [PreserveSig] int GetProcessId(out int processId);
     }
     [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDevice {
@@ -3437,6 +3468,34 @@ namespace FixUpAudio {
     }
     public class Endpoint { public string Id; public string Name; public int Volume = -1; public bool Muted; }
     public static class Audio {
+        // The processes recording from any microphone right now: active audio sessions on the turned-on input devices.
+        public static int[] RecordingProcesses() {
+            System.Collections.Generic.List<int> ids = new System.Collections.Generic.List<int>();
+            IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            IMMDeviceCollection inputs;
+            if (devices.EnumAudioEndpoints(1, 1, out inputs) != 0 || inputs == null) return ids.ToArray();
+            int count;
+            inputs.GetCount(out count);
+            for (int i = 0; i < count; i++) {
+                IMMDevice device;
+                if (inputs.Item(i, out device) != 0 || device == null) continue;
+                Guid iid = typeof(IAudioSessionManager2).GUID;
+                object manager;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out manager) != 0) continue;
+                IAudioSessionEnumerator sessions;
+                if (((IAudioSessionManager2)manager).GetSessionEnumerator(out sessions) != 0 || sessions == null) continue;
+                int sessionCount;
+                sessions.GetCount(out sessionCount);
+                for (int j = 0; j < sessionCount; j++) {
+                    IAudioSessionControl2 session;
+                    if (sessions.GetSession(j, out session) != 0 || session == null) continue;
+                    int state, processId;
+                    // State 1: active (recording now). Process 0 is the system's own sounds.
+                    if (session.GetState(out state) == 0 && state == 1 && session.GetProcessId(out processId) == 0 && processId != 0 && !ids.Contains(processId)) ids.Add(processId);
+                }
+            }
+            return ids.ToArray();
+        }
         // flow: 0 output (speakers), 1 input (microphones); role 1: the default for music and videos.
         public static Endpoint Default(int flow) {
             IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
@@ -3481,7 +3540,8 @@ namespace FixUpAudio {
     }
     # Camera or microphone privacy: the policy, the switch for the whole device, the signed-in person's switch, and the
     # one for desktop apps. And which app is using it now (started since the last restart and not yet stopped, and for a
-    # desktop app, that program running) or used it last.
+    # desktop app, that program running). Newer Windows no longer keeps this record up to date (it moved to a database
+    # only the system can read), so it only ever adds a camera in use; the microphone's comes from the audio engine.
     function Get-Privacy([string]$Kind) {
         $Policy = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' -ErrorAction SilentlyContinue).$(if ($Kind -eq 'webcam') { 'LetAppsAccessCamera' } else { 'LetAppsAccessMicrophone' })
         $Store = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$Kind"
@@ -3510,7 +3570,6 @@ namespace FixUpAudio {
         @{
             Blocked = $Blocked
             InUse = @($Uses | Where-Object Now | ForEach-Object App | Select-Object -Unique)
-            Last = @($Uses | Sort-Object Last -Descending | Select-Object -First 1)
         }
     }
     $Service = Get-CimInstance Win32_Service -Filter "Name='Audiosrv'"
@@ -3535,11 +3594,12 @@ namespace FixUpAudio {
     # Microphone.
     $In = if ($Audio) { try { [FixUpAudio.Audio]::Default(1) } catch { $null } } else { $null }
     $Mic = Get-Privacy 'microphone'
+    # Who records right now, from the audio engine itself (Windows' privacy record is not reliable for this).
+    if ($Audio) { try { $Mic.InUse = @([FixUpAudio.Audio]::RecordingProcesses() | ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName } | Where-Object { $_ } | Select-Object -Unique) } catch { } }
     $Fields = @(
         if ($In) { New-Field 'Level' $(if ($In.Volume -ge 0) { "$($In.Volume)%$(if ($In.Muted) { ', muted' })" }) }
         New-Field 'Access for apps' $(if ($Mic.Blocked) { $Mic.Blocked } else { 'Allowed' })
         New-Field 'In use now by' ($Mic.InUse -join ', ')
-        if ($Mic.Last) { New-Field 'Last used by' "$($Mic.Last.App), $($Mic.Last.Last.ToString('g'))" }
     )
     if (-not $Audio) { Add-Item 'Microphone' "Access for apps: $(if ($Mic.Blocked) { $Mic.Blocked } else { 'allowed' }) (level and mute could not be read)" $(if ($Mic.Blocked) { 'Warning' } else { 'Info' }) '' $Fields }
     elseif (-not $In) { Add-Item 'Microphone' 'None' 'Info' 'No microphone is turned on (a webcam or headset usually has one).' $Fields }
@@ -3555,7 +3615,6 @@ namespace FixUpAudio {
         foreach ($C in $Cameras) { New-Field 'Camera' "$($C.Name): $(switch ([int]$C.ConfigManagerErrorCode) { 0 { 'working' } 22 { 'turned off in Device Manager' } default { "problem (code $_)" } })" }
         New-Field 'Access for apps' $(if ($Cam.Blocked) { $Cam.Blocked } else { 'Allowed' })
         New-Field 'In use now by' ($Cam.InUse -join ', ')
-        if ($Cam.Last) { New-Field 'Last used by' "$($Cam.Last.App), $($Cam.Last.Last.ToString('g'))" }
     )
     if (-not $Cameras) { Add-Item 'Camera' 'None found' 'Info' 'A laptop camera that is missing may be turned off with a key (often F8 or F10 with a camera icon) or a slider over the lens.' $Fields }
     elseif (-not $Working) { Add-Item 'Camera' 'Not working' 'Warning' 'Turn the camera on in Device Manager (Cameras), or reinstall its driver from the computer maker.' $Fields }
