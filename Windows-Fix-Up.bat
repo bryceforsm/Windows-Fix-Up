@@ -120,12 +120,15 @@ exit /b %errorlevel%
     [switch]$All, # CAUTION: Overrides all parameters and enables them (except -ClearBrowserHistory, which must be chosen on its own)
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
+    # Opens only the System details window (no repairs), to look a computer over. Not an optional fix.
+    [Alias('Details')]
+    [switch]$DetailsOnly,
     [switch]$UseWindowsPowerShell # Always uses Windows PowerShell 5.1, even if PowerShell 7 is installed
 )
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.27.2'
+$ScriptVersion = '2026.12.27.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -434,8 +437,8 @@ function Get-PlannedSteps([string[]]$On) {
     return $Planned
 }
 #endregion
-# No switches (other than -UseWindowsPowerShell): open the GUI. Any other switch: run the repairs in the console.
-$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -ne 'UseWindowsPowerShell' }).Count -eq 0
+# No switches (other than -UseWindowsPowerShell and -Details): open the GUI. Any other switch: run the repairs in the console.
+$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly' }).Count -eq 0
 
 if ($GuiMode) {
 #region ================================ GUI ================================
@@ -478,6 +481,7 @@ function Start-Relaunch {
     param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell)
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
+    if ($DetailsOnly) { $RelaunchArgs += '-Details' }
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
     $Headless = if (-not $Elevate) { Get-HeadlessHost }
     if ($Headless) { $StartArgs.FilePath = $Headless; $StartArgs.ArgumentList = @('--headless', "`"$Exe`"") + $RelaunchArgs }
@@ -1269,6 +1273,8 @@ if (-not $Options) {
             <TextBlock x:Name="HeaderTitle" Grid.Row="0" Grid.Column="0" Text="Windows Fix-Up" FontFamily="{StaticResource HeadingFont}" FontSize="26" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
               <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12"><Run x:Name="VersionRun" Foreground="#DCEBFA"/><Hyperlink x:Name="RepoLink" NavigateUri="https://github.com/bryceforsm/Windows-Fix-Up" Foreground="#DCEBFA" ToolTip="Open the Windows Fix-Up page on GitHub">GitHub</Hyperlink></TextBlock>
+              <!-- Shown when GitHub has a newer release (see "Update notice") -->
+              <TextBlock x:Name="UpdateNotice" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12" Visibility="Collapsed"><Hyperlink x:Name="UpdateLink" Foreground="#FFE08A" FontWeight="SemiBold"><Run x:Name="UpdateRun"/></Hyperlink></TextBlock>
               <Border x:Name="EngineBadgeBox" VerticalAlignment="Center" CornerRadius="10" Background="#26FFFFFF" Padding="10,3">
                 <TextBlock x:Name="EngineBadge" Foreground="White" FontSize="11"/>
               </Border>
@@ -1602,7 +1608,47 @@ function Update-SystemSummary {
 $Window.Add_ContentRendered({
     # Background priority: after the first frame is on screen.
     [void]$Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{ try { Update-SystemSummary } catch { } })
+    Start-UpdateCheck
 })
+
+# --- Update notice ---
+# Once the window is up, GitHub is asked for the latest release (in the background, 15 seconds at most). If it is newer
+# than this copy, "Update available" appears next to the GitHub link and opens the release page. Nothing is
+# downloaded or installed, and when the computer is offline nothing shows.
+$Ui.UpdateLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePath 'explorer.exe' -ArgumentList $E.Uri.AbsoluteUri; $E.Handled = $true })
+function Start-UpdateCheck {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $Client = New-Object System.Net.WebClient
+        $Client.Headers['User-Agent'] = 'Windows-Fix-Up' # GitHub's API refuses requests without one
+        $Client.Headers['Accept'] = 'application/vnd.github+json'
+        $script:UpdateCheck = @{ Task = $Client.DownloadStringTaskAsync('https://api.github.com/repos/bryceforsm/Windows-Fix-Up/releases/latest'); Client = $Client; Until = (Get-Date).AddSeconds(15) }
+    } catch { return }
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $script:UpdateCheck.Timer = $Timer
+    $Timer.Add_Tick({ Receive-UpdateCheck })
+    $Timer.Start()
+}
+function Receive-UpdateCheck {
+    $Check = $script:UpdateCheck
+    if (-not $Check.Task.IsCompleted) {
+        if ((Get-Date) -gt $Check.Until) { $Check.Timer.Stop(); try { $Check.Client.CancelAsync() } catch { } }
+        return
+    }
+    $Check.Timer.Stop()
+    if ($Check.Task.Status -ne 'RanToCompletion') { return }
+    try {
+        $Release = $Check.Task.Result | ConvertFrom-Json
+        $Latest = [version]("$($Release.tag_name)" -replace '^v', '')
+        if ($Latest -le [version]$ScriptVersion) { return }
+        $Ui.UpdateRun.Text = 'Update available' # short: the title shares the line
+        $Page = if ("$($Release.html_url)" -like 'https://github.com/bryceforsm/Windows-Fix-Up/*') { "$($Release.html_url)" } else { 'https://github.com/bryceforsm/Windows-Fix-Up/releases/latest' }
+        $Ui.UpdateLink.NavigateUri = [uri]$Page
+        $Ui.UpdateLink.ToolTip = "Open the release page on GitHub to download Windows Fix-Up $Latest (this copy is $ScriptVersion)"
+        $Ui.UpdateNotice.Visibility = 'Visible'
+    } catch { }
+}
 
 $Ui.AlwaysRunsText.Text = 'Every run does standard checks and repairs, such as repairing system files and the Windows image, and lists what it found at the end.'
 $Ui.DefaultStepsLink.Add_Click({ Show-DefaultSteps })
@@ -3049,6 +3095,85 @@ Invoke-Check 'Drives' {
         Add-Item $Name "$(Format-Size $Free) free of $(Format-Size $Size) ($Pct%)" $Level $Detail $Fields -Usage @{ Size = $Size; Free = $Free }
     }
 }
+# What fills the Windows drive: the usual big items, biggest first, with what to do about each. Folders are counted
+# within 15 seconds in all; one still being counted when time runs out shows "at least". Files OneDrive keeps online
+# only take no space here and are not counted, and links into other folders are not followed.
+Invoke-Check 'What fills the Windows drive' {
+    $Clock = [Diagnostics.Stopwatch]::StartNew()
+    function Measure-Folder([string]$Path, [string]$Skip = '') {
+        $Total = [double]0; $Done = $true
+        $Stack = New-Object System.Collections.Stack
+        $Stack.Push((New-Object System.IO.DirectoryInfo $Path))
+        while ($Stack.Count) {
+            if ($Clock.Elapsed.TotalSeconds -gt 15) { $Done = $false; break }
+            $Dir = $Stack.Pop()
+            # Offline, RecallOnOpen, RecallOnDataAccess: kept online only.
+            try { foreach ($F in $Dir.GetFiles()) { if (-not ([int]$F.Attributes -band 0x441000)) { $Total += $F.Length } } } catch { }
+            try { foreach ($D in $Dir.GetDirectories()) { if (-not ([int]$D.Attributes -band 0x400) -and $D.FullName -ne $Skip) { $Stack.Push($D) } } } catch { }
+        }
+        @{ Bytes = $Total; Done = $Done }
+    }
+    $Found = New-Object System.Collections.Generic.List[object]
+    function Add-Size([string]$Name, [double]$Bytes, [bool]$Done, [string]$Hint) { if ($Bytes -ge 500MB) { $Found.Add(@{ Name = $Name; Bytes = $Bytes; Done = $Done; Hint = $Hint }) } }
+    $Root = "$env:SystemDrive\"
+    foreach ($F in @(@('hiberfil.sys', 'Hibernation file', 'Needed for hibernation and Fast Startup. "powercfg /h off" removes it, and turns both off.'),
+                     @('pagefile.sys', 'Page file', 'Windows manages its size: leave it.'))) {
+        $Item = New-Object System.IO.FileInfo (Join-Path $Root $F[0]) # (Get-Item cannot open a file Windows keeps in use)
+        if ($Item.Exists) { Add-Size $F[1] $Item.Length $true $F[2] }
+    }
+    $Temp = if ($UserProfile) { Join-Path $UserProfile 'AppData\Local\Temp' } else { '' }
+    $Folders = @(
+        , @("$env:windir\SoftwareDistribution\Download", 'Windows Update downloads', '"Clean up junk files" removes them.', '')
+        , @("$($env:SystemDrive)\Windows.old", 'Windows.old (the previous Windows)', 'Lets you go back to the previous Windows for 10 days after an upgrade. Disk Cleanup > Clean up system files > Previous Windows installation(s) removes it.', '')
+        , @("$($env:SystemDrive)\`$Recycle.Bin", 'Recycle Bin (all accounts)', 'Empty the Recycle Bin.', '')
+        , @("$env:windir\Temp", 'Windows temporary files', '"Clean up junk files" removes them.', '')
+    )
+    if ($UserProfile) {
+        $Folders += @(
+            , @($Temp, 'Your temporary files', '"Clean up junk files" removes them.', '')
+            , @((Join-Path $UserProfile 'Downloads'), 'Downloads', 'Files you downloaded: installers and old downloads can usually go.', '')
+            , @((Join-Path $UserProfile 'Desktop'), 'Desktop', 'Your files.', '')
+            , @((Join-Path $UserProfile 'Documents'), 'Documents', 'Your files.', '')
+            , @((Join-Path $UserProfile 'Pictures'), 'Pictures', 'Your files: move them to an external drive or cloud storage to free space.', '')
+            , @((Join-Path $UserProfile 'Videos'), 'Videos', 'Your files: videos are often the biggest; move them to an external drive.', '')
+            , @((Join-Path $UserProfile 'Music'), 'Music', 'Your files.', '')
+        )
+        foreach ($A in @(Get-ChildItem -LiteralPath "$UserHive\Software\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath).UserFolder } | Where-Object { $_ })) {
+            $Folders += , @($A, "OneDrive ($([IO.Path]::GetFileName($A)))", 'Files kept on this computer. In OneDrive, right-click a folder > Free up space to keep it online only.', '')
+        }
+        $Folders += , @((Join-Path $UserProfile 'AppData'), 'App data (programs'' settings and caches)', 'Browsers, games, Teams, Outlook and others keep caches here. Uninstall programs you no longer use; "Clean up junk files" clears browser caches.', $Temp)
+    }
+    foreach ($F in $Folders) {
+        if (-not $F[0] -or -not (Test-Path -LiteralPath $F[0])) { continue }
+        if ($F[3]) {
+            # App data: each program's folder on its own (Local\Google, Roaming\Discord, ...), so the total says which ones.
+            $Parts = @(foreach ($Sub in @(Get-ChildItem -LiteralPath $F[0] -Directory -Force -ErrorAction SilentlyContinue)) {
+                foreach ($D in @(Get-ChildItem -LiteralPath $Sub.FullName -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $F[3] -and -not ([int]$_.Attributes -band 0x400) })) {
+                    $Size = Measure-Folder $D.FullName
+                    @{ Name = "$($Sub.Name)\$($D.Name)"; Bytes = $Size.Bytes; Done = $Size.Done }
+                }
+            })
+            $Total = [double](($Parts | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum)
+            $Biggest = @($Parts | Where-Object { $_.Bytes -ge 500MB } | Sort-Object { $_.Bytes } -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Name) $(Format-Size $_.Bytes)" })
+            Add-Size $F[1] $Total (-not @($Parts | Where-Object { -not $_.Done }).Count) "$(if ($Biggest) { "Biggest: $($Biggest -join ', '). " })$($F[2])"
+            continue
+        }
+        $Size = Measure-Folder $F[0]
+        Add-Size $F[1] $Size.Bytes $Size.Done $F[2]
+    }
+    # Other accounts' folders, as one total, while time remains.
+    $Others = @(Get-ChildItem -LiteralPath "$($env:SystemDrive)\Users" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $UserProfile -and $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' -and -not ([int]$_.Attributes -band 0x400) })
+    $OtherBytes = 0.0; $OtherDone = $true
+    foreach ($O in $Others) { $Size = Measure-Folder $O.FullName; $OtherBytes += $Size.Bytes; if (-not $Size.Done) { $OtherDone = $false } }
+    Add-Size "Other accounts ($($Others.Count))" $OtherBytes $OtherDone 'Files of the other people who use this computer: delete accounts that are no longer used in Settings > Accounts > Other users.'
+    $Sorted = @($Found | Sort-Object { $_.Bytes } -Descending)
+    $Fields = @(foreach ($S in $Sorted) { New-Field $S.Name "$(if (-not $S.Done) { 'at least ' })$(Format-Size $S.Bytes): $($S.Hint)" })
+    $Volume = Get-Volume -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue
+    $Low = $Volume -and $Volume.Size -and ($Volume.SizeRemaining -lt 20GB -or $Volume.SizeRemaining / $Volume.Size -lt 0.15)
+    $Detail = 'Programs and Windows itself are not counted: Settings > System > Storage shows them, and Installed apps can be sorted by size.'
+    if (-not $Sorted) { Add-Item 'What fills the Windows drive' 'Nothing big among the usual places' 'Info' $Detail; return }
+    Add-Item 'What fills the Windows drive' (($Sorted | Select-Object -First 3 | ForEach-Object { "$($_.Name) $(Format-Size $_.Bytes)" }) -join ', ') $(if ($Low) { 'Note' } else { 'Info' }) $Detail $Fields
+}
 # Mapped network drives. Windows Fix-Up runs as administrator, and Windows keeps an administrator's drive mappings apart
 # from the signed-in user's, so the user's saved mappings (HKEY_USERS\<user>\Network) are read as well. Each share's
 # space is asked for with a time limit: an offline server would otherwise hold everything up.
@@ -3216,6 +3341,27 @@ Invoke-Check 'Devices' {
         Add-Item $Name "Code $Code`: $What" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager.'
     }
 }
+# Devices that dropped off by themselves: Windows logs a device that disappears without being ejected ("surprise
+# removed", event 1010) or that stopped answering ("reported to be failing", 1011). Only USB, HID and Bluetooth devices:
+# monitors disappear whenever they go to sleep, and network media players come and go.
+Invoke-Check 'Devices that dropped (7 days)' {
+    $Ev = @(Get-Events @{ LogName = 'Microsoft-Windows-Kernel-PnP/Device Management'; Id = 1010, 1011; StartTime = $Since7 } 5000 |
+        Where-Object { "$($_.Properties[0].Value)" -match '^(USB|HID|BTHENUM|BTHLE|BTHLEDEVICE|USBSTOR)\\' })
+    $Groups = @($Ev | Group-Object { "$($_.Properties[0].Value)" } | Where-Object { $_.Count -ge 3 -or @($_.Group | Where-Object Id -eq 1011).Count } | Sort-Object Count -Descending)
+    if (-not $Groups) { Add-Item 'Devices that dropped (7 days)' 'None' 'OK'; return }
+    $Failing = $false
+    $Fields = @(foreach ($G in $Groups | Select-Object -First 10) {
+        $Device = Get-PnpDevice -InstanceId $G.Name -ErrorAction SilentlyContinue
+        $Name = if ($G.Name -match 'VID_0000&PID_0') { 'Unknown USB device (did not answer)' } elseif ($Device.FriendlyName) { "$($Device.FriendlyName)" } else { $G.Name }
+        $Bad = @($G.Group | Where-Object Id -eq 1011).Count
+        if ($Bad) { $Failing = $true }
+        $Days = @($G.Group | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
+        New-Field $Name "$($G.Count) time(s) on $Days day(s)$(if ($Bad) { ", $Bad reported failing" }), last on $($G.Group[0].TimeCreated.ToString('g'))"
+    })
+    $Level = if ($Failing -or $Groups[0].Count -ge 10) { 'Warning' } else { 'Note' }
+    $Value = "$($Groups.Count) device(s); the most: $($Groups[0].Count) times"
+    Add-Item 'Devices that dropped (7 days)' $Value $Level ('Disconnected without being ejected: unplugged by hand, or dropped by itself. One that drops by itself: try another USB port (on the back of a desktop, not a hub or front panel) and another cable, turn off "Allow the computer to turn off this device to save power" for the USB hubs in Device Manager, and update the chipset driver from the computer maker. "Did not answer" means a device or cable that is failing.') $Fields
+}
 Invoke-Check 'Graphics' {
     foreach ($G in @(Get-CimInstance Win32_VideoController)) {
         $Date = $G.DriverDate
@@ -3228,6 +3374,195 @@ Invoke-Check 'Graphics' {
     }
 }
 
+# "The screen goes black for a second": Windows restarts a graphics driver that stopped responding (event 4101), and
+# Windows Error Reporting records it as a "live kernel event" 141 or 117 (a hang it recovered from).
+Invoke-Check 'Display driver resets (30 days)' {
+    $Tdr = @(Get-Events @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since30 } 500)
+    $Live = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $Since30 } 1000 |
+        Where-Object { "$($_.Properties[2].Value)" -eq 'LiveKernelEvent' -and "$($_.Properties[5].Value)" -in '141', '117' })
+    $Times = @(@($Tdr) + @($Live) | ForEach-Object TimeCreated | Sort-Object -Descending)
+    # The two often describe the same reset: count resets a minute apart once.
+    $Resets = @(); foreach ($T in $Times) { if (-not $Resets -or ($Resets[-1] - $T).TotalSeconds -gt 60) { $Resets += $T } }
+    if (-not $Resets) { Add-Item 'Display driver resets (30 days)' 'None' 'OK'; return }
+    $Days = @($Resets | ForEach-Object { $_.Date } | Select-Object -Unique).Count
+    Add-Item 'Display driver resets (30 days)' "$($Resets.Count) on $Days day(s), last on $($Resets[0].ToString('g'))" $(if ($Resets.Count -ge 3) { 'Warning' } else { 'Note' }) 'The graphics driver stopped responding and Windows restarted it: the screen goes black or freezes for a moment, and games or videos may crash. Install the newest graphics driver from Intel, AMD or NVIDIA (or the computer maker), check that the graphics card is not overheating (dust, fans), and on a desktop that the power supply is strong enough.'
+}
+# Sound, microphone and camera. The default speaker and microphone, their volume and mute come from Windows' Core Audio
+# (a little C#, the same calls the volume icon uses). Turned-off devices come from the audio device list in the
+# registry. Privacy settings that block camera or microphone, and which app uses them, are the signed-in person's.
+Invoke-Check 'Sound' {
+    $Audio = [bool]('FixUpAudio.Audio' -as [type])
+    if (-not $Audio) {
+        try {
+        Add-Type -ErrorAction Stop -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace FixUpAudio {
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {
+        [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore store);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        [PreserveSig] int GetState(out int state);
+    }
+    [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetAt(int index, out PropertyKey key);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PropertyKey { public Guid FormatId; public int PropertyId; }
+    [StructLayout(LayoutKind.Explicit)] struct PropVariant { [FieldOffset(0)] public short Type; [FieldOffset(8)] public IntPtr Pointer; }
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume {
+        [PreserveSig] int RegisterControlChangeNotify(IntPtr notify);
+        [PreserveSig] int UnregisterControlChangeNotify(IntPtr notify);
+        [PreserveSig] int GetChannelCount(out int count);
+        [PreserveSig] int SetMasterVolumeLevel(float level, ref Guid context);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid context);
+        [PreserveSig] int GetMasterVolumeLevel(out float level);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+        [PreserveSig] int SetChannelVolumeLevel(int channel, float level, ref Guid context);
+        [PreserveSig] int SetChannelVolumeLevelScalar(int channel, float level, ref Guid context);
+        [PreserveSig] int GetChannelVolumeLevel(int channel, out float level);
+        [PreserveSig] int GetChannelVolumeLevelScalar(int channel, out float level);
+        [PreserveSig] int SetMute(bool mute, ref Guid context);
+        [PreserveSig] int GetMute(out bool mute);
+    }
+    public class Endpoint { public string Id; public string Name; public int Volume = -1; public bool Muted; }
+    public static class Audio {
+        // flow: 0 output (speakers), 1 input (microphones); role 1: the default for music and videos.
+        public static Endpoint Default(int flow) {
+            IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            IMMDevice device;
+            if (devices.GetDefaultAudioEndpoint(flow, 1, out device) != 0 || device == null) return null;
+            Endpoint result = new Endpoint();
+            string id;
+            if (device.GetId(out id) == 0) result.Id = id;
+            IPropertyStore store;
+            if (device.OpenPropertyStore(0, out store) == 0) {
+                PropertyKey key = new PropertyKey { FormatId = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), PropertyId = 14 };
+                PropVariant value;
+                if (store.GetValue(ref key, out value) == 0 && value.Type == 31) result.Name = Marshal.PtrToStringUni(value.Pointer);
+            }
+            Guid iid = typeof(IAudioEndpointVolume).GUID;
+            object control;
+            if (device.Activate(ref iid, 23, IntPtr.Zero, out control) == 0) {
+                IAudioEndpointVolume volume = (IAudioEndpointVolume)control;
+                float level; bool muted;
+                if (volume.GetMasterVolumeLevelScalar(out level) == 0) result.Volume = (int)Math.Round(level * 100);
+                if (volume.GetMute(out muted) == 0) result.Muted = muted;
+            }
+            return result;
+        }
+    }
+}
+"@
+        $Audio = $true
+        } catch { } # compiling is blocked (some security programs and policies): the device list still works
+    }
+    $Boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $RunningPaths = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { Get-ProcessPath $_ } | Where-Object { $_ })
+    # The audio devices Windows knows (output: Render, input: Capture): state 1 on, 2 turned off, 4 not present, 8 unplugged.
+    function Get-AudioDevices([string]$Kind) {
+        foreach ($K in @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$Kind" -ErrorAction SilentlyContinue)) {
+            $State = [int](Get-ItemProperty -LiteralPath $K.PSPath).DeviceState
+            $Props = Get-ItemProperty -LiteralPath (Join-Path $K.PSPath 'Properties') -ErrorAction SilentlyContinue
+            $Name = "$($Props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2')"
+            $Card = "$($Props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6')"
+            [pscustomobject]@{ Name = $(if ($Card) { "$Name ($Card)" } else { $Name }); State = $State }
+        }
+    }
+    # Camera or microphone privacy: the policy, the switch for the whole device, the signed-in person's switch, and the
+    # one for desktop apps. And which app is using it now (started since the last restart and not yet stopped, and for a
+    # desktop app, that program running) or used it last.
+    function Get-Privacy([string]$Kind) {
+        $Policy = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' -ErrorAction SilentlyContinue).$(if ($Kind -eq 'webcam') { 'LetAppsAccessCamera' } else { 'LetAppsAccessMicrophone' })
+        $Store = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$Kind"
+        $Device = "$((Get-ItemProperty -LiteralPath "HKLM:\$Store" -ErrorAction SilentlyContinue).Value)"
+        $User = if ($UserHive) { "$((Get-ItemProperty -LiteralPath "$UserHive\$Store" -ErrorAction SilentlyContinue).Value)" } else { '' }
+        $Desktop = if ($UserHive) { "$((Get-ItemProperty -LiteralPath "$UserHive\$Store\NonPackaged" -ErrorAction SilentlyContinue).Value)" } else { '' }
+        $What = if ($Kind -eq 'webcam') { 'Camera' } else { 'Microphone' }
+        $Blocked = if ($Policy -eq 2) { 'turned off by an organization''s policy' }
+                   elseif ($Device -eq 'Deny') { "turned off for the whole computer (Settings > Privacy & security > $What > $What access)" }
+                   elseif ($User -eq 'Deny') { "turned off for apps (Settings > Privacy & security > $What > Let apps access your $($What.ToLower()))" }
+                   elseif ($Desktop -eq 'Deny') { "turned off for desktop programs such as Zoom and Teams (Settings > Privacy & security > $What > Let desktop apps access)" }
+                   else { '' }
+        $Uses = @(if ($UserHive) {
+            foreach ($K in @(Get-ChildItem -LiteralPath "$UserHive\$Store" -ErrorAction SilentlyContinue) + @(Get-ChildItem -LiteralPath "$UserHive\$Store\NonPackaged" -ErrorAction SilentlyContinue)) {
+                if ($K.PSChildName -eq 'NonPackaged') { continue }
+                $P = Get-ItemProperty -LiteralPath $K.PSPath
+                if (-not $P.LastUsedTimeStart) { continue }
+                $Path = if ($K.PSParentPath -like '*NonPackaged') { $K.PSChildName -replace '#', '\' } else { '' }
+                $App = if ($Path) { [IO.Path]::GetFileNameWithoutExtension($Path) } else { ($K.PSChildName -split '_')[0] }
+                $Start = [DateTime]::FromFileTime([long]$P.LastUsedTimeStart)
+                $Stop = if ($P.LastUsedTimeStop) { [DateTime]::FromFileTime([long]$P.LastUsedTimeStop) } else { $null }
+                $Now = -not $Stop -and $Start -gt $Boot -and (-not $Path -or $RunningPaths -contains $Path)
+                [pscustomobject]@{ App = $App; Now = [bool]$Now; Last = $(if ($Stop) { $Stop } else { $Start }) }
+            }
+        })
+        @{
+            Blocked = $Blocked
+            InUse = @($Uses | Where-Object Now | ForEach-Object App | Select-Object -Unique)
+            Last = @($Uses | Sort-Object Last -Descending | Select-Object -First 1)
+        }
+    }
+    $Service = Get-CimInstance Win32_Service -Filter "Name='Audiosrv'"
+    $ServiceOk = $Service.State -eq 'Running'
+
+    # Speakers and headphones.
+    $Out = if ($Audio) { try { [FixUpAudio.Audio]::Default(0) } catch { $null } } else { $null }
+    $Outputs = @(Get-AudioDevices 'Render')
+    $Off = @($Outputs | Where-Object State -eq 2 | ForEach-Object Name)
+    $Fields = @(
+        if ($Out) { New-Field 'Volume' $(if ($Out.Volume -ge 0) { "$($Out.Volume)%$(if ($Out.Muted) { ', muted' })" }) }
+        New-Field 'Other outputs' "$(@($Outputs | Where-Object { $_.State -eq 1 }).Count - [int][bool]$Out) more turned on"
+        if ($Off) { New-Field 'Turned off' ($Off -join '; ') }
+        New-Field 'Windows Audio service' "$($Service.State)"
+    )
+    if (-not $Audio) { Add-Item 'Sound output' "$(@($Outputs | Where-Object State -eq 1).Count) turned on (volume and mute could not be read)" 'Info' '' $Fields }
+    elseif (-not $ServiceOk) { Add-Item 'Sound output' 'Windows Audio is not running' 'Problem' 'Without the Windows Audio service there is no sound at all. The standard repairs start it; restarting the computer usually does too.' $Fields }
+    elseif (-not $Out) { Add-Item 'Sound output' 'No speakers or headphones' 'Problem' "No sound device is turned on.$(if ($Off) { ' Some are turned off: Settings > System > Sound > All sound devices.' } else { ' Check that speakers or headphones are plugged in, and the sound driver in Device Manager.' })" $Fields }
+    elseif ($Out.Muted -or $Out.Volume -eq 0) { Add-Item 'Sound output' "$($Out.Name): $(if ($Out.Muted) { 'muted' } else { 'volume 0' })" 'Warning' 'Nothing can be heard: unmute it or turn the volume up with the speaker icon by the clock (or the keyboard''s volume keys).' $Fields }
+    else { Add-Item 'Sound output' "$($Out.Name), volume $($Out.Volume)%" 'OK' 'If sound comes out of the wrong device, pick another with the speaker icon by the clock.' $Fields }
+
+    # Microphone.
+    $In = if ($Audio) { try { [FixUpAudio.Audio]::Default(1) } catch { $null } } else { $null }
+    $Mic = Get-Privacy 'microphone'
+    $Fields = @(
+        if ($In) { New-Field 'Level' $(if ($In.Volume -ge 0) { "$($In.Volume)%$(if ($In.Muted) { ', muted' })" }) }
+        New-Field 'Access for apps' $(if ($Mic.Blocked) { $Mic.Blocked } else { 'Allowed' })
+        New-Field 'In use now by' ($Mic.InUse -join ', ')
+        if ($Mic.Last) { New-Field 'Last used by' "$($Mic.Last.App), $($Mic.Last.Last.ToString('g'))" }
+    )
+    if (-not $Audio) { Add-Item 'Microphone' "Access for apps: $(if ($Mic.Blocked) { $Mic.Blocked } else { 'allowed' }) (level and mute could not be read)" $(if ($Mic.Blocked) { 'Warning' } else { 'Info' }) '' $Fields }
+    elseif (-not $In) { Add-Item 'Microphone' 'None' 'Info' 'No microphone is turned on (a webcam or headset usually has one).' $Fields }
+    elseif ($Mic.Blocked) { Add-Item 'Microphone' "$($In.Name): apps cannot use it" 'Warning' "Access is $($Mic.Blocked), so calls and recordings get no sound from it." $Fields }
+    elseif ($In.Muted -or $In.Volume -eq 0) { Add-Item 'Microphone' "$($In.Name): $(if ($In.Muted) { 'muted' } else { 'level 0' })" 'Warning' 'Others cannot hear you: Settings > System > Sound > the microphone > Input volume, and unmute it there.' $Fields }
+    else { Add-Item 'Microphone' "$($In.Name), level $($In.Volume)%" 'OK' '' $Fields }
+
+    # Camera.
+    $Cameras = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -in 'Camera', 'Image' -and $_.Name -notmatch 'scanner|printer' })
+    $Cam = Get-Privacy 'webcam'
+    $Working = @($Cameras | Where-Object { -not $_.ConfigManagerErrorCode })
+    $Fields = @(
+        foreach ($C in $Cameras) { New-Field 'Camera' "$($C.Name): $(switch ([int]$C.ConfigManagerErrorCode) { 0 { 'working' } 22 { 'turned off in Device Manager' } default { "problem (code $_)" } })" }
+        New-Field 'Access for apps' $(if ($Cam.Blocked) { $Cam.Blocked } else { 'Allowed' })
+        New-Field 'In use now by' ($Cam.InUse -join ', ')
+        if ($Cam.Last) { New-Field 'Last used by' "$($Cam.Last.App), $($Cam.Last.Last.ToString('g'))" }
+    )
+    if (-not $Cameras) { Add-Item 'Camera' 'None found' 'Info' 'A laptop camera that is missing may be turned off with a key (often F8 or F10 with a camera icon) or a slider over the lens.' $Fields }
+    elseif (-not $Working) { Add-Item 'Camera' 'Not working' 'Warning' 'Turn the camera on in Device Manager (Cameras), or reinstall its driver from the computer maker.' $Fields }
+    elseif ($Cam.Blocked) { Add-Item 'Camera' 'Apps cannot use it' 'Warning' "Access is $($Cam.Blocked)." $Fields }
+    elseif ($Cam.InUse) { Add-Item 'Camera' "In use by $($Cam.InUse -join ', ')" 'Info' 'Most cameras work for one app at a time: close the other app if another one shows a black picture.' $Fields }
+    else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields }
+}
 Invoke-Check 'Displays' {
     $Makers = @{ ACR = 'Acer'; AOC = 'AOC'; APP = 'Apple'; AUS = 'ASUS'; BNQ = 'BenQ'; DEL = 'Dell'; GSM = 'LG'; HWP = 'HP'; LEN = 'Lenovo'; MSI = 'MSI'; PHL = 'Philips'; SAM = 'Samsung'; SNY = 'Sony'; VSC = 'ViewSonic'; GBT = 'Gigabyte'; HPN = 'HP'; IVM = 'iiyama'; NEC = 'NEC'; MEI = 'Panasonic'; SHP = 'Sharp'; TCL = 'TCL'; HSD = 'HannStar' }
     $Links = @{}; foreach ($Pair in @{ 0 = 'VGA'; 4 = 'DVI'; 5 = 'HDMI'; 6 = 'built in'; 10 = 'DisplayPort'; 11 = 'built in'; 13 = 'built in'; 15 = 'wireless'; 16 = 'wireless'; 2147483648 = 'built in' }.GetEnumerator()) { $Links[[long]$Pair.Key] = $Pair.Value }
@@ -3321,15 +3656,110 @@ Invoke-Check 'Network adapters' {
         Add-Item $A.Name "$($A.InterfaceDescription), not connected" 'Info' '' -Fields @((New-Field 'MAC address' $A.MacAddress))
     }
 }
+# Wi-Fi quality: signal, band, standard and speed from "netsh wlan show interfaces". Its labels are translated, so the
+# values are recognized by their form (87%, 5 GHz, 802.11ax) and only SSID, channel and the speeds need English labels.
+# A drop is a disconnect (WLAN event 8003) followed by connecting again (8001) within 5 minutes, not around sleep,
+# resume or shutdown: what people notice as "the Wi-Fi keeps dropping".
+Invoke-Check 'Wi-Fi' {
+    $Pairs = @(foreach ($L in @(& netsh.exe wlan show interfaces 2>$null)) { if ($L -match '^\s*(\S.*?)\s+:\s(.*)$') { @{ Label = $Matches[1]; Value = $Matches[2].Trim() } } })
+    function Get-Pair([string]$Pattern, [switch]$ByLabel) { "$((@($Pairs | Where-Object { if ($ByLabel) { $_.Label -match $Pattern } else { $_.Value -match $Pattern } }) | Select-Object -First 1).Value)" }
+    $Signal = Get-Pair '^\d{1,3}\s?%$'
+    $Wlan = Get-Events @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8001, 8002, 8003; StartTime = $Since7 } 5000
+    if (-not $Signal -and -not $Wlan) { return } # no Wi-Fi in use: the adapter list covers it
+    $Quiet = @(Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power', 'Microsoft-Windows-Kernel-General'; Id = 42, 107, 109, 12, 13; StartTime = $Since7 } 2000 | ForEach-Object TimeCreated)
+    $Ups = @($Wlan | Where-Object Id -eq 8001 | ForEach-Object TimeCreated)
+    $Drops = @($Wlan | Where-Object Id -eq 8003 | Where-Object {
+        $T = $_.TimeCreated
+        @($Ups | Where-Object { $_ -gt $T -and $_ -le $T.AddMinutes(5) }).Count -and -not @($Quiet | Where-Object { [Math]::Abs(($_ - $T).TotalMinutes) -le 3 }).Count
+    })
+    $Failed = @($Wlan | Where-Object Id -eq 8002).Count
+    $Radio = Get-Pair '^802\.11\S*$'
+    $Standard = switch -Regex ($Radio) { 'be$' { 'Wi-Fi 7' } 'ax$' { 'Wi-Fi 6' } 'ac$' { 'Wi-Fi 5' } 'n$' { 'Wi-Fi 4' } default { '' } }
+    $Band = Get-Pair '^\d+(\.\d+)?\s?GHz$'
+    $Speed = Get-Pair '^Receive rate' -ByLabel
+    $Pct = if ($Signal) { [int]($Signal -replace '\D', '') } else { -1 }
+    $Fields = @(
+        New-Field 'Network' (Get-Pair '^SSID$' -ByLabel)
+        New-Field 'Signal' $Signal
+        New-Field 'Band' $Band
+        New-Field 'Standard' $(if ($Radio) { "$(if ($Standard) { "$Standard " })($Radio)" })
+        New-Field 'Channel' (Get-Pair '^Channel$' -ByLabel)
+        New-Field 'Speed' $(if ($Speed) { "$Speed Mbps receive, $(Get-Pair '^Transmit rate' -ByLabel) Mbps send" })
+        New-Field 'Drops (7 days)' "$($Drops.Count)$(if ($Drops) { ", last on $($Drops[0].TimeCreated.ToString('g'))" })"
+        New-Field 'Failed to connect (7 days)' $(if ($Failed) { "$Failed" })
+    )
+    $Value = if ($Signal) { "Signal $Signal$(if ($Band) { ", $Band" })$(if ($Speed) { ", $Speed Mbps" })$(if ($Drops) { ", dropped $($Drops.Count) time(s) in 7 days" })" } else { "Not connected now; dropped $($Drops.Count) time(s) in 7 days" }
+    $Level = if (($Pct -ge 0 -and $Pct -lt 40) -or $Drops.Count -ge 10) { 'Warning' } elseif (($Pct -ge 0 -and $Pct -lt 60) -or $Drops.Count -ge 3) { 'Note' } else { 'OK' }
+    $Detail = @(
+        if ($Pct -ge 0 -and $Pct -lt 60) { 'The signal is weak: move closer to the router, away from walls, metal and microwaves, or add a mesh point or repeater.' }
+        if ($Drops.Count -ge 3) { 'The connection keeps dropping and coming back: restart the router, update the Wi-Fi driver from the computer maker, and turn off "Allow the computer to turn off this device to save power" for the Wi-Fi adapter in Device Manager.' }
+        if ($Band -match '^2\.4' -and $Level -ne 'OK') { '2.4 GHz reaches farther but is slower and more crowded: if the router offers 5 GHz, try it.' }
+    ) -join ' '
+    Add-Item 'Wi-Fi' $Value $Level $Detail $Fields
+}
+# The internet, step by step: the first step that fails says where the problem is: no network, the router, DNS
+# (turning names into addresses), the internet itself, or secure (HTTPS) connections. A router that does not answer a
+# ping is only noted (many never do), and a DNS failure is tried again with a public DNS server to tell the two apart.
 Invoke-Check 'Internet' {
-    try {
-        $R = Invoke-WebRequest -Uri 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 8
-        if ("$($R.Content)".Trim() -eq 'Microsoft Connect Test') { Add-Item 'Internet' 'Connected' 'OK' }
-        else { Add-Item 'Internet' 'Unexpected answer' 'Warning' 'Something is in the way: a Wi-Fi sign-in page (hotels, guest networks), a filter or a proxy.' }
-    } catch { Add-Item 'Internet' 'Not reachable' 'Problem' "Windows' own connection test failed ($($_.Exception.Message)). Updates, the Store and activation need the internet." }
+    $Steps = New-Object System.Collections.Generic.List[object]
+    function Add-Step([string]$Name, [bool]$Ok, [string]$Text) { $Steps.Add(@{ Name = $Name; Ok = $Ok; Text = $Text }) }
+    function Test-Tcp([string]$Address, [int]$Port) {
+        $Client = New-Object System.Net.Sockets.TcpClient
+        try { $Task = $Client.ConnectAsync($Address, $Port); return ($Task.Wait(3000) -and $Client.Connected) } catch { return $false } finally { $Client.Close() }
+    }
+    $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' -and $_.IPv4DefaultGateway })
+    $Gateway = "$(@($Up | ForEach-Object { $_.IPv4DefaultGateway.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' })[0])"
+    $Fail = $null; $Hint = ''
+    if (-not $Up) { $Fail = 'Network'; Add-Step 'Network' $false 'No connected adapter leads to the internet (no gateway)'; $Hint = 'Check the cable or Wi-Fi, and that airplane mode is off.' }
+    else {
+        Add-Step 'Network' $true "$(($Up | ForEach-Object InterfaceAlias) -join ', ')"
+        try { $Reply = (New-Object System.Net.NetworkInformation.Ping).Send($Gateway, 1500) } catch { $Reply = $null }
+        Add-Step "Router ($Gateway)" $true $(if ($Reply.Status -eq 'Success') { "answers in $($Reply.RoundtripTime) ms" } else { 'does not answer a ping (many routers never do)' })
+        $Dns = $null
+        try { $Dns = @(Resolve-DnsName -Name 'www.msftconnecttest.com' -Type A -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress }) } catch { }
+        if ($Dns) { Add-Step 'DNS (names to addresses)' $true "works ($($Dns[0].IPAddress))" }
+        else {
+            $Public = $false
+            try { $Public = [bool](Resolve-DnsName -Name 'www.msftconnecttest.com' -Type A -DnsOnly -Server 1.1.1.1 -QuickTimeout -ErrorAction Stop) } catch { }
+            $Fail = 'DNS'
+            Add-Step 'DNS (names to addresses)' $false $(if ($Public) { 'the DNS servers this computer uses do not answer; a public one does' } else { 'no DNS server answers' })
+            $Hint = if ($Public) { 'Restart the router; if that does not help, set DNS to automatic (DHCP) in the adapter settings, or remove a DNS address set by hand or by a VPN.' } else { 'Restart the router. A VPN or security program that filters DNS can also cause this.' }
+        }
+        if (-not $Fail) {
+            $ByAddress = Test-Tcp '1.1.1.1' 443
+            try {
+                $R = Invoke-WebRequest -Uri 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 8
+                if ("$($R.Content)".Trim() -eq 'Microsoft Connect Test') { Add-Step 'Internet' $true "reachable$(if (-not $ByAddress) { ' (a direct connection by address is blocked: a proxy or firewall is in between)' })" }
+                else { $Fail = 'Sign-in page'; Add-Step 'Internet' $false 'something answers in its place: a Wi-Fi sign-in page, a filter or a proxy'; $Hint = 'Open a browser: a hotel, guest or public Wi-Fi shows its sign-in page there.' }
+            } catch {
+                $Fail = 'Internet'
+                Add-Step 'Internet' $false "not reachable ($($_.Exception.Message))"
+                $Hint = if ($ByAddress) { 'Addresses on the internet can be reached, but web requests fail: a proxy (see below), a security program or a firewall rule is blocking them.' } else { 'The router has no internet: restart the modem and router, and check for an outage with the internet provider.' }
+            }
+        }
+        if (-not $Fail) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            try { [void](Invoke-WebRequest -Uri 'https://www.microsoft.com/' -Method Head -UseBasicParsing -TimeoutSec 8); Add-Step 'Secure sites (HTTPS)' $true 'work' }
+            catch {
+                $Message = $_.Exception.Message
+                if ($_.Exception.Response) { Add-Step 'Secure sites (HTTPS)' $true 'work' } # the server answered (any status): the secure connection itself worked
+                else {
+                    $Fail = 'HTTPS'
+                    Add-Step 'Secure sites (HTTPS)' $false "fail ($Message)"
+                    $Hint = 'Plain web pages load but secure ones fail: usually a wrong clock (see Clock), or a security program or proxy that inspects secure connections.'
+                }
+            }
+        }
+    }
+    $Fields = @(foreach ($S in $Steps) { New-Field $S.Name "$(if ($S.Ok) { 'OK' } else { 'FAILED' }): $($S.Text)" })
+    if (-not $Fail) { Add-Item 'Internet' 'Connected' 'OK' '' $Fields }
+    elseif ($Fail -eq 'Sign-in page') { Add-Item 'Internet' 'Blocked by a sign-in page or filter' 'Warning' $Hint $Fields }
+    else { Add-Item 'Internet' "Not working: stops at $Fail" 'Problem' "$Hint Updates, the Store and activation need the internet." $Fields }
 }
 Invoke-Check 'Proxy' {
-    $User = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    # The signed-in person's settings (these details run as administrator, whose own settings are someone else's).
+    $Settings = if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Internet Settings" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' }
+    $User = Get-ItemProperty -LiteralPath $Settings -ErrorAction SilentlyContinue
     $Set = @()
     if ($User.ProxyEnable -eq 1 -and $User.ProxyServer) { $Set += "proxy $($User.ProxyServer)" }
     if ($User.AutoConfigURL) { $Set += "setup script $($User.AutoConfigURL)" }
@@ -3473,6 +3903,27 @@ Invoke-Check 'Microsoft Defender' {
         $Age = [int]$Mp.AntivirusSignatureAge
         Add-Item 'Microsoft Defender' "Real-time protection on; definitions $Age day(s) old" $(if ($Age -gt 7) { 'Warning' } else { 'OK' }) $(if ($Age -gt 7) { 'Defender is not getting new definitions, which often means Windows Update is not working.' } else { '' })
     } elseif ($Mp) { Add-Item 'Microsoft Defender' 'Real-time protection off' 'Info' 'Normal when another antivirus is active.' }
+}
+# What Microsoft Defender found in the last 30 days and what became of it. Only Defender's own findings: another
+# antivirus keeps its own list.
+Invoke-Check 'Threats found (30 days)' {
+    if (-not (Get-Command Get-MpThreatDetection -ErrorAction SilentlyContinue)) { return }
+    $Found = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $Since30 } | Sort-Object InitialDetectionTime -Descending)
+    if (-not $Found) { Add-Item 'Threats found (30 days)' 'None' 'OK'; return }
+    $Threats = @{}; foreach ($T in @(Get-MpThreat -ErrorAction SilentlyContinue)) { $Threats["$($T.ThreatID)"] = $T }
+    $Status = @{ 0 = 'status unknown'; 1 = 'found, not dealt with yet'; 2 = 'cleaned'; 3 = 'quarantined'; 4 = 'removed'; 5 = 'allowed (by someone)'; 6 = 'blocked'
+                 102 = 'quarantine failed'; 103 = 'removal failed'; 104 = 'allowing failed'; 105 = 'abandoned'; 107 = 'blocking failed' }
+    # Still a threat: Defender's own "active" flag when it has one (a failed action on something that is gone is
+    # history), otherwise the status: found and not dealt with, abandoned, or an action that failed.
+    function Test-Open($D) { $T = $Threats["$($D.ThreatID)"]; if ($T) { [bool]$T.IsActive } else { [int]$D.ThreatStatusID -in 0, 1, 105 -or [int]$D.ThreatStatusID -ge 102 } }
+    $Open = @($Found | Where-Object { Test-Open $_ })
+    $Fields = @(foreach ($D in $Found | Select-Object -First 10) {
+        $T = $Threats["$($D.ThreatID)"]
+        $Where = "$(@($D.Resources)[0])" -replace '^\w+:_', ''
+        New-Field $(if ($T.ThreatName) { "$($T.ThreatName)" } else { "Threat $($D.ThreatID)" }) "$($Status[[int]$D.ThreatStatusID])$(if ((-not (Test-Open $D)) -and ([int]$D.ThreatStatusID -in 0, 1, 105 -or [int]$D.ThreatStatusID -ge 102)) { ' (no longer active)' }), $($D.InitialDetectionTime.ToString('g'))$(if ($Where) { ", in $Where" })$(if ($D.ProcessName -and $D.ProcessName -ne 'Unknown') { ", by $($D.ProcessName)" })"
+    })
+    if ($Open) { Add-Item 'Threats found (30 days)' "$($Found.Count), $($Open.Count) not dealt with" 'Warning' 'Open Windows Security > Virus & threat protection > Protection history and choose what to do with each (remove it, unless you know it is safe), then run a full scan.' $Fields }
+    else { Add-Item 'Threats found (30 days)' "$($Found.Count), all dealt with" 'Note' 'Defender removed or quarantined these. If the same one keeps coming back, something on the computer brings it back: run a full scan, or Microsoft Defender Offline scan.' $Fields }
 }
 Invoke-Check 'Firewall' {
     $Off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object Name)
@@ -3621,6 +4072,47 @@ Invoke-Check 'Remote access programs' {
         $(if ($Managed) { ' This computer is managed by an organization, which often uses such a program.' })
     $Level = if (@($Found | Where-Object Running).Count -and -not $Managed) { 'Warning' } else { 'Note' }
     Add-Item 'Remote access programs' $Names $Level $Detail $Fields
+}
+# Scheduled tasks that look like adware or malware coming back: hidden or encoded PowerShell, script hosts running
+# scripts from outside Windows and Program Files, a DLL run from a user folder, or an unsigned program in a user or
+# temporary folder. Signed programs in user folders (OneDrive, Teams, many updaters) are normal and left out. Tasks
+# whose program no longer exists are leftovers of uninstalled programs: harmless, but listed.
+Invoke-Check 'Scheduled tasks' {
+    $Safe = '^(?i)(' + ((@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\\'
+    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\|^[a-z]:\\ProgramData\\[^\\]+\.(exe|dll|vbs|js|ps1|bat|cmd)$'
+    $Signed = @{}
+    $Odd = New-Object System.Collections.Generic.List[object]; $Missing = New-Object System.Collections.Generic.List[object]
+    $All = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Disabled' })
+    foreach ($T in $All) {
+        foreach ($A in @($T.Actions | Where-Object { $_.Execute })) {
+            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Execute)".Trim().Trim('"'))
+            $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
+            $File = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
+            # The script or DLL it runs, when it is a file.
+            $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
+            $Why = ''
+            if ($File -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
+            elseif ($File -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
+            elseif ($File -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $File" }
+            elseif ($File -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
+            elseif ($File -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
+            elseif ($Exe -match '^[a-zA-Z]:\\' -and $Exe -match $UserPlace -and (Test-Path -LiteralPath $Exe)) {
+                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -FilePath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
+                if (-not $Signed[$Exe]) { $Why = 'runs an unsigned program from a user or temporary folder' }
+            }
+            $Name = "$($T.TaskPath)$($T.TaskName)"
+            $Command = "$Exe $Arguments".Trim(); if ($Command.Length -gt 180) { $Command = $Command.Substring(0, 180) + '...' }
+            if ($Why) { $Odd.Add((New-Field $Name "$Why`: $Command")) }
+            elseif ($T.TaskPath -notlike '\Microsoft\*' -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Missing.Add((New-Field $Name "program missing: $Exe")) }
+        }
+    }
+    $Fields = [object[]]$Odd.ToArray() + [object[]]@($Missing.ToArray() | Select-Object -First 10)
+    if ($Odd.Count) {
+        $Managed = (Get-Management).Managed
+        Add-Item 'Scheduled tasks' "$($Odd.Count) look suspicious (of $($All.Count))" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like these to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields
+    } elseif ($Missing.Count) {
+        Add-Item 'Scheduled tasks' "None look suspicious; $($Missing.Count) left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields
+    } else { Add-Item 'Scheduled tasks' "None look suspicious (of $($All.Count))" 'OK' }
 }
 # Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
 # and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
@@ -4459,7 +4951,8 @@ function Show-SystemDetails {
 </Window>
 '@
     $Details = New-ThemedWindow $DetailsXaml
-    $Details.Owner = $Window
+    # With -Details the main window is never shown, and a window that has not been shown cannot own another.
+    if ($Window.IsVisible) { $Details.Owner = $Window } else { $Details.WindowStartupLocation = 'CenterScreen' }
     $Details.Icon = $Window.Icon
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
     foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsProgress', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
@@ -4478,15 +4971,22 @@ function Show-SystemDetails {
     $script:Det.DetailsSave.Add_Click({
         $Dialog = New-Object Microsoft.Win32.SaveFileDialog
         $Dialog.FileName = "System-details_$($env:COMPUTERNAME)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
-        $Dialog.Filter = 'Text file (*.txt)|*.txt'
+        $Dialog.Filter = 'Text file (*.txt)|*.txt|Web page (*.html)|*.html'
         $Dialog.InitialDirectory = [Environment]::GetFolderPath('Desktop')
         if ($Dialog.ShowDialog($script:Det.Window)) {
-            [IO.File]::WriteAllText($Dialog.FileName, (Get-DetailReport), (New-Object Text.UTF8Encoding $true))
+            $Report = if ([IO.Path]::GetExtension($Dialog.FileName) -in '.html', '.htm') { Get-DetailHtmlReport } else { Get-DetailReport }
+            [IO.File]::WriteAllText($Dialog.FileName, $Report, (New-Object Text.UTF8Encoding $true))
             $script:Det.DetailsStatus.Text = "Saved to $($Dialog.FileName)"
         }
     })
     $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
     $Details.Add_Closed({ Stop-DetailCollection })
+    if ($DetailsOnly -and -not $Window.IsVisible) {
+        # -Details: this is the only window, and closing it ends Windows Fix-Up.
+        $Details.Add_ContentRendered({ Start-DetailCollection })
+        [void]$Details.ShowDialog()
+        return
+    }
     $Details.Show()
     Start-DetailCollection
 }
@@ -5506,6 +6006,62 @@ function Get-DetailReport {
     $Lines.Add('[x] problem  [!] warning  [i] note  [+] OK  [-] information')
     return ($Lines -join "`r`n")
 }
+
+# The same report as a web page that opens in any browser: Worth a look first, a link to each section, every item with
+# its mark, fields and explanation, and drive space as a bar. One file, no scripts, nothing loaded from the internet;
+# it prints well too. Like the text report, it never contains a recovery key or the product key.
+function Get-DetailHtmlReport {
+    function Get-HtmlText([string]$Text) { [System.Net.WebUtility]::HtmlEncode($Text) }
+    $Words = @{ Problem = 'Problem'; Warning = 'Warning'; Note = 'Note'; OK = 'OK'; Info = 'Info' }
+    function Get-ItemHtml($I) {
+        $Look = $DetailLook[$I.Level]
+        $Parts = New-Object System.Collections.Generic.List[string]
+        $Parts.Add("<div class=`"item $($I.Level.ToLower())`"><span class=`"mark`" style=`"background:$($Look.Color)`">$($Words[$I.Level])</span><div class=`"body`"><div class=`"line`"><b>$(Get-HtmlText $I.Name)</b> <span class=`"value`">$(Get-HtmlText $I.Value)</span></div>")
+        if ($I.Usage -and $I.Usage.Size) {
+            $Used = [Math]::Round(100 * ([double]$I.Usage.Size - [double]$I.Usage.Free) / [double]$I.Usage.Size)
+            $Parts.Add("<div class=`"bar`"><div style=`"width:$([Math]::Max(0, [Math]::Min(100, $Used)))%;background:$(if ($I.Level -in 'Problem', 'Warning') { '#B42318' } elseif ($I.Level -eq 'Note') { '#B54708' } else { '#0067C0' })`"></div></div>")
+        }
+        $Fields = @($I.Fields)
+        if ($Fields) {
+            $Parts.Add('<table class="fields">')
+            foreach ($F in $Fields) { $Parts.Add("<tr><th>$(Get-HtmlText $F.Label)</th><td>$(Get-HtmlText $F.Value)</td></tr>") }
+            $Parts.Add('</table>')
+        }
+        if ($I.Detail) { $Parts.Add("<div class=`"detail`">$(Get-HtmlText $I.Detail)</div>") }
+        $Parts.Add('</div></div>')
+        return ($Parts -join '')
+    }
+    $Sections = [ordered]@{}
+    foreach ($I in $script:Det.Items) { if (-not $Sections.Contains($I.Section)) { $Sections[$I.Section] = New-Object System.Collections.Generic.List[object] }; $Sections[$I.Section].Add($I) }
+    $Attention = @($script:Det.Items | Where-Object { $_.Level -in 'Problem', 'Warning' } | Sort-Object { if ($_.Level -eq 'Problem') { 0 } else { 1 } })
+    $Title = "System details for $env:COMPUTERNAME"
+    $Html = New-Object System.Collections.Generic.List[string]
+    $Html.Add("<!DOCTYPE html><html lang=`"en`"><head><meta charset=`"utf-8`"><meta name=`"viewport`" content=`"width=device-width, initial-scale=1`"><title>$(Get-HtmlText $Title)</title><style>")
+    $Html.Add('body{font-family:"Segoe UI",system-ui,sans-serif;font-size:14px;color:#1F2328;background:#F1F4F8;margin:0;padding:24px}main{max-width:980px;margin:0 auto}')
+    $Html.Add('h1{font-size:22px;margin:0 0 2px}h2{font-size:16px;margin:0 0 8px}.sub{color:#4B5563;margin-bottom:12px}.card{background:#fff;border:1px solid #E1E5EB;border-radius:10px;padding:14px 18px;margin-bottom:12px}')
+    $Html.Add('nav a{display:inline-block;background:#F1F2F4;border-radius:11px;padding:2px 10px;margin:0 6px 6px 0;color:#374151;text-decoration:none;font-size:12px}nav a:hover{background:#E8F1FB}')
+    $Html.Add('.item{display:flex;gap:10px;padding:6px 0;border-top:1px solid #F1F2F4}.item:first-of-type{border-top:0}.mark{flex:0 0 64px;height:18px;line-height:18px;border-radius:9px;color:#fff;font-size:11px;text-align:center;margin-top:1px}')
+    $Html.Add('.body{flex:1;min-width:0}.problem .value,.warning .value{font-weight:600}.problem .value{color:#B42318}.warning .value{color:#B54708}.detail{color:#6B7280;font-size:12px;margin-top:2px}')
+    $Html.Add('.fields{border-collapse:collapse;margin-top:3px;font-size:13px}.fields th{text-align:left;font-weight:normal;color:#6B7280;padding:1px 14px 1px 0;vertical-align:top;white-space:nowrap}.fields td{padding:1px 0;word-break:break-word}')
+    $Html.Add('.bar{height:10px;max-width:560px;background:#E5E7EB;border-radius:5px;overflow:hidden;margin-top:4px}.bar div{height:100%}.foot{color:#6B7280;font-size:12px}')
+    $Html.Add('@media print{body{background:#fff;padding:0}.card{break-inside:avoid;border-color:#ccc}nav{display:none}.mark{-webkit-print-color-adjust:exact;print-color-adjust:exact}}')
+    $Html.Add('</style></head><body><main>')
+    $Html.Add("<div class=`"card`"><h1>$(Get-HtmlText $Title)</h1><div class=`"sub`">Windows Fix-Up $(Get-HtmlText $ScriptVersion), $(Get-HtmlText (Get-Date).ToString('f')). Read-only: nothing was changed.</div><nav>")
+    $Index = 0
+    foreach ($Name in $Sections.Keys) { $Index++; $Html.Add("<a href=`"#s$Index`">$(Get-HtmlText $Name)</a>") }
+    $Html.Add('</nav>')
+    if ($Attention) { $Html.Add('<h2 style="margin-top:8px">Worth a look</h2>'); foreach ($I in $Attention) { $Html.Add((Get-ItemHtml $I)) } }
+    $Html.Add('</div>')
+    $Index = 0
+    foreach ($Name in $Sections.Keys) {
+        $Index++
+        $Html.Add("<section class=`"card`" id=`"s$Index`"><h2>$(Get-HtmlText $Name)</h2>")
+        foreach ($I in $Sections[$Name]) { $Html.Add((Get-ItemHtml $I)) }
+        $Html.Add('</section>')
+    }
+    $Html.Add('<p class="foot">This report includes the computer name, serial number, accounts and network details: share it only with someone you trust.</p></main></body></html>')
+    return ($Html -join "`n")
+}
 $Ui.DetailsButton.Add_Click({ Show-SystemDetails })
 $Ui.HistoryButton.Add_Click({ Show-RunHistory })
 $Ui.PickStepsButton.Add_Click({ Show-StepPicker })
@@ -5525,7 +6081,7 @@ $Window.Add_Closing({
     $PollTimer.Stop()
 })
 
-[void]$Window.ShowDialog()
+if ($DetailsOnly) { Show-SystemDetails } else { [void]$Window.ShowDialog() }
 [void][FixUpGui.Native]::SetThreadExecutionState($ES_CONTINUOUS)
 exit
 #endregion =============================== GUI ===============================
