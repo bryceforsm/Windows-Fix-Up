@@ -4,8 +4,9 @@ Users download the newest **GitHub Release** (the README links to `releases/late
 
 ## Every day
 
+- Changes reach `main` through pull requests: the `Protect main` ruleset on GitHub blocks direct pushes, force pushes and deleting `main`. Work on a branch, push it, open a pull request, and merge it once the **Checks** pass.
 - Enable the hooks once per clone: `git config core.hooksPath .githooks`. The pre-commit hook gives each commit that changes `src\Windows-Fix-Up.ps1` a new version (`year.month.day.revision`) and rebuilds `Windows-Fix-Up.bat`.
-- Every push to `main`, and every pull request, runs the **Checks** workflow (`tools\Test-WindowsFixUp.ps1`):
+- Every pull request, and every change merged into `main`, runs the **Checks** workflow (`tools\Test-WindowsFixUp.ps1`):
   - every script parses in PowerShell 7 and Windows PowerShell 5.1;
   - `src` and `tools` are plain ASCII;
   - `Windows-Fix-Up.bat` matches the source.
@@ -14,7 +15,7 @@ Users download the newest **GitHub Release** (the README links to `releases/late
 
 ## Making a release
 
-1. Make sure `main` has what you want to release, is pushed, and the **Checks** workflow passed on GitHub.
+1. Merge what you want to release into `main` on GitHub, check that the **Checks** workflow passed, then update your copy: `git switch main` and `git pull`.
 2. Try it: run the GUI from `Windows-Fix-Up.bat` on a test computer, or at least start it and open **System details** and **Choose steps**.
 3. Run `.\tools\New-Release.ps1 -DryRun`. It checks that:
    - you are on `main`;
@@ -35,7 +36,7 @@ A version can only be released once. The version changes only when `src\Windows-
 
 ## If something goes wrong
 
-- **The Release workflow failed:** the run's log says why. Fix it on `main`; the fix gets a new version, so release that one. Delete the failed tag first:
+- **The Release workflow failed:** the run's log says why. Fix it in a pull request; the fix gets a new version, so release that one once it is merged. Delete the failed tag first:
   - `git push origin :refs/tags/v<version>`
   - `git tag -d v<version>`
 - **A release has a serious problem:** in the GitHub release page, either:

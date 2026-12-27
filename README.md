@@ -70,10 +70,10 @@ Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if 
 **To change it, edit [`src/Windows-Fix-Up.ps1`](src/Windows-Fix-Up.ps1)**, not the `.bat`. [`tools/Build-WindowsFixUp.ps1`](tools/Build-WindowsFixUp.ps1) puts the batch launcher in front of it and writes `Windows-Fix-Up.bat`. It also refuses to build if the script has syntax errors or non-ASCII characters, which Windows PowerShell 5.1 would misread. You rarely need to run it yourself:
 
 - **Locally:** run `git config core.hooksPath .githooks` once per clone. After that, every commit that changes a script sets its version to today's date (see [Versions](#versions)), and every commit that changes the `.ps1` rebuilds the `.bat` and includes it in the same commit.
-- **On GitHub:** the **Rebuild Windows-Fix-Up.bat** Action rebuilds and commits the `.bat` whenever a push to `main` changes the `.ps1`.
+- **On GitHub:** the **Checks** workflow fails a pull request whose `.bat` does not match the `.ps1`, and checks that every script parses in PowerShell 7 and 5.1.
 - **By hand:** `.\tools\Build-WindowsFixUp.ps1` builds it, and `-Check` only reports whether the `.bat` is out of date.
 
-The GUI reads its options from the script's `param()` block and its step checklist from the `Invoke-Task` calls. A new switch with a `HelpMessage`, or a new `Invoke-Task` step, shows up in the GUI without any GUI changes. `.gitattributes` stores the `.bat` byte-for-byte because cmd needs its CRLF line endings. Pushing a `v*` tag attaches the file to a GitHub Release.
+The GUI reads its options from the script's `param()` block and its step checklist from the `Invoke-Task` calls. A new switch with a `HelpMessage`, or a new `Invoke-Task` step, shows up in the GUI without any GUI changes. `.gitattributes` stores the `.bat` byte-for-byte because cmd needs its CRLF line endings. Releases are made with `tools/New-Release.ps1`; see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## How to Run This Script (Command Line)
 
