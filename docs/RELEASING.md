@@ -12,25 +12,28 @@ Users download the newest **GitHub Release** (the README links to `releases/late
   - `Windows-Fix-Up.bat` matches the source.
 
   Run it yourself with `.\tools\Test-WindowsFixUp.ps1`.
-
+- **Every pull request adds its changes to `CHANGELOG.md`**, under `## Unreleased`, written for the people who use the app (what they will notice and why it helps, not how it was done). Group them under `### New`, `### Improved` and `### Fixed`. These entries become the release notes, so a change without one is missing from them.
 ## Making a release
 
-1. Merge what you want to release into `main` on GitHub, check that the **Checks** workflow passed, then update your copy: `git switch main` and `git pull`.
-2. Try it: run the GUI from `Windows-Fix-Up.bat` on a test computer, or at least start it and open **System details** and **Choose steps**.
-3. Run `.\tools\New-Release.ps1 -DryRun`. It checks that:
+1. Merge what you want to release into `main` on GitHub, and check that the **Checks** workflow passed.
+2. **Write the release notes.** In a pull request, rename `## Unreleased` in `CHANGELOG.md` to `## <version> (<date>)`, using the `$ScriptVersion` now on `main` (for example `## 2026.12.28.1 (2026-12-28)`), and add a new, empty `## Unreleased` above it. Read the section over: put the most important change first, and add a sentence or two at the top saying what the release is about. Merge it. It changes only `CHANGELOG.md`, so the version stays the same. Then update your copy: `git switch main` and `git pull`.
+3. Try it: run the GUI from `Windows-Fix-Up.bat` on a test computer, or at least start it and open **System details** and **Choose steps**.
+4. Run `.\tools\New-Release.ps1 -DryRun`. It checks that:
    - you are on `main`;
    - nothing is uncommitted (untracked files are ignored);
    - `main` matches GitHub;
-   - the checks pass.
+   - the checks pass;
+   - `CHANGELOG.md` has a section for this version, and nothing is left under `## Unreleased`.
 
-   Then it shows the version and the changes since the last release.
-4. Run `.\tools\New-Release.ps1` and type the version to confirm. It tags the commit `v<version>` (for example `v2026.12.26.3`, the same number the app shows) and pushes the tag.
-5. GitHub runs the **Release** workflow (about a minute). It:
+   Then it shows the version, the release notes and the commits since the last release.
+5. Run `.\tools\New-Release.ps1` and type the version to confirm. It tags the commit `v<version>` (for example `v2026.12.26.3`, the same number the app shows) and pushes the tag.
+6. GitHub runs the **Release** workflow (about a minute). It:
    - checks that the tag matches `$ScriptVersion` and is on `main`;
    - runs the checks again;
    - publishes the release with `Windows-Fix-Up.bat`, `Windows-Fix-Up.zip` (for browsers that block `.bat` downloads) and `SHA256SUMS.txt`;
-   - writes notes listing the commit subjects since the previous release.
-6. Open the release on GitHub, read the notes and edit them if you like (for example, to put the most important change first).
+   - uses the version's `CHANGELOG.md` section as the release notes, with the commits since the previous release in a collapsed list underneath, and the checksums;
+   - puts `CHANGELOG.md` in the zip.
+7. Open the release on GitHub and check the notes. A fix to them can be made on the release page; make the same fix in `CHANGELOG.md` so the two agree.
 
 A version can only be released once. The version changes only when `src\Windows-Fix-Up.ps1` changes, so a commit that only touches the README or the companion scripts cannot be released on its own; it goes out with the next app change.
 
@@ -48,5 +51,4 @@ A version can only be released once. The version changes only when `src\Windows-
 ## Not covered (yet)
 
 - **Code signing:** a `.bat` file cannot carry an Authenticode signature, so the checksums are how people verify a download.
-- **Update notice in the app:** the app does not yet check for a newer release.
 - **Companion scripts:** the scripts in `Additional/` are not part of releases; they are downloaded from their folders.

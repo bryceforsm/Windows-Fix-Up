@@ -3,8 +3,8 @@
     Publishes a release of Windows Fix-Up.
 
 .DESCRIPTION
-    Checks that main is clean, pushed and passes tools\Test-WindowsFixUp.ps1, shows what changed since the last
-    release, and after you confirm, tags the current commit v<version> (the $ScriptVersion in
+    Checks that main is clean, pushed and passes tools\Test-WindowsFixUp.ps1, that CHANGELOG.md has a section for
+    this version (its release notes), shows them and the commits since the last release, and after you confirm, tags the current commit v<version> (the $ScriptVersion in
     src\Windows-Fix-Up.ps1, for example v2026.12.26.3) and pushes the tag. GitHub then runs the release workflow
     (.github\workflows\release.yml), which checks the tag again and publishes the GitHub Release with
     Windows-Fix-Up.bat, Windows-Fix-Up.zip and their SHA-256 checksums. The README's download link always
@@ -59,6 +59,23 @@ if (@(& git tag --list $Tag).Count) {
     Stop-Release "$Tag is already released. The version changes only when src\Windows-Fix-Up.ps1 changes, so there is nothing new to release in the app."
 }
 
+# The release notes: this version's section of CHANGELOG.md. Entries still under "## Unreleased" would be left out.
+function Get-ChangelogSection([string]$Heading) {
+    $Lines = @(); $In = $false
+    foreach ($Line in @(Get-Content -LiteralPath (Join-Path $Root 'CHANGELOG.md') -ErrorAction SilentlyContinue)) {
+        if ($Line -match '^## ') { if ($In) { break }; $In = $Line -match ('^## ' + [regex]::Escape($Heading) + '(\s|$)'); continue }
+        if ($In) { $Lines += $Line }
+    }
+    return @($Lines | Where-Object { $_ -match '\S' })
+}
+$Notes = Get-ChangelogSection $Version
+$Unreleased = Get-ChangelogSection 'Unreleased'
+if (-not $Notes) {
+    Stop-Release "CHANGELOG.md has no section for $Version. In a pull request, rename '## Unreleased' to '## $Version ($((Get-Date).ToString('yyyy-MM-dd')))', add a new empty '## Unreleased' above it, and merge it first (it changes no version)."
+}
+if ($Unreleased) {
+    Stop-Release "CHANGELOG.md still has entries under '## Unreleased'. Move them into the '## $Version' section (or remove them) in a pull request first, so the release notes are complete."
+}
 $Previous = "$(& git describe --tags --abbrev=0 --match 'v*' HEAD 2>$null)".Trim()
 $Range = if ($Previous) { "$Previous..HEAD" } else { 'HEAD' }
 $Changes = @(Invoke-Git log $Range --no-merges --format='%s' | Where-Object { $_ -ne 'Rebuild Windows-Fix-Up.bat' })
@@ -66,6 +83,10 @@ $Changes = @(Invoke-Git log $Range --no-merges --format='%s' | Where-Object { $_
 Write-Host ''
 Write-Host "Release:  Windows Fix-Up $Version  (tag $Tag)" -ForegroundColor Cyan
 Write-Host "Commit:   $($Local.Substring(0, 7))  $(Invoke-Git log -1 --format=%s)"
+Write-Host ''
+Write-Host 'Release notes (from CHANGELOG.md):'
+foreach ($Line in $Notes) { Write-Host "  $Line" }
+Write-Host ''
 if ($Previous) {
     Write-Host "Changes since $Previous ($($Changes.Count)):"
     foreach ($C in $Changes) { Write-Host "  - $C" }

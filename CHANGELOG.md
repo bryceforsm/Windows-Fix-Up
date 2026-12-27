@@ -1,0 +1,48 @@
+# Changelog
+
+What changed in each release of Windows Fix-Up, newest first. The version is the date of the change plus a revision number for that day (**year.month.day.revision**), the same number the app shows in its header. Download the newest release from the [Releases page](https://github.com/bryceforsm/Windows-Fix-Up/releases/latest).
+
+Changes that are merged but not released yet are listed under **Unreleased**. See [docs/RELEASING.md](docs/RELEASING.md) for how a release is made.
+
+## Unreleased
+
+## 2026.12.27.4 (2026-12-27)
+
+This release is mostly about **System details**, the read-only check-up of the computer: it now finds many more causes of common complaints, keeps the busiest programs and network connections up to date while it is open, and can be saved as a web page.
+
+### New
+
+- **Update notice.** When the window opens, Windows Fix-Up asks GitHub for the newest release. If it is newer than your copy, an **Update available** link appears in the header and opens the release page. Nothing is downloaded or installed by itself, and nothing shows when the computer is offline. (This release is the first with the check, so older copies do not announce it.)
+- **Find in details.** A search box at the top of System details shows only the rows that mention what you type: a name, a value or a section. Esc clears it.
+- **Live updates.** Once System details has collected everything, the busiest programs and the network connections update every few seconds while the window is open. The view stays put, and updates pause while you select text or open a row's menu.
+- **Save as a web page.** **Save report** can also save the report as a web page (choose *Web page* as the file type): the same sections, marks and Worth a look list, easy to read in any browser and to print. Like the text report, it never contains a BitLocker recovery key or the product key.
+- **`-Details` switch.** `Windows-Fix-Up.bat -Details` opens only System details, without the repair window, to look a computer over. Closing it ends Windows Fix-Up.
+- **New checks in System details:**
+  - **Internet, step by step:** the network, the router, DNS (names to addresses), the internet and secure (HTTPS) sites, in order. It says where it stops and what to do, and tells a broken DNS server apart from no internet at all.
+  - **Wi-Fi quality:** signal strength, band (2.4, 5 or 6 GHz), Wi-Fi standard, speed, and how often the connection dropped and came back in the last week.
+  - **What fills the Windows drive:** the usual big folders and files, biggest first, each with what to do about it: Downloads, Desktop, Documents, Pictures, Videos, the Recycle Bin, temporary files, Windows Update downloads, Windows.old, the hibernation and page files, OneDrive files kept on the computer, other accounts, and app data broken down by program.
+  - **USB sticks, memory cards and mapped network drives** now get a free-space bar like the internal drives.
+  - **OneDrive:** the accounts signed in, whether it is running, and which of Desktop, Documents and Pictures it holds; a warning when those folders are in OneDrive but OneDrive is not running.
+  - **Devices that dropped:** USB and Bluetooth devices that keep disconnecting, or that stopped answering, in the last week.
+  - **Display driver resets:** "the screen goes black for a second", when the graphics driver stopped responding and Windows restarted it.
+  - **Sound, microphone and camera:** the default speaker and its volume or mute, turned-off sound devices, the Windows Audio service, the microphone's level and mute, which programs are recording from it right now, cameras that are turned off, and privacy settings that keep apps from the camera or microphone.
+  - **Processor slowdowns:** times in the last week when the computer held its processor below normal speed, usually from heat (dust, a failing fan) or a weak power adapter.
+  - **Clock:** whether the computer's clock is right (compared with time.windows.com) and set automatically. A wrong clock breaks secure websites, Windows Update and signing in.
+  - **Recovery environment:** whether the Windows Recovery Environment, which "Reset this PC" needs, is turned on.
+  - **Management:** whether a work or school organization manages the computer (domain, Microsoft Entra ID, Intune or another management service, Group Policy), which explains settings that cannot be changed.
+  - **Threats found:** what Microsoft Defender found in the last 30 days, and whether each one was dealt with.
+  - **Scheduled tasks:** tasks that look like adware or malware coming back (hidden or encoded PowerShell, scripts, unsigned programs in user or temporary folders), and leftovers whose program is gone.
+  - **Remote access programs:** TeamViewer, AnyDesk, ScreenConnect and about 30 others, installed, running or starting with Windows. Scammers who call pretending to be support leave these behind.
+  - **Browser policies:** extensions, a search engine or a home page forced on Edge, Chrome, Brave or Firefox, the sign of many browser hijackers.
+
+### Improved
+
+- **Program files are shown** for the busiest programs, startup programs (the full command each one runs), program crashes and freezes, and remote access programs, so a program with a vague or look-alike name can be checked.
+- **Programs not responding** now explains itself: many different programs freezing points at the computer (a slow drive, too little memory), one program freezing often points at that program.
+- **Rows and bars line up.** In System details the drive space bars and the disk partition drawing are the same width, and each section's values start in one column.
+- **Full drives other than the Windows drive** get milder notes (a full USB stick is not a problem for Windows), with advice that fits the drive.
+- **Proxy settings** are now read for the person who is signed in, not for the administrator account the app runs as.
+
+## 2026.12.26.3 (2026-12-26)
+
+The first version published as a GitHub Release, with a checksum file and a zip for browsers that block `.bat` downloads. It includes everything up to that day: the window with the optional fixes, **Choose steps** to run single steps, **System details**, the restore point option, light and dark themes, and the run history. Earlier changes are in the [commit history](https://github.com/bryceforsm/Windows-Fix-Up/commits/main).

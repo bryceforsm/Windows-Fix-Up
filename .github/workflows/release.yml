@@ -1,7 +1,8 @@
 # Publishes a GitHub Release when a version tag is pushed (tools/New-Release.ps1 makes and pushes it).
 # The tag must be v + the $ScriptVersion in src/Windows-Fix-Up.ps1 (for example v2026.12.26.3), on main, and the
 # checks must pass. The release gets Windows-Fix-Up.bat, Windows-Fix-Up.zip (for browsers that block .bat
-# downloads) and SHA256SUMS.txt, with the changes since the previous release as its notes.
+# downloads) and SHA256SUMS.txt. Its notes are the version's section of CHANGELOG.md ("## <version> (date)"), with the
+# commits since the previous release underneath.
 # releases/latest/download/Windows-Fix-Up.bat, the README's download link, then points at it.
 name: Release
 
@@ -45,7 +46,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item -LiteralPath Windows-Fix-Up.bat -Destination dist
-          Compress-Archive -Path Windows-Fix-Up.bat, README.md, LICENSE -DestinationPath dist/Windows-Fix-Up.zip
+          Compress-Archive -Path Windows-Fix-Up.bat, README.md, CHANGELOG.md, LICENSE -DestinationPath dist/Windows-Fix-Up.zip
           # The usual "hash  name" format, LF line endings, so sha256sum -c can check it too.
           $Sums = Get-ChildItem -LiteralPath dist -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name }
           [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", ($Sums -join "`n") + "`n")
@@ -59,12 +60,23 @@ jobs:
             'Download **Windows-Fix-Up.bat** and double-click it: everything is inside that one file. If your browser blocks the download, use **Windows-Fix-Up.zip** instead and extract it.'
             ''
           )
+          # The version's section of CHANGELOG.md: from its "## <version>" heading to the next "## " heading, with its
+          # "###" headings made "##" ones on the release page.
+          $Section = @(); $In = $false
+          foreach ($Line in @(Get-Content -LiteralPath CHANGELOG.md)) {
+            if ($Line -match '^## ') { if ($In) { break }; $In = $Line -match ('^## ' + [regex]::Escape($env:VERSION) + '(\s|$)'); continue }
+            if ($In) { $Section += ($Line -replace '^### ', '## ') }
+          }
+          while ($Section.Count -and -not $Section[0].Trim()) { $Section = @($Section | Select-Object -Skip 1) }
+          if (-not ($Section -match '\S')) { throw "CHANGELOG.md has no section for $env:VERSION. Add '## $env:VERSION (date)' with the changes, merge it, and tag again." }
+          $Notes += $Section
           if ($Previous) {
             $Changes = @(git log "$Previous..$Tag" --no-merges --format='%s' | Where-Object { $_ -ne 'Rebuild Windows-Fix-Up.bat' })
-            $Notes += "## Changes since $($Previous.TrimStart('v'))", ''
+            $Notes += '', "<details><summary>Commits since $($Previous.TrimStart('v')) ($($Changes.Count))</summary>", ''
             $Notes += $Changes | ForEach-Object { "- $_" }
+            $Notes += '', '</details>'
           } else {
-            $Notes += '## First release', '', 'The first version published as a release. Earlier changes are in the commit history.'
+            $Notes += '', 'The first version published as a release. Earlier changes are in the commit history.'
           }
           $Notes += '', '## SHA-256 checksums', '', 'To check a download in PowerShell: `Get-FileHash .\Windows-Fix-Up.bat`', '', '```'
           $Notes += Get-Content -LiteralPath dist/SHA256SUMS.txt
