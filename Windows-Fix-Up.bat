@@ -75,8 +75,8 @@ exit /b %errorlevel%
     [switch]$ResetWMI,
     [Parameter(HelpMessage = 'Disables hibernation and fast boot')]
     [switch]$DisableHibernation,
-    [Parameter(HelpMessage = 'Disables services for Dell, HP, etc.')]
-    [switch]$DisableBrandBloat, 
+    [Parameter(HelpMessage = 'Disables background extras (telemetry, support and diagnostic agents) from HP, Dell, ASUS, Lenovo and Acer, and leaves their hardware services on')]
+    [switch]$DisableBrandBloat,
     [Parameter(HelpMessage = 'Always schedules a disk check (CHKDSK) of the Windows drive for the next restart (it is also scheduled when the drive shows signs of damage)')]
     [switch]$ScheduleDiskCheck,
     [Parameter(HelpMessage = 'Trims or defrags C: drive')]
@@ -130,7 +130,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.28.3'
+$ScriptVersion = '2026.12.28.4'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -264,8 +264,8 @@ $OptionInfo = @{
     RunDiskOptimization   = @{ Group = 'Cleanup and performance'; Label = 'Optimize the system drive'
                                Detail = 'Runs TRIM on an SSD or defragments a hard drive.' }
     DisableBrandBloat     = @{ Group = 'Cleanup and performance'; Label = 'Disable manufacturer background services'
-                               Detail = 'Stops and disables background services from HP, Dell, ASUS, Lenovo and Acer.'
-                               Caution = 'Manufacturer tools (support assistants, hotkey utilities) may stop working.' }
+                               Detail = 'Stops and disables the background extras from HP, Dell, ASUS, Lenovo and Acer: telemetry, support and diagnostic agents, and app-delivery helpers. Services that run the keys, sound, battery, fans, docks, printing and other hardware are left on.'
+                               Caution = 'The maker''s support app (such as SupportAssist or the HP Support Assistant) may stop working or stop finding updates. The summary lists what was disabled, to turn back on in Services.' }
     ResetIconCache        = @{ Group = 'Cleanup and performance'; Label = 'Rebuild the icon and thumbnail cache'
                                Detail = 'Fixes blank, wrong or blurry icons and thumbnails in File Explorer, the desktop and the Start menu.'
                                Caution = 'Open File Explorer windows close and the taskbar disappears for a few seconds.' }
@@ -4453,6 +4453,8 @@ $DefaultStepInfo = @(
        Why = '"Reset this PC", startup repair and some updates need it, and they fail with unclear errors when it is off.' }
     @{ Match = '^Rebuilding the recovery partition'; What = 'Creates a recovery partition at the very end of the disk if the recovery environment has none, and moves the recovery environment onto it. The space comes from free space at the end of the disk, or from the end of the last partition there.'
        Why = 'Without one, the recovery environment sits on the Windows drive or is missing, and "Reset this PC", startup repair and recovery updates can fail.' }
+    @{ Match = '^Disabling background services by common computer brands'; What = 'Finds the services of HP, Dell, ASUS, Lenovo and Acer (by name, or by who made the program) and disables the background extras among them: telemetry, support and diagnostic agents and app-delivery helpers. Services that run hardware, and any it does not recognize, are left on.'
+       Why = 'These extras start with Windows and run all the time, and they do nothing for the hardware. It runs after the app, Windows and Winget updates, which can turn them back on.' }
     @{ Match = '^Checking Microsoft Defender'; What = 'Checks that an antivirus is on (and that only one is), turns Defender''s real-time protection back on if it was switched off, and updates its definitions.'
        Why = 'Out-of-date or switched-off protection leaves the computer open to malware, and two antivirus programs at once slow it down and fight each other.' }
     @{ Match = '^Checking the page file'; What = 'Checks the page file, the space on the drive Windows uses when memory is full, and lets Windows manage it again if it was turned off.'
@@ -8375,31 +8377,6 @@ Invoke-Task -Description 'Checking for a leftover Windows Update server setting.
     Add-Finding Note "Removed a leftover Windows Update server setting ($($Policy.WUServer)) that pointed to a server that no longer answers. Windows Update now gets updates from Microsoft."
 }
 
-if ($DisableBrandBloat) {
-    $Brands = (
-        "HP",
-        "Dell",
-        "ASUS",
-        "Lenovo",
-        "Acer"
-    )
-    Invoke-Task -Description "Disabling startup services by common computer brands..." -ScriptBlock {
-        $ServiceBrands = @()
-        forEach ($Brand in $Brands) {
-            $ServiceBrands += Get-Service | Where-Object { $_.StartType -ne 'Disabled' -and $_.DisplayName -match "\b$Brand\b"}
-        }
-        if ($ServiceBrands) {
-            ForEach ($ServiceBrand in $ServiceBrands) {
-                Write-Host "- $($ServiceBrand.DisplayName) - $($ServiceBrand.Name)"
-                $ServiceBrand | Stop-Service -ErrorAction SilentlyContinue
-                $ServiceBrand | Set-Service -StartupType Disabled -ErrorAction SilentlyContinue
-            }
-        } else {
-            Write-HostTimestamp "No computer brand services to disable." -ForegroundColor Yellow
-        }
-    }
-}
-
 # Resetting network stack
 if ($ResetNetwork) {
     Invoke-Task -Description 'Resetting network adapters (Winsock, TCP/IP, DNS cache, IP release/renew)...' -ScriptBlock {
@@ -8939,6 +8916,71 @@ if ($UpdateAllWinGet) {
     }
     else {
         Write-HostTimestamp 'Winget is not installed or not in PATH. Skipping Winget upgrades.' -ForegroundColor Yellow
+    }
+}
+
+# Manufacturer services: last of the steps that install things, because re-registering the built-in apps, Windows
+# Update (drivers) and Winget can reinstall them or switch them back on.
+# Which computer maker a service comes from: its display name, or the company that made its program file.
+$BrandPatterns = [ordered]@{
+    HP     = @{ Name = '\bHP\b|Hewlett'; Company = '^(HP Inc|Hewlett)' }
+    Dell   = @{ Name = '\bDell\b|SupportAssist'; Company = '^Dell\b' }
+    ASUS   = @{ Name = '\bASUS|Armoury'; Company = '^ASUS' }
+    Lenovo = @{ Name = '\bLenovo\b'; Company = '^Lenovo\b' }
+    Acer   = @{ Name = '\bAcer\b'; Company = '^Acer\b' }
+}
+# What a manufacturer service does, by its name and display name. Keep: it runs hardware (keys, sound, battery and
+# charging, fans, docks, displays, wireless, printing...), and turning it off breaks that. Extra: telemetry, support
+# and diagnostic agents and app-delivery helpers, which only run in the background. Keep wins over Extra, and a
+# service that is neither is left alone: only what is known to be an extra is disabled.
+$BrandKeepPattern = 'hot ?key|function key|\bfn\b|keyboard|mouse|peripheral|audio|sound|speaker|micro?phone|battery|charg|power|thermal|\bfan\b|cooling|touch ?pad|track ?pad|\bpen\b|stylus|display|monitor|dock|thunderbolt|\busb\b|wireless|wi-?fi|wlan|wwan|radio|bluetooth|camera|webcam|fingerprint|biometric|print|scan|smart ?card|firmware|sensor|driver|system interface|system control|optimization|drive ?guard|accelerometer|security'
+$BrandExtraPattern = 'analytic|analysis|telemetry|data ?vault|collector|customer experience|usage|supportassist|support assist|tech ?hub|digital delivery|diagnos|system ?info|app ?helper|software manager|jump ?start|touchpoint|remediation|update ?check|link ?near|link ?remote|recommend|promot|offer'
+
+# Classifies one service: Brand ('' when it is not a computer maker's), and Action (Disable or Keep) with Why.
+function Get-BrandServiceVerdict([string]$Name, [string]$DisplayName, [string]$Company) {
+    $Brand = ''
+    foreach ($Key in $BrandPatterns.Keys) {
+        if ("$Name $DisplayName" -match $BrandPatterns[$Key].Name -or $Company -match $BrandPatterns[$Key].Company) { $Brand = $Key; break }
+    }
+    if (-not $Brand) { return [PSCustomObject]@{ Brand = ''; Action = 'Keep'; Why = '' } }
+    $Text = "$Name $DisplayName" -creplace '([a-z])([A-Z])', '$1 $2'
+    if ($Text -match $BrandKeepPattern) { return [PSCustomObject]@{ Brand = $Brand; Action = 'Keep'; Why = "runs hardware ($($Matches[0].ToLower()))" } }
+    if ($Text -match $BrandExtraPattern) { return [PSCustomObject]@{ Brand = $Brand; Action = 'Disable'; Why = "background extra ($($Matches[0].ToLower()))" } }
+    return [PSCustomObject]@{ Brand = $Brand; Action = 'Keep'; Why = 'not a known background extra' }
+}
+
+# The program file a service runs (from its command line), or ''.
+function Get-ServiceProgram([string]$PathName) {
+    if ($PathName -match '^\s*"([^"]+)"') { return $Matches[1] }
+    if ($PathName -match '^\s*(.+?\.exe)\b') { return $Matches[1] }
+    return ''
+}
+
+if ($DisableBrandBloat) {
+    Invoke-Task -Description 'Disabling background services by common computer brands...' -ScriptBlock {
+        $Disabled = @()
+        foreach ($Service in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Sort-Object DisplayName)) {
+            $Program = Get-ServiceProgram "$($Service.PathName)"
+            $Company = if ($Program -and (Test-Path -LiteralPath $Program)) { "$((Get-Item -LiteralPath $Program -Force -ErrorAction SilentlyContinue).VersionInfo.CompanyName)".Trim() } else { '' }
+            $Verdict = Get-BrandServiceVerdict "$($Service.Name)" "$($Service.DisplayName)" $Company
+            if (-not $Verdict.Brand) { continue }
+            $Start = "$($Service.StartMode)"
+            if ($Start -eq 'Disabled') { Write-Host "- $($Service.DisplayName) ($($Service.Name)): already disabled"; continue }
+            if ($Verdict.Action -ne 'Disable') { Write-Host "- $($Service.DisplayName) ($($Service.Name)): left on, $($Verdict.Why)"; continue }
+            Write-Host "- $($Service.DisplayName) ($($Service.Name)): disabling, $($Verdict.Why); startup was $Start"
+            Stop-Service -Name $Service.Name -Force -ErrorAction SilentlyContinue
+            Set-Service -Name $Service.Name -StartupType Disabled -ErrorAction SilentlyContinue
+            if ((Get-CimInstance Win32_Service -Filter "Name='$($Service.Name)'" -ErrorAction SilentlyContinue).StartMode -eq 'Disabled') {
+                $Disabled += "$($Service.DisplayName) (was $(if ($Start -eq 'Auto') { 'Automatic' } else { $Start }))"
+            } else {
+                Write-HostTimestamp "Could not disable $($Service.DisplayName)." -ForegroundColor Yellow
+            }
+        }
+        if ($Disabled) {
+            Add-Finding Note "Disabled $($Disabled.Count) manufacturer background service(s): $($Disabled -join '; '). Services that run the keys, sound, battery and other hardware were left on. To turn one back on, open Services, double-click it and set its Startup type back."
+        } else {
+            Write-HostTimestamp 'No manufacturer background extras to disable.'
+        }
     }
 }
 
