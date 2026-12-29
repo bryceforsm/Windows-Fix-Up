@@ -6,6 +6,13 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### Improved
+
+- **Sections listed on the left.** System details now lists its sections in a column on the left instead of a row of links under the title. Click one to go to it; the section you are reading is highlighted as you scroll, and Find hides the sections it leaves empty. The window opens a little wider to make room.
+- **Program files on hover.** Hold the mouse over a program in **Busiest programs** or on an **Out:** or **In:** connection row to see the program's file. Busiest programs now lists each program on its own line, with the total at the top. Saved and copied reports still include the files.
+- **Connection names first.** Each connection now reads as the name of the computer at the other end, then its address and port (for example `www.bing.com (203.0.113.71:443)`), with named connections listed first. Names are looked up for incoming connections as well as outgoing ones, and an address that had no name is tried again a few minutes later. Some programs, such as browsers using secure DNS, look up names themselves, so some connections can still show only an address.
+- **Live updates no longer make System details lag.** Busiest programs and Connections now update only while you can see them: they pause when you scroll away, minimize the window or Find hides them, and catch up as soon as they are back in view. Each update redraws only what changed, so scrolling stays smooth, and a slower computer waits longer between updates. A new **Live updates** switch at the top turns them off. It starts off on computers with 4 or fewer processor threads.
+
 ## 2026.12.27.4 (2026-12-27)
 
 This release is mostly about **System details**, the read-only check-up of the computer: it now finds many more causes of common complaints, keeps the busiest programs and network connections up to date while it is open, and can be saved as a web page.
