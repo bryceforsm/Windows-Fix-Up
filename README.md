@@ -98,7 +98,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-AutoReboot` | When used with `-Unattended`, this will automatically configure the script to restart the computer upon completion. If used without `-Unattended`, it pre-answers 'Y' to the automatic restart question. |
 | `-ResetWMI` | Forces a rebuild of the WMI repository without attempting to salvage it first. This can be useful if you suspect deep-rooted WMI corruption. |
 | `-DisableHibernation` | Disables hibernation and fast startup by running `powercfg.exe /hibernate off`. See [Why Disable Hibernation and Fast Startup?](#why-disable-hibernation-and-fast-startup) for more details. |
-| `-DisableBrandBloat` | Disables startup services from common computer manufacturers (e.g., HP, Dell, ASUS, Lenovo, Acer) to reduce background processes. |
+| `-DisableBrandBloat` | Disables the background extras from HP, Dell, ASUS, Lenovo and Acer (telemetry, support and diagnostic agents, app-delivery helpers). Services that run the keys, sound, battery, fans, docks, printing and other hardware are left on. The maker's support app may stop finding updates. |
 | `-ResetNetwork` | Resets the network stack (Winsock, TCP/IP), flushes the DNS cache, and renews the IP address. |
 | `-RunDiskCleanup` | Runs the Windows Disk Cleanup utility (all categories except `Downloads`), then additionally clears system and per-user Temp folders, Windows Error Reporting archives, CBS/DISM logs, Panther setup logs, crash dumps, and the Delivery Optimization cache. |
 | `-CleanupUpgradeFolders` | Removes leftover Windows upgrade folders (`Windows.old`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, `$GetCurrent`). These can reclaim 10–30 GB after an in-place upgrade but are not needed once the new OS is confirmed stable. |
@@ -192,55 +192,59 @@ The script performs the following actions in sequence to repair and optimize you
 15.  **Leftover Windows Update Server Setting**
     *   A Windows Update server (WSUS) setting left behind by a former employer, school or tweak tool makes Windows ask a server it can no longer reach, so updates never arrive. If the computer is not domain-joined and the server does not answer, the setting is removed so Windows Update uses Microsoft again. Computers managed by an organization are never changed.
 
-16.  **Disable Manufacturer Bloatware (Optional)**
-    *   If the `-DisableBrandBloat` parameter is used, the script will find, stop, and disable common services from manufacturers like HP, Dell, ASUS, Lenovo, and Acer. This helps reduce unnecessary background processes.
-
-17.  **Network Stack Reset (Optional)**
+16.  **Network Stack Reset (Optional)**
     *   If the `-ResetNetwork` parameter is used, this step resets the network configuration to resolve common connectivity issues:
         *   Resets the Winsock Catalog (`netsh winsock reset`).
         *   Resets the TCP/IP stack (`netsh int ip reset`).
         *   Flushes the DNS resolver cache (`ipconfig /flushdns`).
         *   Releases and renews the IP address configuration (`ipconfig /release` & `ipconfig /renew`).
 
-18.  **Proxy and Hosts File Reset (Optional)**
+17.  **Proxy and Hosts File Reset (Optional)**
     *   If the `-ResetProxyAndHosts` parameter is used, resets the system (WinHTTP) proxy, turns off the signed-in user's proxy and setup script (the old values are written to the log), and resets the hosts file to the Windows default after saving a copy as `hosts.bak-<timestamp>`.
 
-19.  **System File Checker (SFC) - First Pass**
+18.  **System File Checker (SFC) - First Pass**
     *   Runs `sfc /scannow` to scan for and repair corrupted or missing Windows system files.
 
-20.  **DISM Component Store Cleanup & Repair**
+19.  **DISM Component Store Cleanup & Repair**
     *   **Cleanup (`/StartComponentCleanup /ResetBase`):** Cleans up and compresses the component store (WinSxS folder) to save disk space.
     *   **Health Check (`/CheckHealth` & `/ScanHealth`):** Scans the Windows component store for corruption.
     *   **Restore Health (`/RestoreHealth`):** Performs repair operations automatically, using Windows Update if necessary, to fix any detected corruption.
 
-21.  **System File Checker (SFC) - Second Pass**
+20.  **System File Checker (SFC) - Second Pass**
     *   Runs `sfc /scannow` again to address any issues that may have been uncovered or made fixable by the DISM repairs.
     *   The result of both passes is read from the CBS log. If DISM fails, or SFC finds files it can't repair, the summary points to the [Windows In-Place Upgrade](Additional/Windows-InPlace-Upgrade/README.md) tool, which reinstalls Windows while keeping your files and apps.
 
-22.  **Disk Cleanup (Optional)**
+21.  **Disk Cleanup (Optional)**
     *   If the `-RunDiskCleanup` parameter is used, this step automates the Windows Disk Cleanup utility (`cleanmgr.exe`) to remove temporary files, system logs, old update files, and other unnecessary data. **The Downloads folder is explicitly excluded.**
     *   The script includes a monitor to prevent the Disk Cleanup process from getting stuck, which can happen. If it detects no activity for 30 seconds, it will forcefully close the process.
     *   After `cleanmgr` finishes, the script performs additional manual cleanup that `cleanmgr` typically misses: system and per-user `Temp` folders, Windows Error Reporting archives (`WER\ReportArchive` / `ReportQueue`) for all user profiles, CBS/DISM log files (`C:\Windows\Logs\CBS`), Windows setup logs (`C:\Windows\Panther`), crash dump files (`Minidump` and `MEMORY.DMP`), and the Delivery Optimization peer cache.
 
-23.  **Upgrade Folder Cleanup (Optional)**
+22.  **Upgrade Folder Cleanup (Optional)**
     *   If the `-CleanupUpgradeFolders` parameter is used, the script removes folders left behind by Windows in-place upgrades: `Windows.old`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, and `$GetCurrent`. Because these folders are often protected, the script first takes ownership (`takeown`) and grants Administrators full control (`icacls`) before deleting them. This step can recover 10–30 GB of disk space but should only be run once you are confident the upgrade was successful and you no longer need to roll back.
 
-24.  **Print Spooler Reset**
+23.  **Print Spooler Reset**
     *   Stops the Print Spooler service, clears out any stuck print jobs from the `C:\Windows\System32\spool\PRINTERS` directory, and then restarts the service. This can resolve issues where printers are offline or jobs won't print.
 
-25.  **Microsoft Store Reset & Update**
+24.  **Microsoft Store Reset & Update**
     *   Clears the Microsoft Store cache non-interactively (`wsreset.exe -i`) to resolve problems with apps not downloading or launching.
     *   Triggers a scan for pending Microsoft Store app updates.
 
-26.  **Re-register Windows Apps**
+25.  **Re-register Windows Apps**
     *   Attempts to re-register all built-in and installed Microsoft Store (AppX) packages for all users. This can fix issues with modern apps that fail to start or function correctly.
 
-27.  **Install Windows Updates**
+26.  **Install Windows Updates**
     *   **Windows Update Reset (Optional):** If the `-ResetWindowsUpdate` parameter is used, the script stops the Windows Update services, clears the BITS download queue, renames the `SoftwareDistribution` and `catroot2` folders (to `*.old_<timestamp>`, removing backups from earlier resets), re-enables any update service that was disabled, and starts the services again. This resolves many common update failures.
     *   **Update Installation (Optional):** If the `-InstallWindowsUpdates` parameter is used, the script talks to the Windows Update Agent built into Windows (no extra modules). It searches Microsoft Update, including updates for other Microsoft products, then downloads and installs the updates one at a time so a single failure doesn't stop the rest. It searches again (up to three passes) for updates that were waiting on others, and stops early if a restart is needed. Updates that need someone at the screen are skipped.
 
-28.  **Upgrade Applications with Winget (Optional)**
+27.  **Upgrade Applications with Winget (Optional)**
     *   If the `-UpdateAllWinGet` parameter is used, the Windows Package Manager (`winget`) is available, and the script is not running as the SYSTEM account, it will attempt to upgrade all installed applications silently. It runs twice to handle dependencies or failed initial attempts.
+
+28.  **Disable Manufacturer Bloatware (Optional)**
+    *   If the `-DisableBrandBloat` parameter is used, the script finds the services of HP, Dell, ASUS, Lenovo and Acer, by their name or by the company that made their program file, and sorts each one by its name:
+        *   **Left on:** anything that runs hardware (hotkeys and Fn keys, keyboard and mouse, sound, battery and charging, thermal and fans, touchpad and pen, displays and docks, Thunderbolt and USB, wireless and Bluetooth, camera and fingerprint, printing and scanning, firmware and drivers), and anything it does not recognize.
+        *   **Disabled:** background extras only: telemetry and data collectors (such as HP Analytics and Dell Data Vault), support and diagnostic agents (such as SupportAssist, Dell TechHub, and the HP and ASUS diagnostics and system-info services), update checkers and app-delivery helpers.
+        *   The log lists every manufacturer service and what was done with it, and the summary lists those it disabled with their earlier startup type, to set back in Services if needed.
+    *   It runs after the app re-registration, Windows Updates and Winget, since those can reinstall such services or switch them back on.
 
 29.  **.NET Framework Optimization**
     *   Runs `ngen executeQueuedItems` for each installed .NET Framework, compiling what .NET updates leave queued. Until then, .NET programs start slowly and the "Native Image Generator" keeps the processor busy in the background.
