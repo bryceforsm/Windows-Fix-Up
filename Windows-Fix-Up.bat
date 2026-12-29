@@ -128,7 +128,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.27.4'
+$ScriptVersion = '2026.12.28.1'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -2247,11 +2247,12 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # -Fields: labeled values shown under the row, each one copyable on its own (New-Field 'IPv4' '192.168.1.42'). A field
 # without a label is one line of a list (group members, connections). -Map: a disk's partitions, drawn as a bar (see
 # Invoke-Check 'Partitions'). -Table: tab-separated text for "Copy as a table" (it pastes into Excel). -Probe: the row
-# gets a "Find switch port and VLAN" button (wired adapters). -Usage: a drive's size and free space, drawn as a bar.
-function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null) {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage })
+# gets a "Find switch port and VLAN" button (wired adapters). -Usage: a drive's size and free space, drawn as a bar. -Tip: shown when the
+# mouse is over the row's name (a program's file); a field can have one too (New-Field -Tip).
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '') {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim() })
 }
-function New-Field([string]$Label, [string]$Value) { if ("$Value".Trim()) { @{ Label = $Label; Value = "$Value".Trim() } } }
+function New-Field([string]$Label, [string]$Value, [string]$Tip = '') { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip.Trim()) { $F.Tip = $Tip.Trim() }; $F } }
 # A key (BitLocker recovery key, Windows product key): the window shows it only on request, and the text report never
 # contains it.
 function Add-KeyItem([string]$Name, [string]$Value, [string]$Level, [string]$Detail, [string]$Key) {
@@ -2822,21 +2823,16 @@ Invoke-Check 'Startup time' {
     Add-Item 'Startup time' "$([int]$Last.Seconds) seconds (on $($Last.When.ToString('yyyy-MM-dd')))" $Level $Detail -Fields @((New-Field "Average of the last $($Starts.Count)" "$([int]$Average) seconds"))
 }
 Invoke-Check 'Busiest programs' {
-    $Memory = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6
-    $MemFields = @($Memory | Group-Object ProcessName | ForEach-Object {
-        $Paths = @($_.Group | ForEach-Object { Get-ProcessPath $_ } | Where-Object { $_ } | Select-Object -Unique)
-        if ($Paths) { New-Field $_.Name ($Paths -join '; ') }
-    })
-    Add-Item 'Using the most memory' (($Memory | ForEach-Object { "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" }) -join ', ') 'Info' '' $MemFields
+    # One line per program; its file shows when the mouse is over it.
+    $Memory = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6)
+    $MemFields = @($Memory | ForEach-Object { New-Field '' "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" (Get-ProcessPath $_) })
+    Add-Item 'Using the most memory' "$(Format-Size ([double]($Memory | Measure-Object WorkingSet64 -Sum).Sum)) for these $($Memory.Count)" 'Info' '' $MemFields
     # Not Windows Fix-Up itself ($PID is the window's process): collecting these details, and updating them live, is what it is busy with.
     $Cpu = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.PercentProcessorTime -gt 0 -and $_.IDProcess -ne $PID } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
     $Cores = [Environment]::ProcessorCount
     if ($Cpu) {
-        $CpuFields = @($Cpu | Group-Object { $_.Name -replace '#\d+$', '' } | ForEach-Object {
-            $Paths = @($_.Group | ForEach-Object { Get-ProcessPath (Get-Process -Id $_.IDProcess -ErrorAction SilentlyContinue) } | Where-Object { $_ } | Select-Object -Unique)
-            if ($Paths) { New-Field $_.Name ($Paths -join '; ') }
-        })
-        Add-Item 'Using the processor now' (($Cpu | ForEach-Object { "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" }) -join ', ') 'Info' '' $CpuFields
+        $CpuFields = @($Cpu | ForEach-Object { New-Field '' "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" (Get-ProcessPath (Get-Process -Id $_.IDProcess -ErrorAction SilentlyContinue)) })
+        Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object PercentProcessorTime -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields
     }
 }
 Invoke-Check 'Services not running' {
@@ -3869,22 +3865,29 @@ Invoke-Check 'Connections' {
     foreach ($E in @(Get-DnsClientCache -ErrorAction SilentlyContinue | Where-Object { $_.Type -in 1, 28 -and $_.Data })) {
         if (-not $Hosts.ContainsKey("$($E.Data)")) { $Hosts["$($E.Data)"] = "$($E.Entry)" }
     }
-    # Each address is looked up once and kept for the live updates: its name, '' when it has none, or the lookup while it
-    # is still running. The live updates do not wait: a name that comes late shows in the next update.
+    # Addresses the cache has no name for, incoming and outgoing, are looked up (reverse DNS, and NetBIOS on the local
+    # network) and kept for the live updates: the name, the lookup while it is still running, or when it found none (it is
+    # tried again 5 minutes later). The live updates do not wait: a name that comes late shows in the next update. Some
+    # programs (browsers with secure DNS, for one) look names up themselves, so the cache does not have them.
     if (-not $global:DetailHostNames) { $global:DetailHostNames = @{} }
     $Known = $global:DetailHostNames
-    $Lookups = @(foreach ($Ip in @($Open | ForEach-Object { "$($_.RemoteAddress)" -replace '^::ffff:', '' } | Select-Object -Unique | Where-Object { -not $Hosts.ContainsKey($_) -and -not $Known.ContainsKey($_) })) {
-        try { $Known[$Ip] = [System.Net.Dns]::GetHostEntryAsync($Ip); $Known[$Ip] } catch { $Known[$Ip] = '' }
+    $Lookups = @(foreach ($Ip in @($Open | ForEach-Object { "$($_.RemoteAddress)" -replace '^::ffff:', '' } | Select-Object -Unique | Where-Object {
+            -not $Hosts.ContainsKey($_) -and (-not $Known.ContainsKey($_) -or ($Known[$_] -is [datetime] -and ((Get-Date) - $Known[$_]).TotalMinutes -ge 5)) })) {
+        try { $Known[$Ip] = [System.Net.Dns]::GetHostEntryAsync($Ip); $Known[$Ip] } catch { $Known[$Ip] = Get-Date }
     })
     if ($Lookups.Count -and -not $OnlyChecks.Count) { try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$Lookups, 3000) } catch { } }
     foreach ($Ip in @($Known.Keys)) {
         $Name = $Known[$Ip]
         if ($Name -is [System.Threading.Tasks.Task]) {
             if (-not $Name.IsCompleted) { continue }
-            $Name = if ($Name.Status -eq 'RanToCompletion' -and $Name.Result.HostName -and $Name.Result.HostName -ne $Ip) { $Name.Result.HostName } else { '' }
+            $Name = if ($Name.Status -eq 'RanToCompletion' -and $Name.Result.HostName -and $Name.Result.HostName -ne $Ip) { "$($Name.Result.HostName)" } else { Get-Date }
             $Known[$Ip] = $Name
         }
-        if ($Name -and -not $Hosts.ContainsKey($Ip)) { $Hosts[$Ip] = $Name }
+        if ($Name -is [string] -and $Name -and -not $Hosts.ContainsKey($Ip)) { $Hosts[$Ip] = $Name }
+    }
+    # The files of the programs, shown when the mouse is over a program's name.
+    function Get-ProgramFiles($Ids) {
+        (@($Ids | Sort-Object -Unique | ForEach-Object { Get-ProcessPath (Get-Process -Id $_ -ErrorAction SilentlyContinue) } | Where-Object { $_ } | Select-Object -Unique)) -join "`n"
     }
 
     $Rows = @(foreach ($C in $Open) {
@@ -3901,11 +3904,13 @@ Invoke-Check 'Connections' {
         }
     })
     function Format-Endpoint($R) { if ($R.Host) { "$($R.Host) ($($R.Address)), port $($R.Port)" } else { "$($R.Address), port $($R.Port)" } }
-    # One connection as a field: the host name as its label, address:port as its value ([address]:port for IPv6).
+    # One connection as a line: its DNS name first, then address:port ([address]:port for IPv6); only the address when
+    # it has no name.
     function New-ConnectionField($R, [string]$Suffix = '') {
         $Address = if ($R.Address -match ':') { "[$($R.Address)]:$($R.Port)" } else { "$($R.Address):$($R.Port)" }
-        New-Field "$($R.Host)" "$Address$Suffix"
+        New-Field '' $(if ($R.Host) { "$($R.Host) ($Address)$Suffix" } else { "$Address$Suffix" })
     }
+    $NamedFirst = { [bool]-not $_.Host }
     function Format-ConnectionTable($List) {
         $Lines = @("Direction`tProgram`tProcess ID`tLocal port`tRemote address`tRemote port`tHost name")
         $Lines += @($List | ForEach-Object { "$($_.Direction)`t$($_.Program)`t$($_.Id)`t$($_.LocalPort)`t$($_.Address)`t$($_.Port)`t$($_.Host)" })
@@ -3922,16 +3927,16 @@ Invoke-Check 'Connections' {
         $Public = @($G.Group | Where-Object { -not $_.Private })
         $Level = if ($Public) { 'Note' } else { 'Info' }
         $Detail = if ($Public) { 'A computer on the internet is connected to this one: make sure you know this program (remote access tools let someone control the computer).' } else { '' }
-        Add-Item "In: $($G.Name)" "$($G.Count) incoming connection$(if ($G.Count -ne 1) { 's' })" $Level $Detail -Fields @($G.Group | ForEach-Object { New-ConnectionField $_ " to local port $($_.LocalPort)" }) -Table (Format-ConnectionTable $G.Group)
+        Add-Item "In: $($G.Name)" "$($G.Count) incoming connection$(if ($G.Count -ne 1) { 's' })" $Level $Detail -Fields @($G.Group | Sort-Object $NamedFirst, Host, Address | ForEach-Object { New-ConnectionField $_ " to local port $($_.LocalPort)" }) -Table (Format-ConnectionTable $G.Group) -Tip (Get-ProgramFiles ($G.Group | ForEach-Object Id))
     }
     # Outgoing, by program: where it connects to.
     foreach ($G in @($Out | Group-Object Program | Sort-Object Count -Descending)) {
-        Add-Item "Out: $($G.Name)" "$($G.Count) outgoing connection$(if ($G.Count -ne 1) { 's' })" 'Info' '' -Fields @($G.Group | Sort-Object Host, Address | ForEach-Object { New-ConnectionField $_ }) -Table (Format-ConnectionTable $G.Group)
+        Add-Item "Out: $($G.Name)" "$($G.Count) outgoing connection$(if ($G.Count -ne 1) { 's' })" 'Info' '' -Fields @($G.Group | Sort-Object $NamedFirst, Host, Address | ForEach-Object { New-ConnectionField $_ }) -Table (Format-ConnectionTable $G.Group) -Tip (Get-ProgramFiles ($G.Group | ForEach-Object Id))
     }
     # Programs waiting for connections from other computers (not only from this one).
     $Listening = @($All | Where-Object { "$($_.State)" -eq 'Listen' -and "$($_.LocalAddress)" -notmatch '^(127\.|::1$)' })
     $ByProgram = @($Listening | Group-Object { Get-ProgramName $_.OwningProcess } | Sort-Object Name | ForEach-Object {
-        New-Field $_.Name (@($_.Group | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) -join ', ')
+        New-Field $_.Name (@($_.Group | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) -join ', ') (Get-ProgramFiles ($_.Group | ForEach-Object { [int]$_.OwningProcess }))
     })
     $AllPorts = @($Listening | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique)
     if ($ByProgram) {
@@ -4965,7 +4970,7 @@ function Show-SystemDetails {
     [xml]$DetailsXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up - System details" Width="900" Height="760" MinWidth="640" MinHeight="480"
+        Title="Windows Fix-Up - System details" Width="1060" Height="760" MinWidth="820" MinHeight="480"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Grid Margin="18,16,18,16">
@@ -4981,21 +4986,39 @@ function Show-SystemDetails {
                    VerticalAlignment="Center" ToolTip="Shows only the rows that mention what you type: a name, a value or a section (Esc clears)"/>
           <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
-        <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" Margin="0,2,0,0" TextWrapping="Wrap" Text="Collecting..."/>
+        <DockPanel Margin="0,2,0,0">
+          <CheckBox x:Name="DetailsLive" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Content="Live updates" VerticalAlignment="Top" Margin="12,0,0,0" Visibility="Collapsed"
+                    ToolTip="Busiest programs and Connections update every few seconds while they are on screen. Switch off if the window feels slow."/>
+          <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" TextWrapping="Wrap" Text="Collecting..."/>
+        </DockPanel>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
-        <WrapPanel x:Name="SectionLinks" Margin="0,10,0,0" Visibility="Collapsed"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
           <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
           <StackPanel x:Name="AttentionList"/>
         </StackPanel>
       </StackPanel>
     </Border>
-    <ScrollViewer x:Name="DetailsScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="0,0,6,0">
-        <TextBlock x:Name="DetailsNoMatch" Foreground="#6B7280" Margin="4,8,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
-        <StackPanel x:Name="SectionsPanel"/>
-      </StackPanel>
-    </ScrollViewer>
+    <Grid Grid.Row="1" Margin="0,12,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <!-- The sections, on the left: a click scrolls to one; the one being read is highlighted. -->
+      <Border x:Name="SectionNav" Grid.Column="0" Width="196" Margin="0,0,12,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="6,10,6,10" Visibility="Collapsed">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Top" Text="Sections" Foreground="#6B7280" FontSize="12" Margin="10,0,0,6"/>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="SectionLinks"/>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+      <ScrollViewer x:Name="DetailsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,0">
+          <TextBlock x:Name="DetailsNoMatch" Foreground="#6B7280" Margin="4,8,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
+          <StackPanel x:Name="SectionsPanel"/>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
     <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
       <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
@@ -5014,14 +5037,18 @@ function Show-SystemDetails {
     if ($Window.IsVisible) { $Details.Owner = $Window } else { $Details.WindowStartupLocation = 'CenterScreen' }
     $Details.Icon = $Window.Icon
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsProgress', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
+    $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
     $script:Det.Poll = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.Poll.Interval = [TimeSpan]::FromMilliseconds(150)
     $script:Det.Poll.Add_Tick({ Receive-DetailItem })
     $script:Det.DetailsSearch.Add_TextChanged({ Update-DetailFilter })
     $script:Det.DetailsSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
+    # Off at first on a computer with few processor threads, where the updates cost the most.
+    $script:Det.DetailsLive.IsChecked = [Environment]::ProcessorCount -gt 4
+    $script:Det.DetailsLive.Add_Click({ Update-DetailLiveState })
     $script:Det.DetailsRefresh.Add_Click({ Start-DetailCollection })
     $script:Det.DetailsCopy.Add_Click({
         Copy-Text (Get-DetailReport)
@@ -5054,15 +5081,24 @@ function Show-SystemDetails {
 function Get-DetailCollector { "function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`n$DiagnosticsScript" }
 
 # Live updates: once the details are collected, these checks run again every few seconds (the collector runs only them,
-# in a runspace of its own) and their rows are replaced where they are, until the window closes or Refresh.
+# in a runspace of its own) and their rows are replaced where they are, until the window closes or Refresh. Only the
+# checks whose section is in view run ($State.Checks); none while the switch is off or the window is minimized
+# ($State.Paused; $Wake starts a round when a check comes into view). A round waits at least 3 times as long as the
+# last one took, so a slow computer is not kept busy.
 $DetailLiveChecks = [string[]]@('Busiest programs', 'Connections')
 $DetailLiveScript = @'
-param($Queue, $Collector, $Checks, $Stop)
+param($Queue, $Collector, $Checks, $Stop, $State, $Wake)
 $Body = [scriptblock]::Create($Collector)
-while (-not $Stop.WaitOne(2000)) {
+$Handles = [System.Threading.WaitHandle[]]@($Stop, $Wake)
+$Wait = 5000
+while ([System.Threading.WaitHandle]::WaitAny($Handles, $Wait) -ne 0) {
+    $Run = [string[]]@($State.Checks | Where-Object { $Checks -contains $_ })
+    if ($State.Paused -or -not $Run) { $Wait = -1; continue } # until woken
+    $Clock = [System.Diagnostics.Stopwatch]::StartNew()
     $Round = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
-    try { & $Body $Round $Checks } catch { continue }
-    $Queue.Enqueue(@{ Kind = 'Live'; Checks = $Checks; Items = @($Round.ToArray() | Where-Object { $_.Kind -eq 'Item' }) })
+    try { & $Body $Round $Run } catch { }
+    $Wait = [int][Math]::Max(5000, 3 * $Clock.ElapsedMilliseconds)
+    $Queue.Enqueue(@{ Kind = 'Live'; Checks = $Run; Items = @($Round.ToArray() | Where-Object { $_.Kind -eq 'Item' }) })
 }
 '@
 
@@ -5070,11 +5106,21 @@ function Start-DetailLive {
     Stop-DetailLive
     $script:Det.LiveQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
     $script:Det.LiveStop = New-Object System.Threading.ManualResetEvent $false
+    $script:Det.LiveWake = New-Object System.Threading.AutoResetEvent $false
+    $script:Det.LiveState = [hashtable]::Synchronized(@{ Paused = $true; Checks = [string[]]@() })
+    # The sections each live check's rows are in: a check runs only while one of them is in view.
+    $script:Det.LiveCardsOf = @{}
+    foreach ($Check in $DetailLiveChecks) {
+        $script:Det.LiveCardsOf[$Check] = @($script:Det.Items | Where-Object { $_.Check -eq $Check } | ForEach-Object { $_.Section } | Select-Object -Unique |
+            ForEach-Object { $script:Det.Sections[$_] } | Where-Object { $_ } | ForEach-Object { $_.Parent })
+    }
+    $script:Det.LiveCards = @($script:Det.LiveCardsOf.Values | ForEach-Object { $_ } | Select-Object -Unique)
+    Update-DetailLiveState
     $Runspace = [runspacefactory]::CreateRunspace()
     $Runspace.Open()
     $Shell = [powershell]::Create()
     $Shell.Runspace = $Runspace
-    [void]$Shell.AddScript($DetailLiveScript).AddArgument($script:Det.LiveQueue).AddArgument((Get-DetailCollector)).AddArgument($DetailLiveChecks).AddArgument($script:Det.LiveStop)
+    [void]$Shell.AddScript($DetailLiveScript).AddArgument($script:Det.LiveQueue).AddArgument((Get-DetailCollector)).AddArgument($DetailLiveChecks).AddArgument($script:Det.LiveStop).AddArgument($script:Det.LiveState).AddArgument($script:Det.LiveWake)
     [void]$Shell.BeginInvoke()
     $script:Det.LiveShell = $Shell
     if (-not $script:Det.LivePoll) {
@@ -5087,7 +5133,8 @@ function Start-DetailLive {
 
 function Stop-DetailLive {
     if ($script:Det.LivePoll) { $script:Det.LivePoll.Stop() }
-    if ($script:Det.LiveStop) { [void]$script:Det.LiveStop.Set() } # the loop ends at its next wait
+    if ($script:Det.LiveStop) { [void]$script:Det.LiveStop.Set() } # the loop ends at its next wait, paused or not
+    $script:Det.LiveState = $null
     if ($script:Det.LiveShell) {
         $Shell = $script:Det.LiveShell
         $script:Det.LiveShell = $null
@@ -5095,12 +5142,50 @@ function Stop-DetailLive {
     }
 }
 
-# Only the newest round matters; one that arrives while the person is busy in those rows is dropped (the next one comes
-# a few seconds later).
+# The live checks someone would see: the switch is on, the window is not minimized and one of the check's sections is
+# at least partly in view (not scrolled away or hidden by Find).
+function Get-DetailLiveWanted {
+    if (-not $script:Det.DetailsLive.IsChecked -or $script:Det.Window.WindowState -eq 'Minimized') { return [string[]]@() }
+    $Scroll = $script:Det.DetailsScroll
+    [string[]]@(foreach ($Check in $DetailLiveChecks) {
+        foreach ($Card in @($script:Det.LiveCardsOf[$Check])) {
+            if (-not $Card.IsVisible) { continue }
+            $Top = $Card.TranslatePoint((New-Object System.Windows.Point 0, 0), $Scroll).Y
+            if ($Top -lt $Scroll.ViewportHeight -and $Top + $Card.ActualHeight -gt 0) { $Check; break }
+        }
+    })
+}
+
+# Tells the loop which checks to run. One coming into view starts a round at once, so its rows are not left old.
+function Update-DetailLiveState {
+    $State = $script:Det.LiveState
+    if (-not $State) { return }
+    $Want = Get-DetailLiveWanted
+    $Before = [string[]]@($State.Checks)
+    $State.Checks = $Want
+    if (-not $Want) { $State.Paused = $true; return }
+    $New = @($Want | Where-Object { $Before -notcontains $_ })
+    if ($State.Paused -or $New) { $State.Paused = $false; [void]$script:Det.LiveWake.Set() }
+}
+
+# What a check's items show, to tell whether a round changed anything.
+function Get-DetailItemsText($Items) {
+    (@($Items) | ForEach-Object { "$($_.Name)|$($_.Value)|$($_.Level)|$($_.Detail)|$($_.Tip)|$((@($_.Fields) | ForEach-Object { "$($_.Label)=$($_.Value)~$($_.Tip)" }) -join ';')" }) -join "`n"
+}
+
+# Only the newest round matters, and only the checks in view whose rows it changes are redrawn. One that arrives while
+# the person is busy in those rows, or after they went out of view, is dropped (the next one comes a few seconds later).
 function Receive-DetailLive {
+    Update-DetailLiveState
     $Msg = $null; $Last = $null
     while ($script:Det.LiveQueue.TryDequeue([ref]$Msg)) { $Last = $Msg }
-    if ($Last) { Update-DetailCheckRows $Last.Checks $Last.Items }
+    if (-not $Last -or $script:Det.LiveState.Paused) { return }
+    $Changed = [string[]]@(foreach ($Check in @($Last.Checks | Where-Object { $script:Det.LiveState.Checks -contains $_ })) {
+        $New = @($Last.Items | Where-Object { $_.Check -eq $Check })
+        $Old = @($script:Det.Items | Where-Object { $_.Check -eq $Check })
+        if ((Get-DetailItemsText $New) -cne (Get-DetailItemsText $Old)) { $Check }
+    })
+    if ($Changed) { Update-DetailCheckRows $Changed @($Last.Items | Where-Object { $Changed -contains $_.Check }) }
 }
 
 # Replaces the rows of the checks named, and their lines in the report, with new items in the same place. Not while
@@ -5124,6 +5209,7 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
         $Card = $Stack.Parent
         if ($Card.IsVisible -and $Card.TranslatePoint((New-Object System.Windows.Point 0, $Card.ActualHeight), $Scroll).Y -le 0) { @{ Card = $Card; Height = $Card.ActualHeight } }
     })
+    $Retext = $false
     foreach ($Check in $Checks) {
         $New = @($Items | Where-Object { $_.Check -eq $Check })
         # The report: the check's items, where the first one was.
@@ -5133,25 +5219,43 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
         }
         if ($Index -lt 0) { $Index = $script:Det.Items.Count }
         if ($New) { $script:Det.Items.InsertRange($Index, [object[]]$New) }
-        # The window: the check's rows, where the first one was (and their Worth a look lines).
+        # The window: the check's rows. Rows stay in the page wherever they can, since making rows (their text boxes) is
+        # what makes the window stall, and a row taken out and put back costs as much as a new one. Each new item takes
+        # the old row of the same name in its section, in order; that row keeps its place and gets the new text. Rows
+        # left over go, and only items without a row, or whose row changed in kind, get a new one, in their place.
+        $Old = @(foreach ($S in @($script:Det.Sections.Values)) { foreach ($R in @($S.Children)) { if ($R -is [System.Windows.Controls.Grid] -and $R.Tag -and $R.Tag.Check -eq $Check) { $R } } })
         $Position = -1; $Stack = $null
-        foreach ($S in @($script:Det.Sections.Values)) {
-            foreach ($R in @($S.Children | Where-Object { $_ -is [System.Windows.Controls.Grid] -and $_.Tag -and $_.Tag.Check -eq $Check })) {
-                if ($Position -lt 0) { $Position = $S.Children.IndexOf($R); $Stack = $S }
-                $S.Children.Remove($R)
-                foreach ($L in @($script:Det.AttentionList.Children | Where-Object { $_.Tag -eq $R })) { $script:Det.AttentionList.Children.Remove($L) }
+        if ($Old) { $Stack = $Old[0].Parent; $Position = $Stack.Children.IndexOf($Old[0]) }
+        $Pair = @{}; $Used = @{}; $Last = -1
+        for ($i = 0; $i -lt $New.Count; $i++) {
+            for ($j = $Last + 1; $j -lt $Old.Count; $j++) {
+                if ($Old[$j].Tag.Section -eq $New[$i].Section -and $Old[$j].Tag.Name -ceq $New[$i].Name) { $Pair[$i] = $Old[$j]; $Used[$j] = $true; $Last = $j; break }
             }
         }
-        foreach ($I in $New) {
-            Add-DetailRow $I # added at the end of its section
-            $Target = $script:Det.Sections[$I.Section]
-            if ($Target -ne $Stack -or $Position -lt 0) { continue }
+        for ($j = 0; $j -lt $Old.Count; $j++) { if (-not $Used[$j]) { Remove-DetailRow $Old[$j] } }
+        $Prev = $null
+        for ($i = 0; $i -lt $New.Count; $i++) {
+            $NewItem = $New[$i]; $R = $Pair[$i]
+            if ($R) {
+                if ((Get-DetailItemsText $R.Tag) -ceq (Get-DetailItemsText $NewItem)) { $R.Tag = $NewItem; $Prev = $R; continue }
+                if (Set-DetailRowText $R $NewItem) { $Retext = $true; $Prev = $R; continue }
+                $At = $R.Parent.Children.IndexOf($R)
+                Remove-DetailRow $R
+            } else {
+                $Target = $script:Det.Sections[$NewItem.Section]
+                $At = if ($Prev -and $Target -and $Prev.Parent -eq $Target) { $Target.Children.IndexOf($Prev) + 1 } elseif ($Target -and $Target -eq $Stack) { $Position } else { -1 }
+            }
+            Add-DetailRow $NewItem # added at the end of its section
+            $Target = $script:Det.Sections[$NewItem.Section]
             $Row = $Target.Children[$Target.Children.Count - 1]
-            $Target.Children.RemoveAt($Target.Children.Count - 1)
-            $Target.Children.Insert([Math]::Min($Position, $Target.Children.Count), $Row)
-            $Position++
+            if ($At -ge 0 -and $At -lt $Target.Children.Count - 1) {
+                $Target.Children.RemoveAt($Target.Children.Count - 1)
+                $Target.Children.Insert($At, $Row)
+            }
+            $Prev = $Row
         }
     }
+    if ($Retext -and "$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter } # new text may match Find, or not
     if (-not $script:Det.AttentionList.Children.Count) { $script:Det.AttentionPanel.Visibility = 'Collapsed' }
     if ($Above) {
         $script:Det.SectionsPanel.UpdateLayout()
@@ -5159,6 +5263,100 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
         foreach ($A in $Above) { $Change += $A.Card.ActualHeight - $A.Height }
         if ($Change) { $Scroll.ScrollToVerticalOffset($Scroll.VerticalOffset + $Change) }
     }
+}
+
+# Puts a new item's text into its row as it is: making a row's text boxes again is what makes the window stall, so
+# this is what live updates do most of the time. Only when the row is of the same kind: the same name and mark, a value,
+# fields (labeled or not) and an explanation where it had them, the same links, no bar, map, key or button and no Worth
+# a look line. Field lines are reused in order, with lines added or taken away to match. The row is checked against the
+# old item before anything changes; $false when it has to be made again.
+function Set-DetailRowText($Row, $New) {
+    $Old = $Row.Tag
+    if ($Old.Name -cne $New.Name -or $Old.Level -ne $New.Level -or $New.Level -in 'Problem', 'Warning') { return $false }
+    if ([bool]$Old.Value -ne [bool]$New.Value -or [bool]$Old.Detail -ne [bool]$New.Detail) { return $false }
+    foreach ($Part in 'Usage', 'Map', 'Probe', 'RecoveryKey') { if ($Old.$Part -or $New.$Part) { return $false } }
+    $OldFields = @($Old.Fields); $NewFields = @($New.Fields)
+    if ([bool]$OldFields.Count -ne [bool]$NewFields.Count) { return $false }
+    $Labeled = @($NewFields | Where-Object { $_.Label }).Count -gt 0
+    if ($OldFields.Count -and (@($OldFields | Where-Object { $_.Label }).Count -gt 0) -ne $Labeled) { return $false }
+    $Links = { param($Item) (@($OpenTargets | Where-Object { "$($Item.Value) $($Item.Detail)" -cmatch $_.Pattern }) | ForEach-Object { $_.Label }) -join '|' }
+    if ((& $Links $Old) -cne (& $Links $New)) { return $false }
+
+    # The parts of a field line (New-FieldRow): its label (when it has one), its text and its copy button.
+    $Parts = {
+        param($Line, [bool]$WithLabel, $Field)
+        if ($Line -isnot [System.Windows.Controls.Border] -or $Line.Child -isnot [System.Windows.Controls.Grid]) { return $null }
+        $Kids = @($Line.Child.Children)
+        $Box = @($Kids | Where-Object { $_ -is [System.Windows.Controls.TextBox] })
+        $Button = @($Kids | Where-Object { $_ -is [System.Windows.Controls.Button] -and $_.Tag -is [hashtable] })
+        $Label = @($Kids | Where-Object { $_ -is [System.Windows.Controls.TextBlock] })
+        if ($Box.Count -ne 1 -or $Button.Count -ne 1 -or $Label.Count -ne [int]$WithLabel -or $Box[0].Text -cne "$($Field.Value)") { return $null }
+        if ($WithLabel -and $Label[0].Text -cne "$($Field.Label)") { return $null }
+        @{ Line = $Line; Box = $Box[0]; Button = $Button[0]; Label = $(if ($WithLabel) { $Label[0] }) }
+    }
+    $Right = @($Row.Children | Where-Object { [System.Windows.Controls.Grid]::GetColumn($_) -eq 2 -and $_ -is [System.Windows.Controls.StackPanel] })
+    if ($Right.Count -ne 1) { return $false }
+    $Kids = @($Right[0].Children); $At = 0
+    $ValueLine = $null; $List = $null; $DetailBox = $null; $Lines = @()
+    if ($Old.Value) { $ValueLine = & $Parts $Kids[$At] $false @{ Value = $Old.Value }; $At++; if (-not $ValueLine) { return $false } }
+    if ($OldFields.Count) {
+        $List = $Kids[$At]; $At++
+        if ($List -isnot [System.Windows.Controls.StackPanel] -or $List.Children.Count -ne $OldFields.Count) { return $false }
+        $WithLabel = @($OldFields | Where-Object { $_.Label }).Count -gt 0
+        $Lines = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $OldFields.Count; $i++) {
+            $P = & $Parts $List.Children[$i] $WithLabel $OldFields[$i]
+            if (-not $P) { return $false }
+            $Lines.Add($P)
+        }
+    }
+    if ($Old.Detail) {
+        $DetailBox = $Kids[$At]
+        if ($DetailBox -isnot [System.Windows.Controls.TextBox] -or $DetailBox.Text -cne $Old.Detail) { return $false }
+    }
+
+    # Field lines stay where they are; lines are added or taken away only when the number of fields changed (a labeled
+    # line coming into or leaving the section's shared label column makes the whole section lay out again).
+    # A line without a label whose text changed is made again in its place: with accessibility software listening (screen
+    # readers, password managers and others), every text change is reported to it and can stall the window, while a new
+    # line costs little. A labeled line keeps its place in the label column and gets the new text.
+    $SetLine = {
+        param($P, $Label, $Value, $Tip, [string]$Color = '#1F2328')
+        if (-not $P.Label -and $P.Box.Text -cne $Value) {
+            $Panel = $P.Line.Parent
+            $Index = $Panel.Children.IndexOf($P.Line)
+            $Line = New-FieldRow '' $Value $Color 13 -NoLabel -Tip $Tip
+            Set-TextBoxMenu $Line $Row.ContextMenu
+            $Panel.Children.RemoveAt($Index)
+            $Panel.Children.Insert($Index, $Line)
+            return
+        }
+        if ($P.Box.Text -cne $Value) { $P.Box.Text = $Value }
+        $P.Button.Tag.Value = $Value # what its copy button copies
+        if ($P.Label -and $P.Label.Text -cne $Label) { $P.Label.Text = $Label; $P.Button.ToolTip = "Copy $Label" }
+        if ("$($P.Line.ToolTip)" -cne $Tip) { $P.Line.ToolTip = $(if ($Tip) { $Tip } else { $null }) }
+    }
+    $ValueColor = if ($New.Level -in 'Problem', 'Warning') { $DetailLook[$New.Level].Color } else { '#1F2328' }
+    if ($ValueLine) { & $SetLine $ValueLine '' "$($New.Value)" '' $ValueColor }
+    for ($i = 0; $i -lt $NewFields.Count; $i++) {
+        $F = $NewFields[$i]
+        if ($i -lt $Lines.Count) { & $SetLine $Lines[$i] "$($F.Label)" "$($F.Value)" "$($F.Tip)"; continue }
+        $Line = New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)"
+        Set-TextBoxMenu $Line $Row.ContextMenu
+        [void]$List.Children.Add($Line)
+    }
+    while ($List -and $List.Children.Count -gt $NewFields.Count) { $List.Children.RemoveAt($List.Children.Count - 1) }
+    if ($DetailBox -and $DetailBox.Text -cne $New.Detail) { $DetailBox.Text = $New.Detail }
+    $NameBlock = @($Row.Children | Where-Object { [System.Windows.Controls.Grid]::GetColumn($_) -eq 1 -and $_ -is [System.Windows.Controls.TextBlock] })
+    if ($NameBlock -and "$($NameBlock[0].ToolTip)" -cne "$($New.Tip)") { $NameBlock[0].ToolTip = $(if ($New.Tip) { $New.Tip } else { $null }) }
+    $Row.Tag = $New
+    return $true
+}
+
+# Takes a row out of its section, with its Worth a look line.
+function Remove-DetailRow($Row) {
+    $Row.Parent.Children.Remove($Row)
+    foreach ($L in @($script:Det.AttentionList.Children | Where-Object { $_.Tag -eq $Row })) { $script:Det.AttentionList.Children.Remove($L) }
 }
 
 function Stop-DetailCollection {
@@ -5176,7 +5374,8 @@ function Start-DetailCollection {
     Stop-DetailCollection
     $script:Det.SectionsPanel.Children.Clear()
     $script:Det.SectionLinks.Children.Clear()
-    $script:Det.SectionLinks.Visibility = 'Collapsed'
+    $script:Det.SectionNav.Visibility = 'Collapsed'
+    $script:Det.CurrentLink = $null
     $script:Det.AttentionList.Children.Clear()
     $script:Det.AttentionPanel.Visibility = 'Collapsed'
     $script:Det.Items.Clear()
@@ -5206,8 +5405,9 @@ function Receive-DetailItem {
             $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
             $Warnings = @($script:Det.Items | Where-Object { $_.Level -eq 'Warning' }).Count
             $Tally = if ($Problems -or $Warnings) { "$Problems problem(s) and $Warnings warning(s), listed below." } else { 'Nothing looks wrong.' }
-            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $env:COMPUTERNAME. $Tally Busiest programs and network connections keep updating."
+            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $env:COMPUTERNAME. $Tally"
             foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
+            $script:Det.DetailsLive.Visibility = 'Visible'
             Start-DetailLive
         }
     }
@@ -5257,22 +5457,42 @@ function Get-DetailSection([string]$Name) {
     return $Stack
 }
 
-# A link to a section, in the row under the title: a small rounded label that scrolls the section to the top.
+# A link to a section, in the list on the left: a click scrolls the section to the top.
 function Add-SectionLink([string]$Name, $Card) {
     $Link = New-Object System.Windows.Controls.Border
-    $Link.Background = New-Brush '#F1F2F4'
-    $Link.CornerRadius = New-Object System.Windows.CornerRadius 11
-    $Link.Padding = New-Object System.Windows.Thickness 10, 2, 10, 3
-    $Link.Margin = New-Object System.Windows.Thickness 0, 0, 6, 6
+    $Link.Background = [System.Windows.Media.Brushes]::Transparent
+    $Link.CornerRadius = New-Object System.Windows.CornerRadius 6
+    $Link.Padding = New-Object System.Windows.Thickness 10, 5, 8, 6
+    $Link.Margin = New-Object System.Windows.Thickness 0, 0, 0, 1
     $Link.Cursor = [System.Windows.Input.Cursors]::Hand
-    $Link.ToolTip = "Go to $Name"
-    $Link.Child = New-DetailText $Name '#374151' 'Normal' 12
+    $Link.Child = New-DetailText $Name '#374151' 'Normal' 13
     $Link.Tag = $Card
-    $Link.Add_MouseEnter({ $this.Background = New-Brush '#E8F1FB' })
-    $Link.Add_MouseLeave({ $this.Background = New-Brush '#F1F2F4' })
+    $Link.Add_MouseEnter({ if ($this -ne $script:Det.CurrentLink) { $this.Background = New-Brush '#F3F6FA' } })
+    $Link.Add_MouseLeave({ if ($this -ne $script:Det.CurrentLink) { $this.Background = [System.Windows.Media.Brushes]::Transparent } })
     $Link.Add_MouseLeftButtonUp({ Show-DetailSection $this.Tag })
     [void]$script:Det.SectionLinks.Children.Add($Link)
-    $script:Det.SectionLinks.Visibility = 'Visible'
+    $script:Det.SectionNav.Visibility = 'Visible'
+    if (-not $script:Det.CurrentLink) { Update-SectionNav }
+}
+
+# Highlights the link of the section being read: the first one shown whose end is still below the top of the view.
+function Update-SectionNav {
+    $Scroll = $script:Det.DetailsScroll
+    $Current = $null
+    foreach ($Link in @($script:Det.SectionLinks.Children)) {
+        $Card = $Link.Tag
+        if ($Card.Visibility -ne 'Visible') { continue }
+        if ($Card.TranslatePoint((New-Object System.Windows.Point 0, $Card.ActualHeight), $Scroll).Y -gt 24) { $Current = $Link; break }
+    }
+    if ($Current -eq $script:Det.CurrentLink) { return }
+    foreach ($Link in @($script:Det.CurrentLink, $Current)) {
+        if (-not $Link) { continue }
+        $On = $Link -eq $Current
+        $Link.Background = if ($On) { New-Brush '#E8F1FB' } else { [System.Windows.Media.Brushes]::Transparent }
+        $Link.Child.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#374151' })
+        $Link.Child.FontWeight = [System.Windows.FontWeights]::$(if ($On) { 'SemiBold' } else { 'Normal' })
+    }
+    $script:Det.CurrentLink = $Current
 }
 function Show-DetailSection($Card) {
     $Scroll = $script:Det.DetailsScroll
@@ -5685,7 +5905,7 @@ function New-SelectableText([string]$Text, [string]$Color = '#1F2328', [double]$
 
 # One value with its copy icon, which shows while the pointer is over the line. With a label, the label column lines up
 # with the other fields of the same list (SharedSizeGroup).
-function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328', [double]$Size = 13, [switch]$NoLabel) {
+function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328', [double]$Size = 13, [switch]$NoLabel, [string]$Tip = '') {
     $Line = New-Object System.Windows.Controls.Border
     $Line.CornerRadius = New-Object System.Windows.CornerRadius 4
     $Line.Background = [System.Windows.Media.Brushes]::Transparent
@@ -5728,6 +5948,7 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
     [void]$Grid.Children.Add($Icon)
     $Line.Child = $Grid
     $Line.Tag = $Icon
+    if ($Tip) { $Line.ToolTip = $Tip } # a program's file; the copy button keeps its own
     $Line.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA'; $this.Tag.Opacity = 1 })
     $Line.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent; if (-not $this.Tag.Tag.Copied) { $this.Tag.Opacity = 0 } })
     return $Line
@@ -5740,7 +5961,7 @@ function New-FieldList($Fields, [switch]$Section) {
     $List.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
     if (-not $Section) { [System.Windows.Controls.Grid]::SetIsSharedSizeScope($List, $true) }
     $Labeled = @($Fields | Where-Object { $_.Label }).Count -gt 0
-    foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled))) }
+    foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)")) }
     return $List
 }
 
@@ -5975,6 +6196,7 @@ function Add-DetailRow($Item) {
     $Icon = New-DetailIcon $Item.Level
     $Name = New-DetailText $Item.Name '#1F2328' 'SemiBold'
     $Name.Margin = New-Object System.Windows.Thickness 0, 0, 12, 0
+    if ($Item.Tip) { $Name.ToolTip = $Item.Tip } # a program's file
     $Right = New-Object System.Windows.Controls.StackPanel
     $ValueColor = if ($Item.Level -in 'Problem', 'Warning') { $DetailLook[$Item.Level].Color } else { '#1F2328' }
     if ($Item.Value) { [void]$Right.Children.Add((New-FieldRow '' $Item.Value $ValueColor 13 -NoLabel)) }
@@ -6040,6 +6262,7 @@ function Update-DetailFilter {
         }
         $Card.Visibility = if ($Any -or -not $Query) { 'Visible' } else { 'Collapsed' }
     }
+    foreach ($Link in @($script:Det.SectionLinks.Children)) { $Link.Visibility = $Link.Tag.Visibility } # sections Find hides
     $script:Det.DetailsNoMatch.Text = "Nothing in the details matches `"$Query`"."
     $script:Det.DetailsNoMatch.Visibility = if ($Query -and -not $Shown) { 'Visible' } else { 'Collapsed' }
 }
@@ -6058,7 +6281,12 @@ function Get-DetailReport {
     foreach ($I in $script:Det.Items) {
         if ($I.Section -ne $Section) { $Section = $I.Section; $Lines.Add(''); $Lines.Add($Section.ToUpper()) }
         $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)")
-        foreach ($F in @($I.Fields)) { $Lines.Add($(if ($F.Label) { "        $($F.Label): $($F.Value)" } else { "        $($F.Value)" })) }
+        # A program's file (shown on hover in the window) goes after it.
+        if ($I.Tip) { $Lines.Add("        Program file: $($I.Tip -replace "`n", '; ')") }
+        foreach ($F in @($I.Fields)) {
+            $Tip = if ($F.Tip) { " ($($F.Tip))" } else { '' }
+            $Lines.Add($(if ($F.Label) { "        $($F.Label): $($F.Value)$Tip" } else { "        $($F.Value)$Tip" }))
+        }
         if ($I.Detail) { $Lines.Add("        $($I.Detail)") }
     }
     $Lines.Add('')
@@ -6083,10 +6311,11 @@ function Get-DetailHtmlReport {
         $Fields = @($I.Fields)
         if ($Fields) {
             $Parts.Add('<table class="fields">')
-            foreach ($F in $Fields) { $Parts.Add("<tr><th>$(Get-HtmlText $F.Label)</th><td>$(Get-HtmlText $F.Value)</td></tr>") }
+            foreach ($F in $Fields) { $File = if ($F.Tip) { ' <span class="file">' + (Get-HtmlText $F.Tip) + '</span>' } else { '' }; $Parts.Add("<tr><th>$(Get-HtmlText $F.Label)</th><td>$(Get-HtmlText $F.Value)$File</td></tr>") }
             $Parts.Add('</table>')
         }
         if ($I.Detail) { $Parts.Add("<div class=`"detail`">$(Get-HtmlText $I.Detail)</div>") }
+        if ($I.Tip) { $Parts.Add("<div class=`"detail`">Program file: $(Get-HtmlText ($I.Tip -replace "`n", '; '))</div>") }
         $Parts.Add('</div></div>')
         return ($Parts -join '')
     }
@@ -6101,7 +6330,7 @@ function Get-DetailHtmlReport {
     $Html.Add('nav a{display:inline-block;background:#F1F2F4;border-radius:11px;padding:2px 10px;margin:0 6px 6px 0;color:#374151;text-decoration:none;font-size:12px}nav a:hover{background:#E8F1FB}')
     $Html.Add('.item{display:flex;gap:10px;padding:6px 0;border-top:1px solid #F1F2F4}.item:first-of-type{border-top:0}.mark{flex:0 0 64px;height:18px;line-height:18px;border-radius:9px;color:#fff;font-size:11px;text-align:center;margin-top:1px}')
     $Html.Add('.body{flex:1;min-width:0}.problem .value,.warning .value{font-weight:600}.problem .value{color:#B42318}.warning .value{color:#B54708}.detail{color:#6B7280;font-size:12px;margin-top:2px}')
-    $Html.Add('.fields{border-collapse:collapse;margin-top:3px;font-size:13px}.fields th{text-align:left;font-weight:normal;color:#6B7280;padding:1px 14px 1px 0;vertical-align:top;white-space:nowrap}.fields td{padding:1px 0;word-break:break-word}')
+    $Html.Add('.fields{border-collapse:collapse;margin-top:3px;font-size:13px}.fields th{text-align:left;font-weight:normal;color:#6B7280;padding:1px 14px 1px 0;vertical-align:top;white-space:nowrap}.fields td{padding:1px 0;word-break:break-word}.file{color:#6B7280;font-size:12px}')
     $Html.Add('.bar{height:10px;max-width:560px;background:#E5E7EB;border-radius:5px;overflow:hidden;margin-top:4px}.bar div{height:100%}.foot{color:#6B7280;font-size:12px}')
     $Html.Add('@media print{body{background:#fff;padding:0}.card{break-inside:avoid;border-color:#ccc}nav{display:none}.mark{-webkit-print-color-adjust:exact;print-color-adjust:exact}}')
     $Html.Add('</style></head><body><main>')
