@@ -105,6 +105,8 @@ exit /b %errorlevel%
     [switch]$RunDefenderScan,
     [Parameter(HelpMessage = 'Schedules Windows Memory Diagnostic for the next restart')]
     [switch]$ScheduleMemoryTest,
+    [Parameter(HelpMessage = 'Recreates the recovery partition at the end of the disk when it is missing, so the recovery environment has a place of its own. Not part of -All')]
+    [switch]$RebuildRecoveryPartition,
     [Parameter(HelpMessage = 'Restores the default Windows power plans')]
     [switch]$RestorePowerPlans,
     [Parameter(HelpMessage = 'Clears the cache of Edge, Chrome, Firefox and other browsers, for every account. Closes open browsers')]
@@ -117,7 +119,7 @@ exit /b %errorlevel%
     # Runs only the steps whose Invoke-Task call starts on one of these lines ("5329,6012"): the GUI's "Choose
     # steps" window passes it. One string, because powershell.exe -File cannot pass an array. Not an optional fix.
     [string]$OnlySteps,
-    [switch]$All, # CAUTION: Overrides all parameters and enables them (except -ClearBrowserHistory, which must be chosen on its own)
+    [switch]$All, # CAUTION: Overrides all parameters and enables them (except -ClearBrowserHistory and -RebuildRecoveryPartition, which must be chosen on their own)
     [switch]$SkipInteractive, # Skips the interactive selection menu
     [switch]$Cli, # Uses the text menu in this window instead of opening the GUI
     # Opens only the System details window (no repairs), to look a computer over. Not an optional fix.
@@ -128,7 +130,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.28.1'
+$ScriptVersion = '2026.12.28.2'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -300,6 +302,10 @@ $OptionInfo = @{
     ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
                                Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
                                Caution = 'The next restart takes 10 to 30 minutes longer. Let it finish.' }
+    # Not part of "Select all" or -All (NotInAll): it changes the disk's partitions.
+    RebuildRecoveryPartition = @{ Group = 'Advanced'; Label = 'Rebuild the recovery partition'; NotInAll = $true
+                               Detail = 'If the recovery partition was deleted, creates a new one at the very end of the disk and puts the Windows Recovery Environment on it ("Reset this PC" and startup repair need it). The space comes from free space at the end of the disk, or from the end of the last partition there; never from the middle of the disk. If its files are gone too, they are taken from Windows installation media for this version (a USB drive, DVD, or an ISO file in Downloads).'
+                               Caution = 'Changes the disk''s partitions, which a restore point cannot undo: back up first. The last partition on the disk gets about 1 GB smaller.' }
     ClearBrowserCache     = @{ Group = 'Browsers'; Label = 'Clear browser cache'
                                Detail = 'Clears the saved copies of websites in Edge, Chrome, Firefox, Brave, Opera and Vivaldi, for every account on this computer. Fixes pages that load wrong or look broken, and frees space. Sign-ins, history, bookmarks and passwords stay.'
                                Caution = 'Open browsers are closed (they offer to restore your tabs). Websites load a little slower the first time.' }
@@ -2511,9 +2517,17 @@ Invoke-Check 'Recovery environment' {
     $Info = (& reagentc.exe /info 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { Add-Item 'Recovery environment' 'Could not be read' 'Info'; return }
     if ($Info -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)') {
-        Add-Item 'Recovery environment' 'On' 'OK' '' @(New-Field 'Location' "Disk $($Matches[1]), partition $($Matches[2])")
+        $DiskNo = [int]$Matches[1]; $PartNo = [int]$Matches[2]
+        $Where = Get-Partition -DiskNumber $DiskNo -PartitionNumber $PartNo -ErrorAction SilentlyContinue
+        $Location = New-Field 'Location' "Disk $DiskNo, partition $PartNo"
+        # On a partition of its own (the recovery type), or on the Windows drive when the recovery partition is gone.
+        if ($Where -and "$($Where.GptType)" -ne '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -and [int]$Where.MbrType -ne 0x27) {
+            Add-Item 'Recovery environment' 'On, without a recovery partition' 'Info' 'It works from the Windows drive, but a recovery update may fail. The option "Rebuild the recovery partition" gives it a partition of its own at the end of the disk.' @($Location)
+        } else {
+            Add-Item 'Recovery environment' 'On' 'OK' '' @($Location)
+        }
     } else {
-        Add-Item 'Recovery environment' 'Off' 'Warning' '"Reset this PC", startup repair and some updates need it, and fail with unclear errors while it is off. The standard repairs turn it back on (step "Checking the Windows Recovery Environment").'
+        Add-Item 'Recovery environment' 'Off' 'Warning' '"Reset this PC", startup repair and some updates need it, and fail with unclear errors while it is off. The standard repairs turn it back on (step "Checking the Windows Recovery Environment"); if its recovery partition was deleted, the option "Rebuild the recovery partition" makes a new one.'
     }
 }
 
@@ -4437,6 +4451,8 @@ $DefaultStepInfo = @(
        Why = 'DISM and Windows Update need room to work and fail with confusing errors when the drive is nearly full.' }
     @{ Match = '^Checking the Windows Recovery Environment'; What = 'Checks that the Windows Recovery Environment is turned on, and turns it on if it is not.'
        Why = '"Reset this PC", startup repair and some updates need it, and they fail with unclear errors when it is off.' }
+    @{ Match = '^Rebuilding the recovery partition'; What = 'Creates a recovery partition at the very end of the disk if the recovery environment has none, and moves the recovery environment onto it. The space comes from free space at the end of the disk, or from the end of the last partition there.'
+       Why = 'Without one, the recovery environment sits on the Windows drive or is missing, and "Reset this PC", startup repair and recovery updates can fail.' }
     @{ Match = '^Checking Microsoft Defender'; What = 'Checks that an antivirus is on (and that only one is), turns Defender''s real-time protection back on if it was switched off, and updates its definitions.'
        Why = 'Out-of-date or switched-off protection leaves the computer open to malware, and two antivirus programs at once slow it down and fight each other.' }
     @{ Match = '^Checking the page file'; What = 'Checks the page file, the space on the drive Windows uses when memory is full, and lets Windows manage it again if it was turned off.'
@@ -7863,6 +7879,287 @@ Invoke-Task -Description 'Checking the Windows Recovery Environment...' -ScriptB
         Add-Finding Note 'Turned the Windows Recovery Environment back on. "Reset this PC", startup repair and some updates need it.'
     } else {
         Add-Finding Warning "The Windows Recovery Environment is off and could not be turned on (its files may be missing). ""Reset this PC"" and some updates may fail. $InPlaceUpgradeHint"
+    }
+}
+
+# --- Recovery partition (-RebuildRecoveryPartition) ---
+# Partition types: the Windows recovery partition (GPT; 0x27 on MBR disks), basic data partitions, and dynamic disk
+# (LDM) partitions, which Windows Fix-Up leaves alone.
+$RecoveryGptType = '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}'
+$BasicDataGptType = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
+$LdmGptTypes = @('{5808c8aa-7e8f-42e0-85d2-e1e90434cfb3}', '{af9b60a0-1431-4f62-bc68-3311714a69ad}')
+
+# A partition's drive letter, or '' (Get-Partition gives the character 0 when it has none).
+function Get-PartitionLetter($Partition) { "$($Partition.DriveLetter)".Trim([char]0, ' ') }
+
+# Where a new recovery partition goes: always at the end of the disk, never between the Windows partition and a
+# partition after it. It uses free space at the end of the disk, or else shrinks the last partition, only when that is
+# an NTFS data partition with a drive letter and room to spare. $LastVolume describes the last partition's volume:
+# FileSystem, Free (its free space) and SizeMin (the smallest size Windows can shrink it to). Returns Ok and Offset,
+# Size, Shrink (the partition to shrink, or $null), ShrinkTo and ShrinkBy; or Ok = $false and Reason.
+function Get-RecoveryPartitionPlan($Disk, $Partitions, [int64]$Size, $LastVolume) {
+    $Refuse = { param([string]$Why) [PSCustomObject]@{ Ok = $false; Reason = $Why } }
+    $Parts = @($Partitions | Sort-Object { [int64]$_.Offset })
+    $Style = "$($Disk.PartitionStyle)"
+    if (-not $Parts) { return & $Refuse 'The disk has no partitions.' }
+    if ($Style -notin 'GPT', 'MBR') { return & $Refuse "The disk's partition style ($Style) is not GPT or MBR." }
+    if (@($Parts | Where-Object { $LdmGptTypes -contains "$($_.GptType)" -or [int]$_.MbrType -eq 0x42 }).Count) { return & $Refuse 'It is a dynamic disk, which Windows Fix-Up does not change.' }
+    if ($Style -eq 'MBR') {
+        if (@($Parts | Where-Object { [int]$_.MbrType -in 5, 15 }).Count) { return & $Refuse 'The disk has an extended partition, which Windows Fix-Up does not change.' }
+        if ($Parts.Count -ge 4) { return & $Refuse 'The disk already has four partitions, the most an MBR disk can have.' }
+    }
+    $LastPart = $Parts[-1]
+    $LastEnd = [int64]$LastPart.Offset + [int64]$LastPart.Size
+    # The last 1 MB stays clear: a GPT disk keeps a copy of its partition table there.
+    $Offset = [int64][Math]::Floor(([int64]$Disk.Size - 1MB - $Size) / 1MB) * 1MB
+    if ($Offset -ge $LastEnd) {
+        return [PSCustomObject]@{ Ok = $true; Offset = $Offset; Size = $Size; Shrink = $null; ShrinkTo = [int64]0; ShrinkBy = [int64]0; ShrinkName = '' }
+    }
+    # Not enough free space at the end of the disk: the last partition gives it, if it can.
+    $Letter = Get-PartitionLetter $LastPart
+    $Name = if ($Letter) { "drive ${Letter}:" } else { "partition $($LastPart.PartitionNumber)" }
+    if ("$($LastPart.GptType)" -eq $RecoveryGptType -or [int]$LastPart.MbrType -eq 0x27) {
+        return & $Refuse "The disk already ends with a recovery partition ($Name, $([Math]::Round([int64]$LastPart.Size / 1MB)) MB) that the recovery environment does not use; it may be too small or damaged, or belong to the computer maker's own recovery tools."
+    }
+    $IsData = if ($Style -eq 'GPT') { "$($LastPart.GptType)" -eq $BasicDataGptType } else { [int]$LastPart.MbrType -eq 7 }
+    if (-not $IsData -or -not $Letter) {
+        return & $Refuse "The last partition on the disk ($Name) is not a data partition with a drive letter, and there is no free space after it. The recovery partition goes only at the end of the disk."
+    }
+    if ("$($LastVolume.FileSystem)" -ne 'NTFS') { return & $Refuse "The last partition on the disk ($Name) is not NTFS, so it cannot be shrunk to make room at the end of the disk." }
+    $ShrinkTo = [int64][Math]::Floor(($Offset - [int64]$LastPart.Offset) / 1MB) * 1MB
+    $ShrinkBy = [int64]$LastPart.Size - $ShrinkTo
+    $ByText = "$([Math]::Ceiling($ShrinkBy / 1MB)) MB"
+    if ($ShrinkTo -lt [int64]$LastVolume.SizeMin) { return & $Refuse "$Name cannot be shrunk by $ByText to make room at the end of the disk: Windows cannot move some files near its end." }
+    if ([int64]$LastVolume.Free - $ShrinkBy -lt 5GB) { return & $Refuse "$Name would have less than 5 GB free after giving $ByText to the recovery partition." }
+    return [PSCustomObject]@{ Ok = $true; Offset = $Offset; Size = $Size; Shrink = $LastPart; ShrinkTo = $ShrinkTo; ShrinkBy = $ShrinkBy; ShrinkName = $Name }
+}
+
+# Puts the disk back as it was before New-RecoveryPartition: removes the new partition and gives its space back.
+function Undo-RecoveryPartition($Disk, $Plan, $Made) {
+    if ($Made) { Remove-Partition -DiskNumber $Disk.Number -PartitionNumber $Made.PartitionNumber -Confirm:$false -ErrorAction SilentlyContinue }
+    if ($Plan.Shrink) { Resize-Partition -DiskNumber $Disk.Number -PartitionNumber $Plan.Shrink.PartitionNumber -Size ([int64]$Plan.Shrink.Size) -ErrorAction SilentlyContinue }
+}
+
+# Makes the partition the plan describes: shrinks the last partition if needed, creates the new one, formats it (NTFS,
+# "Windows RE tools") and marks it as a recovery partition that Windows protects and gives no drive letter. If any part
+# fails, the disk is put back as it was and it returns $null.
+function New-RecoveryPartition($Disk, $Plan) {
+    $DiskNumber = [int]$Disk.Number
+    $Gpt = "$($Disk.PartitionStyle)" -eq 'GPT'
+    $Made = $null; $Shrunk = $false
+    try {
+        if ($Plan.Shrink) {
+            Write-HostTimestamp "Shrinking $($Plan.ShrinkName) by $([Math]::Ceiling($Plan.ShrinkBy / 1MB)) MB to make room at the end of the disk..."
+            Resize-Partition -DiskNumber $DiskNumber -PartitionNumber $Plan.Shrink.PartitionNumber -Size $Plan.ShrinkTo -ErrorAction Stop
+            $Shrunk = $true
+        }
+        Write-HostTimestamp "Creating a $([Math]::Round($Plan.Size / 1MB)) MB recovery partition at the end of disk $DiskNumber..."
+        $Made = if ($Gpt) { New-Partition -DiskNumber $DiskNumber -Offset $Plan.Offset -Size $Plan.Size -ErrorAction Stop }
+                else { New-Partition -DiskNumber $DiskNumber -Offset $Plan.Offset -Size $Plan.Size -MbrType IFS -ErrorAction Stop }
+        # diskpart formats it and sets the type and attributes (protected, no drive letter): the Storage cmdlets cannot
+        # set GPT attributes.
+        $Lines = @("select disk $DiskNumber", "select partition $($Made.PartitionNumber)", 'format quick fs=ntfs label="Windows RE tools"')
+        $Lines += if ($Gpt) { 'set id="de94bba4-06d1-4d40-a16a-bfd50179d6ac" override', 'gpt attributes=0x8000000000000001' } else { 'set id=27 override' }
+        $ScriptFile = Join-Path $env:windir "Temp\Windows-Fix-Up_recovery_$([guid]::NewGuid().ToString('N')).txt"
+        try {
+            [IO.File]::WriteAllLines($ScriptFile, [string[]]$Lines)
+            $Output = & diskpart.exe /s $ScriptFile 2>&1 | Out-String
+            $Code = $LASTEXITCODE
+        } finally { Remove-Item -LiteralPath $ScriptFile -Force -ErrorAction SilentlyContinue }
+        Write-Host $Output.Trim()
+        if ($Code -ne 0) { throw "diskpart could not format and mark the new partition (exit code $Code)." }
+        $Check = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $Made.PartitionNumber -ErrorAction Stop
+        $Marked = if ($Gpt) { "$($Check.GptType)" -eq $RecoveryGptType } else { [int]$Check.MbrType -eq 0x27 }
+        if (-not $Marked) { throw 'The new partition was not marked as a recovery partition.' }
+        # No drive letter: Windows may have given it one while it was still a data partition.
+        foreach ($Path in @($Check.AccessPaths | Where-Object { $_ -match '^[A-Za-z]:\\$' })) {
+            Remove-PartitionAccessPath -DiskNumber $DiskNumber -PartitionNumber $Made.PartitionNumber -AccessPath $Path -ErrorAction SilentlyContinue
+        }
+        return $Check
+    } catch {
+        Write-HostTimestamp "Could not create the recovery partition: $($_.Exception.Message) Putting the disk back as it was..." -ForegroundColor Yellow
+        Undo-RecoveryPartition $Disk ([PSCustomObject]@{ Shrink = $(if ($Shrunk) { $Plan.Shrink }) }) $Made
+        return $null
+    }
+}
+
+# Whether an image is for the same Windows as this one: the same build, or one of a pair that share their files and
+# differ only by an enablement package (Windows 10 2004 to 22H2, Windows 11 22H2/23H2 and 24H2/25H2).
+function Test-SameWindowsBuild([int]$A, [int]$B) {
+    if ($A -eq $B) { return $true }
+    foreach ($Family in @(@(19041, 19042, 19043, 19044, 19045), @(22621, 22631), @(26100, 26200))) {
+        if ($Family -contains $A -and $Family -contains $B) { return $true }
+    }
+    return $false
+}
+
+# The build of the first image in a Windows image file (install.wim or install.esd), or 0.
+function Get-ImageBuild([string]$Image) {
+    $Info = & dism.exe /English /Get-WimInfo "/WimFile:$Image" /Index:1 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -and $Info -match 'Version\s*:\s*\d+\.\d+\.(\d+)') { return [int]$Matches[1] }
+    return 0
+}
+
+# Copies Winre.wim out of a Windows image file into $Work (an install.esd is first exported to a temporary
+# install.wim, since only a .wim can be opened). Returns its path, or $null.
+function Export-WinreImage([string]$Image, [string]$Work) {
+    $Wim = $Image
+    if ($Image -like '*.esd') {
+        $Free = (Get-PSDrive -Name $WindowsDriveLetter.Trim(':') -ErrorAction SilentlyContinue).Free
+        if ($Free -lt 12GB) { Write-HostTimestamp "Skipping $Image`: opening an .esd file needs 12 GB free on $WindowsDriveLetter." -ForegroundColor Yellow; return $null }
+        $Wim = Join-Path $Work 'install.wim'
+        & dism.exe /English /Export-Image "/SourceImageFile:$Image" /SourceIndex:1 "/DestinationImageFile:$Wim" /Compress:max 2>&1 | Out-Host
+        if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $Wim -Force -ErrorAction SilentlyContinue; return $null }
+    }
+    $Mount = Join-Path $Work 'mount'
+    $Result = $null
+    New-Item -ItemType Directory -Path $Mount -Force | Out-Null
+    & dism.exe /English /Mount-Image "/ImageFile:$Wim" /Index:1 "/MountDir:$Mount" /ReadOnly 2>&1 | Out-Host
+    if ($LASTEXITCODE -eq 0) {
+        $Source = Join-Path $Mount 'Windows\System32\Recovery\Winre.wim'
+        if (Test-Path -LiteralPath $Source) {
+            Copy-Item -LiteralPath $Source -Destination (Join-Path $Work 'Winre.wim') -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath (Join-Path $Work 'Winre.wim')) { $Result = Join-Path $Work 'Winre.wim' }
+        }
+    }
+    & dism.exe /English /Unmount-Image "/MountDir:$Mount" /Discard 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { & dism.exe /English /Cleanup-Mountpoints 2>&1 | Out-Host }
+    if ($Wim -ne $Image) { Remove-Item -LiteralPath $Wim -Force -ErrorAction SilentlyContinue }
+    return $Result
+}
+
+# The recovery environment's image (Winre.wim) for this Windows, where "reagentc /enable" takes it from
+# (System32\Recovery). It is already there while the recovery environment is turned off. If it is gone, it comes from
+# Windows installation media for the same version: a USB drive or DVD, or an ISO file in someone's Downloads or Desktop
+# folder (opened read-only and closed again). Returns its path, or $null.
+function Get-WinreImage {
+    $Target = Join-Path $env:windir 'System32\Recovery\Winre.wim'
+    if (Test-Path -LiteralPath $Target) { Write-HostTimestamp "Using the recovery environment image in $Target."; return $Target }
+    $Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
+    Write-HostTimestamp "The recovery environment image is not in $Target. Looking for Windows installation media for build $Build..."
+    $Work = Join-Path $env:windir 'Temp\Windows-Fix-Up_winre'
+    if (-not (Test-Path -LiteralPath (Join-Path $Work 'mount'))) { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Path $Work -Force | Out-Null
+    $Found = $null
+    $TryImage = {
+        param([string]$Image)
+        $ImageBuild = Get-ImageBuild $Image
+        if (-not (Test-SameWindowsBuild $ImageBuild $Build)) { Write-HostTimestamp "Skipping $Image`: it is build $ImageBuild, not $Build."; return $null }
+        Write-HostTimestamp "Taking the recovery environment image from $Image (build $ImageBuild)..."
+        Export-WinreImage $Image $Work
+    }
+    # Drives: a Windows USB drive or DVD, or an ISO that is already open.
+    foreach ($Volume in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and "$($_.DriveLetter)" -ne $WindowsDriveLetter.Trim(':') })) {
+        foreach ($Name in 'install.wim', 'install.esd') {
+            $Image = "$($Volume.DriveLetter):\sources\$Name"
+            if (-not $Found -and (Test-Path -LiteralPath $Image)) { $Found = & $TryImage $Image }
+        }
+    }
+    # ISO files in Downloads and on the desktop (Windows ISOs are several GB), newest first.
+    if (-not $Found) {
+        $Isos = @(Get-ChildItem -Path "$env:SystemDrive\Users\*\Downloads\*.iso", "$env:SystemDrive\Users\*\Desktop\*.iso" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Length -gt 2GB } | Sort-Object LastWriteTime -Descending)
+        foreach ($Iso in $Isos) {
+            if ($Found) { break }
+            $Opened = $null
+            try {
+                $Opened = Mount-DiskImage -ImagePath $Iso.FullName -Access ReadOnly -PassThru -ErrorAction Stop
+                $Letter = (Get-Volume -DiskImage $Opened -ErrorAction Stop).DriveLetter
+                foreach ($Name in 'install.wim', 'install.esd') {
+                    $Image = "${Letter}:\sources\$Name"
+                    if (-not $Found -and (Test-Path -LiteralPath $Image)) { $Found = & $TryImage $Image }
+                }
+            } catch {
+                Write-HostTimestamp "Could not open $($Iso.FullName): $($_.Exception.Message)" -ForegroundColor Yellow
+            } finally {
+                if ($Opened) { Dismount-DiskImage -ImagePath $Iso.FullName -ErrorAction SilentlyContinue | Out-Null }
+            }
+        }
+    }
+    if ($Found) {
+        Copy-Item -LiteralPath $Found -Destination $Target -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $Target)) { $Found = $null }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $Work 'mount\Windows'))) { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($Found) { return $Target }
+    return $null
+}
+
+# The recovery environment on a recovery partition of its own, at the end of the disk. Runs after the standard check
+# above, which may have just turned it on (on the Windows drive when there is no recovery partition).
+if ($RebuildRecoveryPartition) {
+    Invoke-Task -Description 'Rebuilding the recovery partition...' -ScriptBlock {
+        $Info = (& reagentc.exe /info 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) { Add-Finding Warning "Could not read the recovery environment's status (exit code $LASTEXITCODE), so the recovery partition was not rebuilt."; return }
+        try {
+            $WindowsPartition = Get-Partition -DriveLetter $WindowsDriveLetter.Trim(':') -ErrorAction Stop
+            $Disk = Get-Disk -Number $WindowsPartition.DiskNumber -ErrorAction Stop
+        } catch { Add-Finding Warning "Could not read the Windows drive's disk ($($_.Exception.Message)), so the recovery partition was not rebuilt."; return }
+
+        # Already on a recovery partition: nothing to do. Anywhere else (the Windows drive, or a partition that is gone):
+        # turning it off puts its image back in System32\Recovery, ready to move.
+        $WasOn = $false
+        if ($Info -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)') {
+            $Where = Get-Partition -DiskNumber ([int]$Matches[1]) -PartitionNumber ([int]$Matches[2]) -ErrorAction SilentlyContinue
+            if ($Where -and ("$($Where.GptType)" -eq $RecoveryGptType -or [int]$Where.MbrType -eq 0x27)) {
+                Add-Finding OK "The recovery environment already has a recovery partition of its own (disk $($Matches[1]), partition $($Matches[2])). Nothing was changed."
+                return
+            }
+            Write-HostTimestamp 'The recovery environment is not on a recovery partition of its own. Turning it off to move it...'
+            & reagentc.exe /disable 2>&1 | Out-Host
+            $WasOn = $true
+        }
+        $TurnBackOn = { if ($WasOn) { Write-HostTimestamp 'Turning the recovery environment back on where it was...'; & reagentc.exe /enable 2>&1 | Out-Host } }
+
+        $Image = Get-WinreImage
+        if (-not $Image) {
+            & $TurnBackOn
+            $Build = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
+            Add-Finding Warning "The recovery partition was not rebuilt: the recovery environment's files are missing, and no Windows installation media for this version (build $Build) was found to take them from. Connect a Windows installation USB drive for this version, or download the Windows ISO file from microsoft.com/software-download into the Downloads folder, then run this option again."
+            return
+        }
+
+        # 1 GB, or more for a large image: some updates of the recovery environment need room to spare on its partition.
+        $Size = [int64][Math]::Max(1GB, [Math]::Ceiling(((Get-Item -LiteralPath $Image -Force).Length + 400MB) / 1MB) * 1MB)
+        $Partitions = @(Get-Partition -DiskNumber $Disk.Number -ErrorAction SilentlyContinue)
+        $LastPart = @($Partitions | Sort-Object { [int64]$_.Offset })[-1]
+        $LastVolume = [PSCustomObject]@{ FileSystem = ''; Free = [int64]0; SizeMin = [int64]$LastPart.Size }
+        try {
+            $Volume = Get-Volume -Partition $LastPart -ErrorAction Stop
+            $LastVolume.FileSystem = "$($Volume.FileSystem)"
+            $LastVolume.Free = [int64]$Volume.SizeRemaining
+            $LastVolume.SizeMin = [int64](Get-PartitionSupportedSize -DiskNumber $Disk.Number -PartitionNumber $LastPart.PartitionNumber -ErrorAction Stop).SizeMin
+        } catch { }
+        $Plan = Get-RecoveryPartitionPlan $Disk $Partitions $Size $LastVolume
+        if (-not $Plan.Ok) {
+            & $TurnBackOn
+            Add-Finding Warning "The recovery partition was not rebuilt, and nothing on the disk was changed: $($Plan.Reason)"
+            return
+        }
+        Write-Host "  [detail] Disk $($Disk.Number) ($($Disk.PartitionStyle), $([Math]::Round($Disk.Size / 1GB, 1)) GB): new partition at offset $($Plan.Offset), $($Plan.Size) bytes$(if ($Plan.Shrink) { "; $($Plan.ShrinkName) shrinks from $($Plan.Shrink.Size) to $($Plan.ShrinkTo) bytes" })."
+
+        $Made = New-RecoveryPartition $Disk $Plan
+        if (-not $Made) {
+            & $TurnBackOn
+            Add-Finding Warning 'Could not create the recovery partition, so the disk was put back as it was. The details are in the log.'
+            return
+        }
+        & reagentc.exe /enable 2>&1 | Out-Host
+        $After = (& reagentc.exe /info 2>&1 | Out-String)
+        $SizeText = "$([Math]::Round($Plan.Size / 1MB)) MB"
+        $ShrinkText = if ($Plan.Shrink) { " ($($Plan.ShrinkName) gave $([Math]::Ceiling($Plan.ShrinkBy / 1MB)) MB for it)" } else { '' }
+        if ($After -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)' -and [int]$Matches[1] -eq [int]$Disk.Number -and [int]$Matches[2] -eq [int]$Made.PartitionNumber) {
+            Add-Finding Note "Created a $SizeText recovery partition at the end of disk $($Disk.Number)$ShrinkText and put the Windows Recovery Environment on it."
+            $Older = @(Get-Partition -DiskNumber $Disk.Number -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -ne $Made.PartitionNumber -and ("$($_.GptType)" -eq $RecoveryGptType -or [int]$_.MbrType -eq 0x27) })
+            foreach ($Old in $Older) { Add-Finding Note "An older recovery partition is still on the disk (partition $($Old.PartitionNumber), $([Math]::Round($Old.Size / 1MB)) MB). The recovery environment no longer uses it; it may belong to the computer maker's own recovery tools." }
+        } elseif ($After -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)') {
+            Add-Finding Warning "Created a $SizeText recovery partition at the end of disk $($Disk.Number)$ShrinkText, but Windows turned the recovery environment on somewhere else (disk $($Matches[1]), partition $($Matches[2])). It works there; the new partition is unused."
+        } else {
+            Write-HostTimestamp 'The recovery environment could not be turned on with the new partition. Putting the disk back as it was...' -ForegroundColor Yellow
+            Undo-RecoveryPartition $Disk $Plan $Made
+            & $TurnBackOn
+            Add-Finding Warning "The recovery environment could not be turned on with a new recovery partition, so the partition was removed and the disk put back as it was. $InPlaceUpgradeHint"
+        }
     }
 }
 
