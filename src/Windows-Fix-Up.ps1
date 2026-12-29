@@ -76,7 +76,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.28.2'
+$ScriptVersion = '2026.12.28.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -7929,11 +7929,12 @@ function New-RecoveryPartition($Disk, $Plan) {
     }
 }
 
-# Whether an image is for the same Windows as this one: the same build, or one of a pair that share their files and
-# differ only by an enablement package (Windows 10 2004 to 22H2, Windows 11 22H2/23H2 and 24H2/25H2).
+# Whether an image is for the same Windows as this one: the same build, or builds that share their files and differ
+# only by an enablement package (Windows 10 2004 to 22H2; Windows 11 22H2/23H2; Windows 11 24H2/25H2 and the Insider
+# builds 26220 and 26300 made from them).
 function Test-SameWindowsBuild([int]$A, [int]$B) {
     if ($A -eq $B) { return $true }
-    foreach ($Family in @(@(19041, 19042, 19043, 19044, 19045), @(22621, 22631), @(26100, 26200))) {
+    foreach ($Family in @(@(19041, 19042, 19043, 19044, 19045), @(22621, 22631), @(26100, 26200, 26220, 26300))) {
         if ($Family -contains $A -and $Family -contains $B) { return $true }
     }
     return $false
@@ -7974,19 +7975,50 @@ function Export-WinreImage([string]$Image, [string]$Work) {
     return $Result
 }
 
+# Copies a Winre.wim left on one of the disk's recovery partitions (Recovery\WindowsRE, where the recovery environment
+# keeps it) into $Work. Each partition is opened at a temporary folder, never given a drive letter, and closed again.
+# Returns its path, or $null.
+function Copy-WinreFromRecoveryPartition([int]$DiskNumber, [string]$Work) {
+    $Parts = @(Get-Partition -DiskNumber $DiskNumber -ErrorAction SilentlyContinue | Where-Object { "$($_.GptType)" -eq $RecoveryGptType -or [int]$_.MbrType -eq 0x27 })
+    foreach ($Part in $Parts) {
+        $Folder = Join-Path $Work "partition$($Part.PartitionNumber)"
+        New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+        $Opened = $false
+        try {
+            Add-PartitionAccessPath -DiskNumber $DiskNumber -PartitionNumber $Part.PartitionNumber -AccessPath "$Folder\" -ErrorAction Stop
+            $Opened = $true
+            $Source = Join-Path $Folder 'Recovery\WindowsRE\Winre.wim'
+            if (Test-Path -LiteralPath $Source) {
+                $Copy = Join-Path $Work 'Winre.wim'
+                Copy-Item -LiteralPath $Source -Destination $Copy -Force -ErrorAction Stop
+                Write-HostTimestamp "Found the recovery environment image on recovery partition $($Part.PartitionNumber)."
+                return $Copy
+            }
+        } catch {
+            Write-HostTimestamp "Could not look inside recovery partition $($Part.PartitionNumber): $($_.Exception.Message)" -ForegroundColor Yellow
+        } finally {
+            if ($Opened) { Remove-PartitionAccessPath -DiskNumber $DiskNumber -PartitionNumber $Part.PartitionNumber -AccessPath "$Folder\" -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $Folder -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $null
+}
+
 # The recovery environment's image (Winre.wim) for this Windows, where "reagentc /enable" takes it from
-# (System32\Recovery). It is already there while the recovery environment is turned off. If it is gone, it comes from
-# Windows installation media for the same version: a USB drive or DVD, or an ISO file in someone's Downloads or Desktop
-# folder (opened read-only and closed again). Returns its path, or $null.
-function Get-WinreImage {
+# (System32\Recovery). It is already there while the recovery environment is turned off. If it is gone, it may still be
+# on one of the disk's recovery partitions; if not, it comes from Windows installation media for the same version: a
+# USB drive or DVD, or an ISO file in someone's Downloads or Desktop folder (opened read-only and closed again).
+# Returns its path, or $null.
+function Get-WinreImage([int]$DiskNumber) {
     $Target = Join-Path $env:windir 'System32\Recovery\Winre.wim'
     if (Test-Path -LiteralPath $Target) { Write-HostTimestamp "Using the recovery environment image in $Target."; return $Target }
     $Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
-    Write-HostTimestamp "The recovery environment image is not in $Target. Looking for Windows installation media for build $Build..."
     $Work = Join-Path $env:windir 'Temp\Windows-Fix-Up_winre'
     if (-not (Test-Path -LiteralPath (Join-Path $Work 'mount'))) { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Path $Work -Force | Out-Null
-    $Found = $null
+    Write-HostTimestamp "The recovery environment image is not in $Target. Looking on the disk's recovery partitions..."
+    $Found = Copy-WinreFromRecoveryPartition $DiskNumber $Work
+    if (-not $Found) { Write-HostTimestamp "Not there either. Looking for Windows installation media for build $Build..." }
     $TryImage = {
         param([string]$Image)
         $ImageBuild = Get-ImageBuild $Image
@@ -8057,7 +8089,7 @@ if ($RebuildRecoveryPartition) {
         }
         $TurnBackOn = { if ($WasOn) { Write-HostTimestamp 'Turning the recovery environment back on where it was...'; & reagentc.exe /enable 2>&1 | Out-Host } }
 
-        $Image = Get-WinreImage
+        $Image = Get-WinreImage $Disk.Number
         if (-not $Image) {
             & $TurnBackOn
             $Build = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
@@ -8068,6 +8100,31 @@ if ($RebuildRecoveryPartition) {
         # 1 GB, or more for a large image: some updates of the recovery environment need room to spare on its partition.
         $Size = [int64][Math]::Max(1GB, [Math]::Ceiling(((Get-Item -LiteralPath $Image -Force).Length + 400MB) / 1MB) * 1MB)
         $Partitions = @(Get-Partition -DiskNumber $Disk.Number -ErrorAction SilentlyContinue)
+
+        # The recovery partition may still be there, unused because the recovery environment was turned off or its
+        # files were lost: turning it on puts it back there, when there is room. If it lands anywhere else (the Windows
+        # drive), it is turned off again and a new partition is made.
+        $Existing = @($Partitions | Where-Object { "$($_.GptType)" -eq $RecoveryGptType -or [int]$_.MbrType -eq 0x27 })
+        if ($Existing) {
+            Write-HostTimestamp "The disk has a recovery partition already (partition $(($Existing | ForEach-Object PartitionNumber) -join ', ')). Turning the recovery environment on to use it..."
+            & reagentc.exe /enable 2>&1 | Out-Host
+            $Now = (& reagentc.exe /info 2>&1 | Out-String)
+            if ($Now -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)') {
+                $NowDisk = [int]$Matches[1]; $NowPart = [int]$Matches[2]
+                if ($NowDisk -eq [int]$Disk.Number -and @($Existing | ForEach-Object { [int]$_.PartitionNumber }) -contains $NowPart) {
+                    Add-Finding Note "Turned the Windows Recovery Environment back on, on the existing recovery partition (disk $NowDisk, partition $NowPart). No partitions were changed."
+                    return
+                }
+                Write-HostTimestamp 'It went onto the Windows drive instead (the recovery partition is probably too small). Turning it off again...'
+                & reagentc.exe /disable 2>&1 | Out-Host
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $env:windir 'System32\Recovery\Winre.wim'))) {
+                & $TurnBackOn
+                Add-Finding Warning "The recovery environment could not be turned on with the existing recovery partition, and its image is no longer in System32\Recovery. $InPlaceUpgradeHint"
+                return
+            }
+            $Image = Join-Path $env:windir 'System32\Recovery\Winre.wim'
+        }
         $LastPart = @($Partitions | Sort-Object { [int64]$_.Offset })[-1]
         $LastVolume = [PSCustomObject]@{ FileSystem = ''; Free = [int64]0; SizeMin = [int64]$LastPart.Size }
         try {
