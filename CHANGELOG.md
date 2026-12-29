@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+## 2026.12.28.4 (2026-12-28)
+
+This release makes **System details** smooth on slower computers, adds an option to bring back a deleted **recovery partition**, and makes **Disable manufacturer background services** turn off only the extras.
+
 ### New
 
 - **Rebuild the recovery partition.** A new option under **Advanced** puts the Windows Recovery Environment back on a recovery partition, so "Reset this PC" and startup repair work again. If the recovery partition is still there, it reuses it and changes no partitions; if it was deleted, it makes a new one. It always goes at the very end of the disk: the space comes from free space there, or from the end of the last partition (about 1 GB). If that is not possible it says why and changes nothing, and if anything fails partway, the disk is put back as it was. When the recovery files are missing too, it looks for a copy on the disk's recovery partitions, then takes them from Windows installation media for the same version (a USB drive, DVD or an ISO file in Downloads). It changes the disk's partitions, so it is not part of **Select all**: back up first.
@@ -13,12 +17,12 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Live updates no longer make System details lag.** Busiest programs and Connections now update only while you can see them: they pause when you scroll away, minimize the window or Find hides them, and catch up as soon as they are back in view. Each update redraws only what changed, so scrolling stays smooth, and a slower computer waits longer between updates. A new **Live updates** switch at the top turns them off. It starts off on computers with 4 or fewer processor threads.
+- **Sections listed on the left.** System details now lists its sections in a column on the left instead of a row of links under the title. Click one to go to it; the section you are reading is highlighted as you scroll, and Find hides the sections it leaves empty. The window opens a little wider to make room.
+- **Connection names first.** Each connection now reads as the name of the computer at the other end, then its address and port (for example `www.bing.com (203.0.113.71:443)`), with named connections listed first. Names are looked up for incoming connections as well as outgoing ones, and an address that had no name is tried again a few minutes later. Some programs, such as browsers using secure DNS, look up names themselves, so some connections can still show only an address.
+- **Program files on hover.** Hold the mouse over a program in **Busiest programs** or on an **Out:** or **In:** connection row to see the program's file. Busiest programs now lists each program on its own line, with the total at the top. Saved and copied reports still include the files.
 - **Manufacturer services: only the extras.** **Disable manufacturer background services** used to disable every HP, Dell, ASUS, Lenovo and Acer service, which could break hotkeys, sound, battery settings, docks or printing. It now disables only background extras: telemetry, support and diagnostic agents, update checkers and app-delivery helpers. Services that run hardware, and any it does not recognize, are left on. It also finds services whose name leaves the brand out, by the company that made the program, and the summary lists what it disabled, with each one's earlier startup type.
 - **Manufacturer services stay off.** That step now runs after the app re-registration, Windows Updates and Winget upgrades, so services from Dell, HP and other brands that those steps reinstall or switch back on are disabled too.
-- **Sections listed on the left.** System details now lists its sections in a column on the left instead of a row of links under the title. Click one to go to it; the section you are reading is highlighted as you scroll, and Find hides the sections it leaves empty. The window opens a little wider to make room.
-- **Program files on hover.** Hold the mouse over a program in **Busiest programs** or on an **Out:** or **In:** connection row to see the program's file. Busiest programs now lists each program on its own line, with the total at the top. Saved and copied reports still include the files.
-- **Connection names first.** Each connection now reads as the name of the computer at the other end, then its address and port (for example `www.bing.com (203.0.113.71:443)`), with named connections listed first. Names are looked up for incoming connections as well as outgoing ones, and an address that had no name is tried again a few minutes later. Some programs, such as browsers using secure DNS, look up names themselves, so some connections can still show only an address.
-- **Live updates no longer make System details lag.** Busiest programs and Connections now update only while you can see them: they pause when you scroll away, minimize the window or Find hides them, and catch up as soon as they are back in view. Each update redraws only what changed, so scrolling stays smooth, and a slower computer waits longer between updates. A new **Live updates** switch at the top turns them off. It starts off on computers with 4 or fewer processor threads.
 
 ## 2026.12.27.4 (2026-12-27)
 
