@@ -6,6 +6,11 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### New
+
+- **Rebuild the recovery partition.** A new option under **Advanced** puts the Windows Recovery Environment back on a recovery partition, so "Reset this PC" and startup repair work again. If the recovery partition is still there, it reuses it and changes no partitions; if it was deleted, it makes a new one. It always goes at the very end of the disk: the space comes from free space there, or from the end of the last partition (about 1 GB). If that is not possible it says why and changes nothing, and if anything fails partway, the disk is put back as it was. When the recovery files are missing too, it looks for a copy on the disk's recovery partitions, then takes them from Windows installation media for the same version (a USB drive, DVD or an ISO file in Downloads). It changes the disk's partitions, so it is not part of **Select all**: back up first.
+- **Missing recovery partition in System details.** The Recovery environment row now says when the recovery environment works from the Windows drive because it has no recovery partition, and points to the new option.
+
 ### Improved
 
 - **Sections listed on the left.** System details now lists its sections in a column on the left instead of a row of links under the title. Click one to go to it; the section you are reading is highlighted as you scroll, and Find hides the sections it leaves empty. The window opens a little wider to make room.
