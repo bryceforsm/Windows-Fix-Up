@@ -6,13 +6,16 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+## 2026.12.29.5 (2026-12-29)
+
+This release makes **System details** much faster (about 45 seconds down to under 10 on a test computer) and gives it more ways to find what is wrong: tiles that sum the computer up at a glance, a list of what happened in the last 14 days, a connection test that tells Wi-Fi trouble from internet trouble, browser extensions that did not come from the store, a new **Apps, Office and Search** section, and checks of system files, the user profile and, on work computers, Group Policy and device management. System details can now also be opened straight from the first window.
+
 ### New
 
 - **System details at a glance.** Six tiles at the top of System details sum the computer up: how busy the processor is (with a graph of the last two minutes), memory in use and the free space on the Windows drive (each with a bar), time since the last restart, whether it is protected, and when the last update was installed. Processor and memory update every two seconds while **Live updates** is on, and a tile turns amber or red when what it shows needs attention.
-
-- **Browser extensions.** Under **Security**, System details lists the extensions in each profile of Edge, Chrome, Brave and Firefox: on or off, version, when each was added, and where it came from. It warns about ones that did not come from the browser's store (added by another program, or loaded from a folder), which is how adware and "search helpers" usually arrive.
-- **Test the connection.** A button under **Internet** measures for about 15 seconds how fast and how steadily the router and the internet answer, and how fast names are looked up (DNS). It then says whether slowness or drops come from the Wi-Fi (or cable) or from the internet connection itself.
 - **What happened in the last 14 days.** The first item under **Updates and recent changes** lists updates, programs and drivers installed, blue screens, unexpected shutdowns, crashes and restore points in one place, newest first, so you can see what came just before a problem started.
+- **Test the connection.** A button under **Internet** measures for about 15 seconds how fast and how steadily the router and the internet answer, and how fast names are looked up (DNS). It then says whether slowness or drops come from the Wi-Fi (or cable) or from the internet connection itself.
+- **Browser extensions.** Under **Security**, System details lists the extensions in each profile of Edge, Chrome, Brave and Firefox: on or off, version, when each was added, and where it came from. It warns about ones that did not come from the browser's store (added by another program, or loaded from a folder), which is how adware and "search helpers" usually arrive.
 - **Apps, Office and Search.** A new section in System details:
   - Whether the parts of Windows that make up Start, the taskbar, search and the Store are there for your account.
   - Store and built-in apps that keep failing to install or update.
@@ -26,9 +29,9 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 ### Improved
 
 - **System details fills in much faster.** The checks now run several at a time instead of one after another, the slowest ones ask Windows for less, and the size of the folders on the Windows drive is measured faster. On a test computer System details went from about 45 seconds to under 10. It also no longer slows down when you switch to another window while it collects, and without administrator rights it no longer waits on the TPM, which only an administrator can read. Each section and row still appears in its usual place.
+- **Straight to System details.** The first window, which asks for administrator rights, now has an **Open System details instead** link for when you only want to look: after Windows' permission prompt, only System details opens, without the repair screen.
 - **Section icons and warning counts.** Each section of System details has an icon, in the list on the left and in its heading, and the list shows how many warnings (amber) or problems (red) each section has, so you can see where to look.
 - **Bars for the busiest programs.** In **Using the most memory** and **Using the processor now**, each program has a bar sized by its share, so the heavy ones stand out at a glance. The bars follow the live updates.
-- **Straight to System details.** The first window, which asks for administrator rights, now has an **Open System details instead** link for when you only want to look: after Windows' permission prompt, only System details opens, without the repair screen.
 - **Back to the menu in the text menu.** When a run started from the text menu (`-Cli`) is done, press **M** to go back to the menu and run something else, with the options you chose still switched on. The window's own **Back to the start** button already did this.
 
 ## 2026.12.28.4 (2026-12-28)
