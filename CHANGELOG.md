@@ -10,6 +10,17 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 - **System details at a glance.** Six tiles at the top of System details sum the computer up: how busy the processor is (with a graph of the last two minutes), memory in use and the free space on the Windows drive (each with a bar), time since the last restart, whether it is protected, and when the last update was installed. Processor and memory update every two seconds while **Live updates** is on, and a tile turns amber or red when what it shows needs attention.
 
+- **What happened in the last 14 days.** The first item under **Updates and recent changes** lists updates, programs and drivers installed, blue screens, unexpected shutdowns, crashes and restore points in one place, newest first, so you can see what came just before a problem started.
+- **Apps, Office and Search.** A new section in System details:
+  - Whether the parts of Windows that make up Start, the taskbar, search and the Store are there for your account.
+  - Store and built-in apps that keep failing to install or update.
+  - Whether Windows Search is running, with its errors.
+  - Your Microsoft Office: version, update channel, whether it updates itself, and a warning when it no longer gets security updates or when more than one Office is installed.
+  - A **Check for program updates** button that asks winget which programs have a newer version.
+- **System files.** Under **Crashes and stability**: the result of the last system file check (SFC), and whether Windows has marked its store of system files as damaged.
+- **Temporary profile.** Under **Accounts and groups**: whether your profile loaded normally, or Windows signed you in with a temporary one, where your files and desktop seem to be gone.
+- **Work computers: Group Policy and device management.** On a computer an organization manages: when Group Policy last applied and which parts failed, and when the computer last checked in with Intune or another management service.
+
 ### Improved
 
 - **System details fills in much faster.** The checks now run several at a time instead of one after another, the slowest ones ask Windows for less, and the size of the folders on the Windows drive is measured faster. On a test computer System details went from about 45 seconds to under 10. It also no longer slows down when you switch to another window while it collects, and without administrator rights it no longer waits on the TPM, which only an administrator can read. Each section and row still appears in its usual place.
