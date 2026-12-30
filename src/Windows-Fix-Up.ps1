@@ -76,7 +76,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.3'
+$ScriptVersion = '2026.12.29.4'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -2254,9 +2254,10 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # without a label is one line of a list (group members, connections). -Map: a disk's partitions, drawn as a bar (see
 # Invoke-Check 'Partitions'). -Table: tab-separated text for "Copy as a table" (it pastes into Excel). -Probe: the row
 # gets a "Find switch port and VLAN" button (wired adapters). -Usage: a drive's size and free space, drawn as a bar. -Tip: shown when the
-# mouse is over the row's name (a program's file); a field can have one too (New-Field -Tip).
-function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '') {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim() })
+# mouse is over the row's name (a program's file); a field can have one too (New-Field -Tip). -Action: the row gets a button
+# that finds out more when clicked (Kind 'Winget': program updates).
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null) {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action })
 }
 # A field: a label and a value, and maybe a tip (shown on hover) and a share (0-1, drawn as a bar after the value).
 function New-Field([string]$Label, [string]$Value, [string]$Tip = '', [double]$Share = -1) { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip.Trim()) { $F.Tip = $Tip.Trim() }; if ($Share -ge 0) { $F.Share = [Math]::Round([Math]::Min(1.0, $Share), 2) }; $F } }
@@ -2449,6 +2450,58 @@ Invoke-Check 'Management' {
         Add-Item 'Management' "Managed by an organization ($By)" 'Info' 'A work or school organization controls some settings, which is why they cannot be changed here. Resets of policies, network or Windows Update may be undone by it, or may cut off its access: check with its IT first.' $Fields
     } else {
         Add-Item 'Management' 'Not managed by an organization' 'OK' '' $Fields
+    }
+}
+# Group Policy and device management, on computers an organization manages: when its settings last arrived, the parts
+# that failed and recent errors. Group Policy needs the domain's servers (the office network, or VPN). A home computer
+# has only local policy, which Update policies and Browser policies cover: no rows.
+Invoke-Check 'Group Policy' {
+    $M = Get-Management
+    if ($M.Domain) {
+        $State = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Extension-List'
+        $Core = Get-ItemProperty -LiteralPath "$State\{00000000-0000-0000-0000-000000000000}" -ErrorAction SilentlyContinue
+        $Last = if ($Core.EndTimeHi) { try { [datetime]::FromFileTime(([int64]$Core.EndTimeHi -shl 32) -bor ([int64]$Core.EndTimeLo -band 4294967295)) } catch { $null } } else { $null }
+        # Each part (security settings, scripts, drive mappings, ...) keeps the result of its last run.
+        $Failed = @(Get-ChildItem -LiteralPath $State -ErrorAction SilentlyContinue | ForEach-Object {
+            $Code = [int64](Get-ItemProperty -LiteralPath $_.PSPath).Status
+            if ($Code) {
+                $Part = try { "$((Get-Item -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\GPExtensions\$($_.PSChildName)").GetValue(''))" } catch { '' }
+                '{0} (error 0x{1:X8})' -f $(if ($Part) { $Part } else { $_.PSChildName }), ($Code -band 4294967295)
+            }
+        })
+        $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-GroupPolicy'; Level = 1, 2; StartTime = $Since7 } 300
+        $Fields = @(
+            New-Field 'Last applied' $(if ($Last) { "$($Last.ToString('g')) ($(Format-Age $Last))" })
+            foreach ($F in $Failed) { New-Field 'Failed part' $F }
+            foreach ($G in @($Ev | Group-Object Id | Sort-Object Count -Descending | Select-Object -First 4)) { New-Field "Error $($G.Name) x$($G.Count)" (("$($G.Group[0].Message)" -split '(?<=\.)\s+')[0]) }
+        )
+        if ($Failed -or $Ev) {
+            $Value = @(if ($Ev) { "$($Ev.Count) error(s) in 7 days" }; if ($Failed) { "$($Failed.Count) part(s) failed" }) -join ', '
+            Add-Item 'Group Policy' $Value 'Warning' 'Some of the organization''s settings did not apply. Errors 1129, 1053 and 1055 mean the domain could not be reached (the office network or VPN); the others are for its IT. "gpupdate /force" in a command prompt tries again.' $Fields
+        } elseif ($Last -and $Last -lt (Get-Date).AddDays(-14)) {
+            Add-Item 'Group Policy' "Applied $(Format-Age $Last)" 'Note' 'The computer has not reached the domain for a while (it needs the office network or VPN), so the organization''s newest settings may not have arrived. Connect to it, then run "gpupdate /force" in a command prompt.' $Fields
+        } else {
+            Add-Item 'Group Policy' $(if ($Last) { "Applied $(Format-Age $Last)" } else { 'Applied' }) 'OK' '' $Fields
+        }
+    }
+    if ($M.Mdm) {
+        # Intune and other management services: the last time the computer checked in, and errors in the log of that.
+        $Sync = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Provisioning\OMADM\Accounts' -ErrorAction SilentlyContinue | ForEach-Object {
+            "$((Get-ItemProperty -LiteralPath "$($_.PSPath)\Protected\ConnInfo" -ErrorAction SilentlyContinue).ServerLastSuccessTime)"
+        } | Where-Object { $_ -match '^\d{8}T\d{6}Z$' } | ForEach-Object { [datetime]::ParseExact($_, "yyyyMMdd'T'HHmmss'Z'", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal) } | Sort-Object -Descending)
+        $Ev = Get-Events @{ LogName = 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin'; Level = 1, 2; StartTime = $Since7 } 500
+        $Fields = @(
+            New-Field 'Last check-in' $(if ($Sync) { "$($Sync[0].ToString('g')) ($(Format-Age $Sync[0]))" })
+            if ($Ev) { New-Field 'Errors (7 days)' "$($Ev.Count), the most: $(Get-TopList ($Ev | Group-Object Id) 4)" }
+        )
+        $Name = 'Device management check-in'
+        if ($Sync -and $Sync[0] -lt (Get-Date).AddDays(-7)) {
+            Add-Item $Name "Checked in $(Format-Age $Sync[0])" 'Warning' 'The computer has not checked in with the organization for over a week, so its settings, apps and security rules may be out of date. In Settings > Accounts > Access work or school, click the account > Info > Sync.' $Fields
+        } elseif ($Ev) {
+            Add-Item $Name "$(if ($Sync) { "Checked in $(Format-Age $Sync[0]), " })$($Ev.Count) error(s) in 7 days" 'Note' 'Some errors are normal (a setting this Windows edition does not have); many of the same are for the organization''s IT.' $Fields
+        } else {
+            Add-Item $Name $(if ($Sync) { "Checked in $(Format-Age $Sync[0])" } else { 'No errors' }) 'OK' '' $Fields
+        }
     }
 }
 # Clock: a clock that is minutes off breaks secure websites, Windows Update, the Store and signing in. The offset is
@@ -2711,6 +2764,54 @@ Invoke-Check 'Memory test' {
     elseif ($Ev[0].Id -eq 1202) { Add-Item 'Memory test' "Errors found on $($Ev[0].TimeCreated.ToString('d'))" 'Problem' 'Windows Memory Diagnostic found errors: a memory module is failing and needs replacing.' }
     else { Add-Item 'Memory test' "No errors ($($Ev[0].TimeCreated.ToString('d')))" 'OK' }
 }
+# System files: the last system file check (sfc /scannow, which the standard repairs run) as Windows logged it in
+# CBS.log, and whether Windows has marked its component store, where good copies of system files come from, as
+# damaged. DISM /CheckHealth only reads that mark: it is quick and changes nothing.
+Invoke-Check 'System files' {
+    $Text = try { $Stream = [IO.File]::Open("$env:windir\Logs\CBS\CBS.log", 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $Stream).ReadToEnd() } finally { $Stream.Close() } } catch { $null }
+    $Culture = [Globalization.CultureInfo]::InvariantCulture
+    if ($null -eq $Text) {
+        Add-Item 'System file check' 'Could not be read' 'Info' 'Windows keeps its record in C:\Windows\Logs\CBS\CBS.log; reading it needs administrator rights.'
+    } else {
+        $Begun = if ($Text -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $Culture) } else { $null }
+        $Lines = @(foreach ($Hit in [regex]::Matches($Text, '(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),[^\r\n]*?\[SR\] ([^\r\n]*)')) {
+            [PSCustomObject]@{ When = [datetime]::ParseExact($Hit.Groups[1].Value, 'yyyy-MM-dd HH:mm:ss', $Culture); What = $Hit.Groups[2].Value }
+        })
+        if (-not $Lines) {
+            Add-Item 'System file check' "None logged$(if ($Begun) { " since $($Begun.ToString('d'))" })" 'Info' 'Windows packs older records away, so an earlier check may not show. The standard repairs run one (SFC).'
+        } else {
+            # The last check: its lines are minutes apart at most, so a gap of half an hour or more starts another one.
+            $First = $Lines.Count - 1
+            while ($First -gt 0 -and ($Lines[$First].When - $Lines[$First - 1].When).TotalMinutes -lt 30) { $First-- }
+            $Run = @($Lines[$First..($Lines.Count - 1)])
+            $Day = "$($Run[-1].When.ToString('d')) ($(Format-Age $Run[-1].When))"
+            $Repaired = @($Run | Where-Object { $_.What -like 'Repairing corrupted file*' } | ForEach-Object What | Select-Object -Unique).Count
+            $Broken = @($Run | Where-Object { $_.What -like 'Cannot repair member file*' -or $_.What -like 'Could not reproject corrupted file*' } | ForEach-Object What | Select-Object -Unique).Count
+            if ($Broken) {
+                Add-Item 'System file check' "Last run ${Day}: $Broken damaged file(s) it could not repair" 'Problem' 'The standard repairs run DISM first, which repairs the store that SFC takes good copies from, and then SFC again. If files stay damaged after that, installing Windows over itself fixes them: run Setup from the Windows download page and keep files and apps.'
+            } elseif ($Repaired) {
+                Add-Item 'System file check' "Last run ${Day}: repaired $Repaired file(s)" 'Note' 'Damaged system files were found and replaced. If it happens again, a failing drive or memory can be the cause: see Drives and Memory test.'
+            } else {
+                Add-Item 'System file check' "Last run ${Day}: no damaged files" 'OK'
+            }
+        }
+    }
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $IsAdmin) { Add-Item 'Component store' 'Not readable without administrator rights' 'Info'; return }
+    if (Test-DuringFixUp (Get-Date)) { Add-Item 'Component store' 'Not checked while Windows Fix-Up is running' 'Info' 'Its repairs work on the component store. Click Refresh once they are done.'; return }
+    # In a PowerShell of its own, so a DISM that waits on Windows Update's servicing does not hold up the details.
+    $Probe = [PowerShell]::Create().AddScript({ "$((Repair-WindowsImage -Online -CheckHealth -ErrorAction Stop).ImageHealthState)" })
+    $Async = $Probe.BeginInvoke()
+    $Health = ''; $Why = ''
+    if ($Async.AsyncWaitHandle.WaitOne(30000)) { try { $Health = "$(@($Probe.EndInvoke($Async))[0])" } catch { $Why = $_.Exception.Message } }
+    else { [void]$Probe.BeginStop($null, $null); $Why = 'DISM did not answer in 30 seconds; Windows Update may be installing something' }
+    switch ($Health) {
+        'Healthy' { Add-Item 'Component store' 'Not marked as damaged' 'OK' }
+        'Repairable' { Add-Item 'Component store' 'Marked as damaged' 'Problem' 'Windows found damage in its store of system files, which SFC and Windows Update take good copies from: updates fail and SFC cannot repair. The standard repairs fix it (DISM /RestoreHealth, which downloads good copies from Windows Update).' }
+        'NonRepairable' { Add-Item 'Component store' 'Damaged beyond repair' 'Problem' 'DISM cannot repair it. Installing Windows over itself fixes it: run Setup from the Windows download page and keep files and apps.' }
+        default { Add-Item 'Component store' 'Could not be checked' 'Info' $Why }
+    }
+}
 Invoke-Check 'System errors (7 days)' {
     $Ev = Get-Events @{ LogName = 'System'; Level = 1, 2; StartTime = $Since7 } 3000
     if ($Ev) { Add-Item 'System errors (7 days)' "$($Ev.Count)" 'Info' ('Most from: ' + (Get-TopList ($Ev | Group-Object ProviderName) 5) + '. Some errors are normal; repeats from the same source are worth searching for.') }
@@ -2719,6 +2820,100 @@ Invoke-Check 'System errors (7 days)' {
 
 # ---------------------------------------------------------------------------
 Start-Section 'Updates and recent changes'
+# What happened: the changes and failures of the last 14 days in one list, newest first, so what came just before a
+# problem is easy to spot ("it started on Tuesday"). The checks after it have the details. Crashes of the same program
+# on the same day are one line, and the list stops at 40 (each line costs the window time to draw).
+Invoke-Check 'What happened (14 days)' {
+    $Rows = New-Object System.Collections.Generic.List[object]
+    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [switch]$DayOnly) { $Rows.Add([PSCustomObject]@{ When = $When; Kind = $Kind; What = $What; DayOnly = [bool]$DayOnly }) }
+    # Each log read once, for all its kinds of events (opening a log is what takes the time).
+    $System = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since14 }
+    ))
+    $Application = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
+        @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; Id = 1033, 1034; StartTime = $Since14 }
+        @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $Since14 }
+        @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; StartTime = $Since14 }
+    ))
+    $Routine = 'Security Intelligence Update|Definition Update|KB2267602'
+    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WindowsUpdateClient' })) {
+        $Title = if ($E.Id -eq 19) { "$($E.Properties[0].Value)" } else { "$($E.Properties[1].Value)" }
+        if (-not $Title -or $Title -match $Routine -or $Title -match '^[0-9A-Z]{12}-') { continue } # (Defender's daily updates, Store apps)
+        if ($E.Id -eq 19) { Add-Event $E.TimeCreated 'Update' "Update installed: $Title" }
+        else { Add-Event $E.TimeCreated 'Failure' ('Update failed (0x{0:X8}): {1}' -f ([int64]$E.Properties[0].Value -band 4294967295), $Title) }
+    }
+    # Programs: Windows Installer logs each install and removal; other installers leave only the day, in the list of
+    # installed programs.
+    $Logged = @{}
+    foreach ($E in @($Application | Where-Object { $_.ProviderName -eq 'MsiInstaller' })) {
+        $Name = "$($E.Properties[0].Value) $($E.Properties[1].Value)".Trim()
+        $Logged["$($E.Properties[0].Value)"] = $true
+        if ($E.Id -eq 1033) { Add-Event $E.TimeCreated 'Program' "Installed: $Name" } else { Add-Event $E.TimeCreated 'Program' "Removed: $Name" }
+    }
+    $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    if ($UserHive) { $Keys += "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" }
+    $Cutoff = $Since14.ToString('yyyyMMdd')
+    # (A program Windows Installer logged is left out; its entry may be named a little differently, "... x64".)
+    $IsLogged = { param($Name) foreach ($L in $Logged.Keys) { if ($Name -like "$L*" -or $L -like "$Name*") { return $true } }; $false }
+    foreach ($A in @(Get-ItemProperty $Keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and "$($_.InstallDate)" -match '^\d{8}$' -and "$($_.InstallDate)" -ge $Cutoff -and -not $_.SystemComponent -and -not (& $IsLogged "$($_.DisplayName)") } | Sort-Object DisplayName -Unique)) {
+        try { Add-Event ([datetime]::ParseExact("$($A.InstallDate)", 'yyyyMMdd', $null)) 'Program' "Installed or updated: $("$($A.DisplayName) $($A.DisplayVersion)".Trim())" -DayOnly } catch { }
+    }
+    $Drivers = @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-UserPnp' } | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { [PSCustomObject]@{ When = $_.TimeCreated; Inf = $Matches[1] } } })
+    if ($Drivers) {
+        $Infs = @($Drivers | ForEach-Object Inf | Select-Object -Unique)
+        $Named = @{}
+        Get-CimInstance Win32_PnPSignedDriver -Filter (($Infs | ForEach-Object { "InfName='$($_ -replace "'", '')'" }) -join ' OR ') -Property InfName, DeviceName, DriverVersion | Where-Object { $_.DeviceName } | ForEach-Object { $Named[$_.InfName] = "$($_.DeviceName) ($($_.DriverVersion))" }
+        foreach ($G in @($Drivers | Group-Object { "$($_.Inf) $($_.When.ToString('yyyyMMddHHmm'))" })) {
+            $Inf = $G.Group[0].Inf
+            Add-Event $G.Group[0].When 'Driver' "Driver installed: $(if ($Named[$Inf]) { $Named[$Inf] } else { $Inf })"
+        }
+    }
+    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WER-SystemErrorReporting' })) {
+        Add-Event $E.TimeCreated 'Failure' "Blue screen$(if ($E.Message -match '(0x[0-9a-fA-F]{8})') { " (stop code $($Matches[1]))" })"
+    }
+    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' })) { Add-Event $E.TimeCreated 'Failure' 'Unexpected shutdown: Windows did not shut down cleanly' }
+    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WHEA-Logger' })) { Add-Event $E.TimeCreated 'Failure' 'Serious hardware error (processor, memory or an expansion card)' }
+    foreach ($Kind in @(@{ Provider = 'Application Error'; Id = 1000; Text = 'Crashed' }, @{ Provider = 'Application Hang'; Id = 1002; Text = 'Stopped responding' })) {
+        $Ev = @($Application | Where-Object { $_.ProviderName -eq $Kind.Provider })
+        foreach ($G in @($Ev | Group-Object { "$($_.Properties[0].Value)|$($_.TimeCreated.ToString('yyyyMMdd'))" })) {
+            Add-Event $G.Group[0].TimeCreated 'Failure' "$($Kind.Text): $($G.Group[0].Properties[0].Value)$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })"
+        }
+    }
+    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Service Control Manager' })) {
+        if (-not (Test-DuringFixUp $E.TimeCreated)) { Add-Event $E.TimeCreated 'Failure' "Service stopped unexpectedly: $($E.Properties[0].Value)" }
+    }
+    try {
+        foreach ($P in @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction Stop)) {
+            $When = try { [datetime]::ParseExact("$($P.CreationTime)".Substring(0, 14), 'yyyyMMddHHmmss', $null).ToLocalTime() } catch { $null }
+            if ($When -and $When -gt $Since14) { Add-Event $When 'Change' "Restore point: $($P.Description)" }
+        }
+    } catch { } # (administrators only)
+    foreach ($G in @($FixUpRuns | Where-Object { $_.Start -gt $Since14 } | Group-Object { $_.Start.ToString('yyyyMMdd') })) {
+        $Latest = @($G.Group | Sort-Object Start -Descending)[0].Start
+        Add-Event $Latest 'Change' "Windows Fix-Up ran$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })"
+    }
+    if (-not $Rows.Count) { Add-Item 'What happened (14 days)' 'Nothing logged' 'OK' 'No updates, installs, crashes or unexpected shutdowns in the last 14 days.'; return }
+    $Sorted = @($Rows | Sort-Object When -Descending)
+    $Shown = @($Sorted | Select-Object -First 40)
+    $Count = { param($K) @($Rows | Where-Object { $_.Kind -eq $K }).Count }
+    $Value = @(
+        if ((& $Count 'Update')) { "$(& $Count 'Update') update(s)" }
+        if ((& $Count 'Program')) { "$(& $Count 'Program') program change(s)" }
+        if ((& $Count 'Driver')) { "$(& $Count 'Driver') driver(s)" }
+        if ((& $Count 'Failure')) { "$(& $Count 'Failure') failure(s)" }
+    ) -join ', '
+    if (-not $Value) { $Value = "$($Rows.Count) event(s)" }
+    $Label = { param($R) $R.When.ToString($(if ($R.DayOnly) { 'ddd d MMM' } else { 'ddd d MMM HH:mm' })) }
+    $Fields = @(foreach ($R in $Shown) { New-Field (& $Label $R) $R.What })
+    $Table = (@("When`tWhat") + @($Sorted | ForEach-Object { "$($_.When.ToString($(if ($_.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' })))`t$($_.What)" })) -join "`n"
+    $More = if ($Sorted.Count -gt $Shown.Count) { " The oldest $($Sorted.Count - $Shown.Count) are left out here; Copy as a table has them all." } else { '' }
+    Add-Item 'What happened (14 days)' $Value 'Info' "Newest first. Did a problem start right after an update, a new program or a driver? A program without a time shows only the day it was installed.$More" $Fields -Table $Table
+}
 Invoke-Check 'Windows Update' {
     $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
     $Count = $Searcher.GetTotalHistoryCount()
@@ -2876,6 +3071,137 @@ Invoke-Check 'Temporary files' {
     else { Add-Item 'Temporary files' (Format-Size $Total) 'Info' }
 }
 
+# ---------------------------------------------------------------------------
+Start-Section 'Apps, Office and Search'
+# The built-in apps that the Start menu, the taskbar, search and the Store are made of: registered for the signed-in
+# user (Windows' list of each account's apps), and their files there. When one is missing, Start or search does not
+# open. (Read from the registry: the AppX commands are not reliable in PowerShell 7.)
+Invoke-Check 'Start menu and built-in apps' {
+    $Sid = if ($UserSid) { $UserSid } else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    $Mine = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\$Sid" -ErrorAction SilentlyContinue | ForEach-Object PSChildName)
+    if (-not $Mine) { Add-Item 'Built-in apps' 'Could not be read' 'Info'; return }
+    $Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
+    $Needed = [ordered]@{ 'Microsoft.Windows.StartMenuExperienceHost' = 'Start menu'; 'Microsoft.Windows.ShellExperienceHost' = 'Taskbar, notifications and quick settings' }
+    if ($Build -ge 22000) { $Needed['MicrosoftWindows.Client.CBS'] = 'Search and parts of Start and the taskbar' } else { $Needed['Microsoft.Windows.Search'] = 'Search' }
+    $Useful = [ordered]@{ 'Microsoft.WindowsStore' = 'Microsoft Store'; 'Microsoft.DesktopAppInstaller' = 'App Installer (winget)' }
+    $Repo = 'Registry::HKEY_CLASSES_ROOT\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
+    $Missing = @(); $NoFiles = @(); $Removed = @()
+    $Fields = @(foreach ($List in $Needed, $Useful) {
+        foreach ($Name in $List.Keys) {
+            $Full = @($Mine | Where-Object { $_ -like "${Name}_*" } | Sort-Object)[-1]
+            if (-not $Full) { if ([object]::ReferenceEquals($List, $Needed)) { $Missing += $List[$Name] } else { $Removed += $List[$Name] }; continue }
+            $Root = (Get-ItemProperty -LiteralPath "$Repo\$Full" -ErrorAction SilentlyContinue).PackageRootFolder
+            if ($Root -and -not (Test-Path -LiteralPath $Root)) { $NoFiles += $List[$Name] }
+            New-Field $List[$Name] "Version $(($Full -split '_')[1])" $Full
+        }
+    })
+    if ($Missing -or $NoFiles) {
+        $Value = @(if ($Missing) { "Not registered: $($Missing -join ', ')" }; if ($NoFiles) { "Files missing: $($NoFiles -join ', ')" }) -join '; '
+        Add-Item 'Start menu and built-in apps' $Value 'Problem' 'These parts of Windows are missing for this account, so Start, search or the taskbar may not open or respond. The standard repairs register the built-in apps again for every account (step "Re-registering all Windows AppX packages").' $Fields
+    } elseif ($Removed) {
+        Add-Item 'Start menu and built-in apps' "Not installed: $($Removed -join ', ')" 'Note' 'Probably removed by a clean-up tool. The Microsoft Store comes back with the command "wsreset -i"; App Installer (which provides winget) from the Store or aka.ms/getwinget.' $Fields
+    } else {
+        Add-Item 'Start menu and built-in apps' 'All there' 'OK' '' $Fields
+    }
+}
+# Store and built-in apps that failed to install or update, from the app installer's log. Error 0x80073D02 only means
+# the app was open, and it is tried again later, so it is left out.
+Invoke-Check 'App installs (7 days)' {
+    $Ev = @(Get-Events @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; Level = 1, 2; StartTime = $Since7 } 2000 | Where-Object { "$($_.Message)" -notmatch '0x80073D02' })
+    $Failures = @($Ev | ForEach-Object {
+        if ("$($_.Message)" -match '([A-Za-z][A-Za-z0-9.\-]+)_\d+\.\d+[\d.]*_') { [PSCustomObject]@{ App = $Matches[1]; When = $_.TimeCreated; Code = $(if ("$($_.Message)" -match '(0x[0-9A-Fa-f]{8})') { $Matches[1].ToUpper() -replace '^0X', '0x' } else { '' }) } }
+    })
+    if (-not $Failures) { Add-Item 'App installs (7 days)' 'No failures' 'OK'; return }
+    # One failure leaves a few lines in the log: count the minutes an app failed in.
+    $Groups = @($Failures | Group-Object App | ForEach-Object {
+        $Tries = @($_.Group | ForEach-Object { $_.When.ToString('yyyyMMddHHmm') } | Select-Object -Unique).Count
+        [PSCustomObject]@{ App = $_.Name; Tries = $Tries; Last = ($_.Group | Sort-Object When -Descending)[0].When; Codes = @($_.Group | ForEach-Object Code | Where-Object { $_ } | Select-Object -Unique) }
+    } | Sort-Object Tries -Descending)
+    $Fields = @(foreach ($G in ($Groups | Select-Object -First 6)) { New-Field $G.App "$($G.Tries) time(s), last $($G.Last.ToString('g'))$(if ($G.Codes) { ", error $($G.Codes -join ', ')" })" })
+    $Core = @($Groups | Where-Object { $_.App -match '^(Microsoft\.Windows\.(StartMenuExperienceHost|ShellExperienceHost|Search)|MicrosoftWindows\.Client\.(CBS|Core)|Microsoft\.WindowsStore|Microsoft\.DesktopAppInstaller|Microsoft\.UI\.Xaml|Microsoft\.VCLibs|Microsoft\.NET\.Native)' })
+    $Value = "$(@($Groups | Measure-Object Tries -Sum).Sum) failure(s): $(($Groups | Select-Object -First 4 | ForEach-Object { "$($_.App) x$($_.Tries)" }) -join ', ')"
+    if ($Core) {
+        Add-Item 'App installs (7 days)' $Value 'Warning' 'Parts of Windows that Start, search or the Store need failed to install or update. The standard repairs register the built-in apps again; "wsreset" (in Start) clears the Store''s cache.' $Fields
+    } else {
+        Add-Item 'App installs (7 days)' $Value $(if ($Groups[0].Tries -ge 5) { 'Note' } else { 'Info' }) 'Apps that failed to install or update. If one keeps failing: Microsoft Store > Library > Get updates, or uninstall and install it again. Search the error code for its usual cause.' $Fields
+    }
+}
+# Windows Search: the service that finds files from Start and File Explorer, its index (what it has found, kept in the
+# search data folder) and its errors.
+Invoke-Check 'Search' {
+    $S = Get-Service -Name WSearch -ErrorAction SilentlyContinue
+    if (-not $S) { Add-Item 'Search' 'Windows Search is not installed' 'Note' 'Start still finds apps and settings, but searching for files is slow and File Explorer cannot search their contents.'; return }
+    $Dir = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Search' -ErrorAction SilentlyContinue).DataDirectory)"
+    $Files = if ($Dir) { @(Get-ChildItem -LiteralPath (Join-Path $Dir 'Applications\Windows') -File -Force -ErrorAction SilentlyContinue) } else { @() } # (administrators only)
+    $Size = [double]($Files | Measure-Object Length -Sum).Sum
+    $Ev = Get-Events @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-Search'; Level = 1, 2; StartTime = $Since7 } 300
+    $Fields = @(
+        New-Field 'Service' "$($S.Status), starts $("$($S.StartType)".ToLower())"
+        if ($Size) { New-Field 'Index size' (Format-Size $Size) }
+        if ($Ev) { New-Field 'Errors (7 days)' "$($Ev.Count), last $($Ev[0].TimeCreated.ToString('g')): $((("$($Ev[0].Message)" -split '(?<=\.)\s+')[0]))" }
+    )
+    $Rebuild = 'Rebuilding the index usually fixes it: Settings > Privacy & security > Searching Windows > Advanced indexing options > Advanced > Rebuild. It takes a few hours to fill again.'
+    if ("$($S.StartType)" -eq 'Disabled') { Add-Item 'Search' 'Turned off' 'Warning' 'Start and File Explorer search for files slowly or not at all. Often done by "tweak" tools: set the Windows Search service back to Automatic (Delayed Start) in Services.' $Fields }
+    elseif ($S.Status -ne 'Running') { Add-Item 'Search' 'Not running' 'Warning' 'Searching for files from Start and File Explorer does not work while it is stopped. Restart the computer; if it stays stopped, its index may be damaged.' $Fields }
+    elseif ($Ev.Count -ge 3) { Add-Item 'Search' "$($Ev.Count) errors in 7 days" 'Warning' "Windows Search keeps failing, so search results are missing or slow. $Rebuild" $Fields }
+    elseif ($Size -ge 20GB) { Add-Item 'Search' "Index is $(Format-Size $Size)" 'Note' "Unusually big: often from folders with millions of files in the index, or an index gone wrong. $Rebuild" $Fields }
+    else { Add-Item 'Search' 'Running' 'OK' $(if ($Ev) { "Search results missing or wrong? $Rebuild" } else { '' }) $Fields }
+}
+# Microsoft Office: which one, its version and update channel, whether it updates itself, and editions that no longer
+# get security updates. The list of installed programs names each Office; Click-to-Run Office (Microsoft 365, and 2016
+# and later from the internet) keeps its version and channel in its own key.
+Invoke-Check 'Microsoft Office' {
+    $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $Products = @(Get-ItemProperty $Keys -ErrorAction SilentlyContinue | Where-Object {
+        "$($_.DisplayName)" -match '^Microsoft (Office|365|Visio|Project)\b' -and "$($_.DisplayName)" -notmatch 'Language|Proofing|MUI|Click-to-Run|Shared|Web Components|Viewer|Runtime|Interop|Compatibility|Add-in|Tools|Validation' -and -not $_.SystemComponent -and -not $_.ParentKeyName
+    } | Sort-Object DisplayName -Unique)
+    if (-not $Products) { Add-Item 'Microsoft Office' 'Not installed' 'Info'; return }
+    # When each perpetual Office stopped (or stops) getting security updates. Microsoft 365 is kept up to date.
+    $Ends = @{ '2007' = '2017-10-10'; '2010' = '2020-10-13'; '2013' = '2023-04-11'; '2016' = '2025-10-14'; '2019' = '2025-10-14'; '2021' = '2026-10-13'; '2024' = '2029-10-09' }
+    $Old = @(foreach ($P in $Products) {
+        if ("$($P.DisplayName)" -match '\b(2007|2010|2013|2016|2019|2021|2024)\b') {
+            $End = [datetime]::ParseExact($Ends[$Matches[1]], 'yyyy-MM-dd', $null)
+            if ($End -lt (Get-Date)) { "$($P.DisplayName) (since $($End.ToString('d')))" }
+        }
+    })
+    $C = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+    $Channels = @{
+        '492350f6-3a01-4f97-b9c0-c7c6ddf67d60' = 'Current Channel'; '64256afe-f5d9-4f86-8936-8840a6a4f5be' = 'Current Channel (Preview)'; '5440fd1f-7ecb-4221-8110-145efaa6372f' = 'Beta Channel'
+        '55336b82-a18d-4dd6-b5f6-9e5095c314a6' = 'Monthly Enterprise Channel'; '7ffbc6bf-bc32-4f92-8982-f9dd17fd3114' = 'Semi-Annual Enterprise Channel'; 'b8f9b850-328d-4355-9145-c59439a0c4cf' = 'Semi-Annual Enterprise Channel (Preview)'
+        'f2e724c1-748f-4b47-8fb8-8e0d210e9208' = 'Office 2019'; '5030841d-c919-4594-8d2d-84ae4f96e58e' = 'Office LTSC 2021'; '7983bac0-e531-40cf-be00-fd24fe66619c' = 'Office LTSC 2024'
+    }
+    $Channel = ''
+    foreach ($Url in "$($C.UpdateChannel)", "$($C.CDNBaseUrl)") { if ($Url -match '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})' -and $Channels[$Matches[1]]) { $Channel = $Channels[$Matches[1]]; break } }
+    $Policy = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\office\16.0\common\officeupdate' -ErrorAction SilentlyContinue
+    $NoUpdates = $C -and ("$($C.UpdatesEnabled)" -eq 'False' -or $Policy.EnableAutomaticUpdates -eq 0)
+    $Task = Get-ScheduledTask -TaskPath '\Microsoft\Office\' -TaskName 'Office Automatic Updates 2.0' -ErrorAction SilentlyContinue
+    $Ran = if ($Task) { $Task | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue } else { $null }
+    $Fields = @(
+        foreach ($P in $Products) { New-Field 'Installed' "$($P.DisplayName) $($P.DisplayVersion)".Trim() }
+        if ($C.VersionToReport) { New-Field 'Version' "$($C.VersionToReport)$(if ($C.Platform) { " ($($C.Platform))" })" }
+        if ($Channel) { New-Field 'Update channel' $Channel }
+        if ($C) { New-Field 'Updates itself' $(if ($NoUpdates) { 'No (turned off)' } else { 'Yes' }) }
+        if ($Ran -and $Ran.LastRunTime -and $Ran.LastRunTime.Year -gt 2000) { New-Field 'Last update check' ('{0} ({1}), result 0x{2:X}' -f $Ran.LastRunTime.ToString('g'), (Format-Age $Ran.LastRunTime), $Ran.LastTaskResult) }
+    )
+    $Repair = 'If Office misbehaves: Settings > Apps > Installed apps > the Office entry > Modify > Quick Repair (Online Repair if that is not enough).'
+    $Suites = @($Products | Where-Object { "$($_.DisplayName)" -match '^Microsoft (Office|365)\b' })
+    if ($Old) {
+        Add-Item 'Microsoft Office' "No longer gets security updates: $($Old -join '; ')" 'Warning' "Opening a harmful document is riskier with it, and newer files may not open properly. Move to Microsoft 365 or a newer Office.$(if ($Suites.Count -gt 1) { ' More than one Office is installed too, which often causes trouble (files open in the wrong one, license errors): keep only one.' }) $Repair" $Fields
+    } elseif ($Suites.Count -gt 1) {
+        Add-Item 'Microsoft Office' "$($Suites.Count) versions installed" 'Warning' "More than one Office on the same computer often causes trouble: files open in the wrong one, repair prompts, or license errors. Uninstall the one you do not use. $Repair" $Fields
+    } elseif ($NoUpdates) {
+        Add-Item 'Microsoft Office' "$($Products[0].DisplayName): updates turned off" $(if ((Get-Management).Managed) { 'Note' } else { 'Warning' }) "Office does not install its fixes and security updates. In an Office app: File > Account > Update Options > Enable Updates (an organization may manage this). $Repair" $Fields
+    } else {
+        Add-Item 'Microsoft Office' "$($Products[0].DisplayName)$(if ($Products.Count -gt 1) { " and $($Products.Count - 1) more" })" 'OK' $Repair $Fields
+    }
+}
+# Programs with newer versions: winget (App Installer) knows, but asking takes a few seconds to a minute online, so
+# the window asks only when its button is clicked (-Action). The option "Update installed apps" installs them all.
+Invoke-Check 'Program updates' {
+    $Winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if (-not $Winget) { Add-Item 'Program updates' 'winget is not available' 'Info' 'winget comes with App Installer from the Microsoft Store. Without it, update programs from their own menus (Help > Check for updates).'; return }
+    Add-Item 'Program updates' 'Not checked yet' 'Info' 'Asks winget which installed programs have a newer version (it looks online).' -Action @{ Kind = 'Winget'; Path = "$($Winget.Source)" }
+}
 # ---------------------------------------------------------------------------
 Start-Section 'Processor and memory'
 Invoke-Check 'Processor' {
@@ -4368,6 +4694,33 @@ Invoke-Check 'Signed in' {
         Add-Item 'Signed in' $Signed 'Info' $Detail
     }
 }
+# The signed-in user's profile (their folder and settings): signed in to a temporary one, which looks like files and
+# settings are gone, and the profile service's errors and warnings.
+Invoke-Check 'Profile' {
+    if (-not $UserSid) { return }
+    $List = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    $Path = "$((Get-ItemProperty -LiteralPath "$List\$UserSid" -ErrorAction SilentlyContinue).ProfileImagePath)"
+    $Backup = Test-Path -LiteralPath "$List\$UserSid.bak"
+    # 1530 (a program left the user's settings open), 1533 and 1534 (cleaning up) are routine.
+    $Ev = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-User Profiles Service'; Level = 1, 2, 3; StartTime = $Since30 } 500 | Where-Object { $_.Id -notin 1530, 1533, 1534 })
+    $Temp = @($Ev | Where-Object { $_.Id -in 1511, 1515 })
+    $Fields = @(
+        New-Field 'Folder' $Path
+        foreach ($G in @($Ev | Group-Object Id | Sort-Object Count -Descending | Select-Object -First 4)) { New-Field "Event $($G.Name) x$($G.Count)" "Last $($G.Group[0].TimeCreated.ToString('g')): $((("$($G.Group[0].Message)" -split '(?<=\.)\s+')[0]))" }
+    )
+    $Fix = 'Restart first. If it keeps happening, the profile needs repair (in the registry, under ProfileList): best done by someone experienced or IT. Your files are usually still in your own folder under C:\Users.'
+    if ($Path -match '\\TEMP(\.[^\\]*)?$') {
+        Add-Item 'Profile' 'Signed in with a temporary profile' 'Problem' "Windows could not load this account's own profile, so its files, desktop and settings seem gone, and changes are lost at sign-out. $Fix" $Fields
+    } elseif ($Path -and -not (Test-Path -LiteralPath $Path)) {
+        Add-Item 'Profile' 'Profile folder missing' 'Problem' "The folder Windows has for this account is not there. $Fix" $Fields
+    } elseif ($Temp) {
+        Add-Item 'Profile' "Temporary profile used $($Temp.Count) time(s) in 30 days" 'Warning' "Windows could not load an account's own profile at sign-in and used a temporary one, where files seem gone and changes are lost. $Fix" $Fields
+    } elseif ($Ev) {
+        Add-Item 'Profile' "$($Ev.Count) error(s) or warning(s) in 30 days" 'Note' 'From the service that loads profiles at sign-in. Slow sign-ins or settings that do not stick can come from these.' $Fields
+    } else {
+        Add-Item 'Profile' 'Loaded normally' 'OK' $(if ($Backup) { 'A backup entry (.bak) is left from an earlier profile problem; while sign-in works normally it can stay.' } else { '' }) $Fields
+    }
+}
 Invoke-Check 'Local groups' {
     $Computer = [ADSI]"WinNT://$env:COMPUTERNAME,computer"
     $Children = @($Computer.Children)
@@ -5310,7 +5663,7 @@ function Set-DetailRowText($Row, $New) {
     $Old = $Row.Tag
     if ($Old.Name -cne $New.Name -or $Old.Level -ne $New.Level -or $New.Level -in 'Problem', 'Warning') { return $false }
     if ([bool]$Old.Value -ne [bool]$New.Value -or [bool]$Old.Detail -ne [bool]$New.Detail) { return $false }
-    foreach ($Part in 'Usage', 'Map', 'Probe', 'RecoveryKey') { if ($Old.$Part -or $New.$Part) { return $false } }
+    foreach ($Part in 'Usage', 'Map', 'Probe', 'Action', 'RecoveryKey') { if ($Old.$Part -or $New.$Part) { return $false } }
     $OldFields = @($Old.Fields); $NewFields = @($New.Fields)
     if ([bool]$OldFields.Count -ne [bool]$NewFields.Count) { return $false }
     $Labeled = @($NewFields | Where-Object { $_.Label }).Count -gt 0
@@ -5399,6 +5752,7 @@ function Remove-DetailRow($Row) {
 function Stop-DetailCollection {
     Stop-DetailLive
     Stop-SwitchProbe
+    Stop-WingetCheck
     $script:Det.Poll.Stop()
     $Shells = @($script:Det.Shells)
     $script:Det.Shells = @()
@@ -5559,7 +5913,7 @@ $SectionGlyphs = @{
     'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
     'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
     'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
-    'Windows 11 compatibility' = 0xE73E
+    'Windows 11 compatibility' = 0xE73E; 'Apps, Office and Search' = 0xE71D
 }
 function New-SectionIcon([string]$Name, [double]$Size) {
     $I = New-Object System.Windows.Controls.TextBlock
@@ -6301,6 +6655,140 @@ function Stop-SwitchProbe {
     try { $State.Shell.Dispose() } catch { }
 }
 
+# --- Program updates ---
+# "winget upgrade" lists the installed programs that have a newer version. It prints a table for people: its columns
+# start where the headings do (the line before the dashes), in any language. A spinner before the table is erased with
+# carriage returns, so only what follows the last one on a line counts. It runs in the background; up to 3 minutes.
+$WingetScript = @'
+param($Path, $Shared)
+$Info = New-Object System.Diagnostics.ProcessStartInfo $Path, 'upgrade --accept-source-agreements --disable-interactivity'
+$Info.RedirectStandardOutput = $true; $Info.RedirectStandardError = $true; $Info.UseShellExecute = $false; $Info.CreateNoWindow = $true
+$Info.StandardOutputEncoding = [Text.Encoding]::UTF8
+try { $P = [Diagnostics.Process]::Start($Info) } catch { return @{ Error = "winget did not start: $($_.Exception.Message)" } }
+$Shared.Process = $P
+$Errors = $P.StandardError.ReadToEndAsync()
+$Out = $P.StandardOutput.ReadToEnd()
+$P.WaitForExit()
+$Lines = @($Out -split "`r?`n" | ForEach-Object { ("$_" -split "`r")[-1] })
+$Rows = New-Object System.Collections.Generic.List[object]
+for ($i = 1; $i -lt $Lines.Count; $i++) {
+    if ($Lines[$i] -notmatch '^-{20,}\s*$') { continue }
+    $Starts = @([regex]::Matches($Lines[$i - 1], '(?<=^|\s)\S') | ForEach-Object { $_.Index })
+    if ($Starts.Count -lt 4) { continue }
+    for ($j = $i + 1; $j -lt $Lines.Count; $j++) {
+        $L = $Lines[$j]
+        if ($L.Length -le $Starts[3]) { break } # the line after the table ("7 upgrades available.")
+        $Cells = @(for ($k = 0; $k -lt 4; $k++) {
+            $End = if ($k + 1 -lt $Starts.Count) { [Math]::Min($Starts[$k + 1], $L.Length) } else { $L.Length }
+            $L.Substring($Starts[$k], $End - $Starts[$k]).Trim()
+        })
+        $Rows.Add(@{ Name = $Cells[0]; Id = $Cells[1]; Version = $Cells[2]; Available = $Cells[3] })
+    }
+}
+$Last = @($Lines | Where-Object { "$_".Trim() -and "$_" -notmatch '^[\s\-\\|/]*$' })
+return @{ Rows = $Rows.ToArray(); Note = $(if ($Last) { "$($Last[-1])".Trim() } else { '' }); Code = $P.ExitCode; Errors = "$($Errors.Result)".Trim() }
+'@
+
+# The button under "Program updates", and where the answer goes.
+function New-WingetPanel($Item, $Row) {
+    $Panel = New-Object System.Windows.Controls.StackPanel
+    $Panel.Margin = New-Object System.Windows.Thickness 0, 6, 0, 0
+    $Button = New-Object System.Windows.Controls.Button
+    $Button.Content = 'Check for program updates'
+    $Button.FontSize = 12
+    $Button.Padding = New-Object System.Windows.Thickness 10, 3, 10, 3
+    $Button.MinWidth = 0
+    $Button.Margin = New-Object System.Windows.Thickness 0
+    $Button.HorizontalAlignment = 'Left'
+    $Button.ToolTip = 'Asks winget which installed programs have a newer version. It only looks: nothing is installed.'
+    $Status = New-DetailText '' '#6B7280' 'Normal' 12
+    $Status.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+    $Status.Visibility = 'Collapsed'
+    [void]$Panel.Children.Add($Button)
+    [void]$Panel.Children.Add($Status)
+    $Button.Tag = @{ Item = $Item; Row = $Row; Panel = $Panel; Button = $Button; Status = $Status; Shell = $null; Handle = $null; Timer = $null; Start = $null; Shared = $null; List = $null }
+    $Button.Add_Click({ Start-WingetCheck $this.Tag })
+    return $Panel
+}
+
+function Start-WingetCheck($State) {
+    Stop-WingetCheck
+    $State.Button.IsEnabled = $false
+    $State.Status.Visibility = 'Visible'
+    $State.Status.Text = 'Asking winget...'
+    if ($State.List) { $State.Panel.Children.Remove($State.List); $State.List = $null }
+    $State.Shared = [hashtable]::Synchronized(@{ Process = $null })
+    $Shell = [powershell]::Create()
+    [void]$Shell.AddScript($WingetScript).AddArgument($State.Item.Action.Path).AddArgument($State.Shared)
+    $State.Shell = $Shell
+    $State.Handle = $Shell.BeginInvoke()
+    $State.Start = Get-Date
+    $State.Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $State.Timer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $State.Timer.Tag = $State
+    $State.Timer.Add_Tick({ Update-WingetCheck $this.Tag })
+    $State.Timer.Start()
+    $script:WingetCheck = $State
+}
+
+function Update-WingetCheck($State) {
+    if (-not $State.Handle.IsCompleted) {
+        $Took = ((Get-Date) - $State.Start).TotalSeconds
+        if ($Took -lt 180) { $State.Status.Text = "Asking winget... ($([int]$Took) s; the first time can take a minute)"; return }
+        Stop-WingetCheck
+        $State.Button.IsEnabled = $true
+        $State.Button.Content = 'Try again'
+        $State.Status.Text = 'winget did not answer in 3 minutes. Check the internet connection and try again.'
+        return
+    }
+    $State.Timer.Stop()
+    $script:WingetCheck = $null
+    $Result = try { @($State.Shell.EndInvoke($State.Handle)) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 1 } catch { @{ Error = $_.Exception.Message } }
+    $State.Shell.Dispose()
+    $State.Button.IsEnabled = $true
+    $State.Button.Content = 'Check again'
+    if (-not $Result) { $Result = @{ Error = 'winget stopped without an answer.' } }
+    if ($Result.Error) { $State.Status.Text = $Result.Error; return }
+    $Rows = @($Result.Rows)
+    if (-not $Rows) {
+        $State.Status.Text = if ($Result.Code -eq 0 -or $Result.Note) { "No newer versions found. (winget: $(if ($Result.Note) { $Result.Note } else { 'nothing to update' }))" } else { 'winget could not check (error 0x{0:X8}). {1}' -f ([int64]$Result.Code -band 4294967295), $Result.Errors }
+        return
+    }
+    $State.Status.Text = "$($Rows.Count) program(s) have a newer version. The option ""Update installed apps"" installs them all; to update one, run: winget upgrade --id followed by its ID (hover a line to see it)."
+    $Fields = @(foreach ($R in $Rows) { @{ Label = $R.Name; Value = "$($R.Version) -> $($R.Available)"; Tip = "ID: $($R.Id)" } })
+    $List = New-FieldList $Fields
+    $List.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+    [void]$State.Panel.Children.Add($List)
+    Set-TextBoxMenu $List $State.Row.ContextMenu
+    $State.List = $List
+    $State.Item.Value = "$($Rows.Count) with a newer version"
+    # The row's value too: the first text box on its right side.
+    $Right = @($State.Row.Children | Where-Object { [System.Windows.Controls.Grid]::GetColumn($_) -eq 2 })[0]
+    $Box = Find-FirstTextBox $Right
+    if ($Box) { $Box.Text = $State.Item.Value }
+    $State.Item.Fields = $Fields # for the menu and the report
+}
+
+function Find-FirstTextBox($Element) {
+    if ($Element -is [System.Windows.Controls.TextBox]) { return $Element }
+    if ($Element -isnot [System.Windows.DependencyObject]) { return $null }
+    foreach ($Child in [System.Windows.LogicalTreeHelper]::GetChildren($Element)) { $Found = Find-FirstTextBox $Child; if ($Found) { return $Found } }
+    return $null
+}
+
+# Ends a check that is still running (the window closed, or Refresh), winget too.
+function Stop-WingetCheck {
+    $State = $script:WingetCheck
+    if (-not $State) { return }
+    $script:WingetCheck = $null
+    try { $State.Timer.Stop() } catch { }
+    if (-not $State.Handle.IsCompleted) {
+        try { if ($State.Shared.Process -and -not $State.Shared.Process.HasExited) { $State.Shared.Process.Kill() } } catch { }
+        try { [void]$State.Shell.BeginStop($null, $null) } catch { }
+    } else {
+        try { $State.Shell.Dispose() } catch { }
+    }
+}
 # Text that can be selected and copied (Ctrl+C), but looks like the other text: a read-only text box without a frame.
 function New-SelectableText([string]$Text, [string]$Color = '#1F2328', [double]$Size = 13, [string]$Weight = 'Normal') {
     $T = New-Object System.Windows.Controls.TextBox
@@ -6653,6 +7141,7 @@ function Add-DetailRow($Item) {
         $DetailText.Margin = New-Object System.Windows.Thickness -2, 2, 0, 0 # the text box draws its text 2 px in
         [void]$Right.Children.Add($DetailText)
     }
+    if ($Item.Action -and $Item.Action.Kind -eq 'Winget') { [void]$Right.Children.Add((New-WingetPanel $Item $Row)) } # (under its explanation)
     Add-OpenLinks $Right "$($Item.Value) $($Item.Detail)"
     # One menu for the row and every text box in it (a text box would otherwise show its own Copy/Paste menu).
     $Row.Background = [System.Windows.Media.Brushes]::Transparent # so a right-click anywhere on the row opens the menu
