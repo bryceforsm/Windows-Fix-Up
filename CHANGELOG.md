@@ -6,8 +6,15 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### New
+
+- **System details at a glance.** Six tiles at the top of System details sum the computer up: how busy the processor is (with a graph of the last two minutes), memory in use and the free space on the Windows drive (each with a bar), time since the last restart, whether it is protected, and when the last update was installed. Processor and memory update every two seconds while **Live updates** is on, and a tile turns amber or red when what it shows needs attention.
+
 ### Improved
 
+- **Section icons and warning counts.** Each section of System details has an icon, in the list on the left and in its heading, and the list shows how many warnings (amber) or problems (red) each section has, so you can see where to look.
+- **Bars for the busiest programs.** In **Using the most memory** and **Using the processor now**, each program has a bar sized by its share, so the heavy ones stand out at a glance. The bars follow the live updates.
+- **Straight to System details.** The first window, which asks for administrator rights, now has an **Open System details instead** link for when you only want to look: after Windows' permission prompt, only System details opens, without the repair screen.
 - **Back to the menu in the text menu.** When a run started from the text menu (`-Cli`) is done, press **M** to go back to the menu and run something else, with the options you chose still switched on. The window's own **Back to the start** button already did this.
 
 ## 2026.12.28.4 (2026-12-28)
