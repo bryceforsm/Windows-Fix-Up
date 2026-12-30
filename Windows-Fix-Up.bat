@@ -107,6 +107,8 @@ exit /b %errorlevel%
     [switch]$ScheduleMemoryTest,
     [Parameter(HelpMessage = 'Recreates the recovery partition at the end of the disk when it is missing, so the recovery environment has a place of its own. Not part of -All')]
     [switch]$RebuildRecoveryPartition,
+    [Parameter(HelpMessage = 'Puts back how programs (.exe, .com), scripts (.bat, .cmd) and shortcuts (.lnk) open, where it differs from Windows (a backup is kept)')]
+    [switch]$RepairFileAssociations,
     [Parameter(HelpMessage = 'Restores the default Windows power plans')]
     [switch]$RestorePowerPlans,
     [Parameter(HelpMessage = 'Clears the cache of Edge, Chrome, Firefox and other browsers, for every account. Closes open browsers')]
@@ -133,7 +135,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.7'
+$ScriptVersion = '2026.12.30.1'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -256,6 +258,165 @@ public static class FixUpRegistryTime {
     return $Results
 }
 
+# File associations that, when broken, stop programs (.exe, .com), scripts (.bat, .cmd) or shortcuts (.lnk) from
+# opening: malware and bad "Open with" choices leave them pointing somewhere else. Returns what differs from Windows'
+# own settings, one entry per value or key, each with what fixes it (used by System details and -RepairFileAssociations).
+# Only these exact places are looked at, and a fix touches only them:
+# - The system's values (HKLM\SOFTWARE\Classes) below, as Windows 10 and 11 ship them. IfThere: checked only when the
+#   value exists (Windows has it, but it works without). AnyValue: the value only has to exist.
+# - In each account given ($UserSids), overrides of how these files open: the type name of the extension, the open
+#   and runas commands and the default verb (other entries there, such as shell extensions or "Open with" lists, are
+#   left alone), and an "always open with" choice (UserChoice) for the extension.
+# Fix: Set (Value, Kind), DeleteValue or DeleteKey; Path is the full registry path, as reg.exe writes it.
+# $Classes and $Users: where to look instead of HKLM\SOFTWARE\Classes and HKEY_USERS (for tests).
+function Get-FileAssociationProblem([string[]]$UserSids = @(), $Classes = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Classes'), $Users = [Microsoft.Win32.Registry]::Users) {
+    $Types = [ordered]@{ '.exe' = 'exefile'; '.com' = 'comfile'; '.bat' = 'batfile'; '.cmd' = 'cmdfile'; '.lnk' = 'lnkfile' }
+    $Names = @{ '.exe' = 'Programs (.exe)'; '.com' = 'Old programs (.com)'; '.bat' = 'Batch files (.bat)'; '.cmd' = 'Command scripts (.cmd)'; '.lnk' = 'Shortcuts (.lnk)' }
+    $Run = '"%1" %*'
+    $Cmd = '%SystemRoot%\System32\cmd.exe /C "%1" %*'
+    $Want = @(
+        foreach ($Ext in $Types.Keys) { @{ Ext = $Ext; Key = $Ext; Name = ''; Value = $Types[$Ext]; Kind = 'String' } }
+        @{ Ext = '.exe'; Key = 'exefile\shell\open\command'; Name = ''; Value = $Run; Kind = 'String' }
+        @{ Ext = '.exe'; Key = 'exefile\shell\open\command'; Name = 'IsolatedCommand'; Value = $Run; Kind = 'String'; IfThere = $true }
+        @{ Ext = '.exe'; Key = 'exefile\shell\runas\command'; Name = ''; Value = $Run; Kind = 'String' }
+        @{ Ext = '.exe'; Key = 'exefile\shell\runas\command'; Name = 'IsolatedCommand'; Value = $Run; Kind = 'String'; IfThere = $true }
+        @{ Ext = '.com'; Key = 'comfile\shell\open\command'; Name = ''; Value = $Run; Kind = 'String' }
+        @{ Ext = '.bat'; Key = 'batfile\shell\open\command'; Name = ''; Value = $Run; Kind = 'String' }
+        @{ Ext = '.bat'; Key = 'batfile\shell\runas\command'; Name = ''; Value = $Cmd; Kind = 'ExpandString' }
+        @{ Ext = '.cmd'; Key = 'cmdfile\shell\open\command'; Name = ''; Value = $Run; Kind = 'String' }
+        @{ Ext = '.cmd'; Key = 'cmdfile\shell\runas\command'; Name = ''; Value = $Cmd; Kind = 'ExpandString' }
+        @{ Ext = '.lnk'; Key = 'lnkfile'; Name = 'IsShortcut'; Value = ''; Kind = 'String'; AnyValue = $true }
+    )
+    foreach ($W in $Want) {
+        $Key = $Classes.OpenSubKey($W.Key)
+        $Now = if ($Key) { $Key.GetValue($W.Name, $null, 'DoNotExpandEnvironmentNames') } else { $null }
+        if ($Key) { $Key.Close() }
+        if ($null -eq $Now -and $W.IfThere) { continue }
+        if ($null -ne $Now -and ($W.AnyValue -or "$Now".Trim() -eq $W.Value)) { continue }
+        $Label = if ($W.Name) { $W.Name } else { '(Default)' }
+        [PSCustomObject]@{
+            Type = $Names[$W.Ext]; Where = 'system'; Fix = 'Set'; Path = "$($Classes.Name)\$($W.Key)"; Name = $W.Name; Value = $W.Value; Kind = $W.Kind
+            Text = if ($null -eq $Now -and $W.AnyValue) { "$($W.Key) [$Label] is missing (Windows has it)" } elseif ($null -eq $Now) { "$($W.Key) [$Label] is missing (Windows: $($W.Value))" } else { "$($W.Key) [$Label] is $Now (Windows: $($W.Value))" }
+        }
+    }
+    foreach ($Sid in @($UserSids | Where-Object { $_ })) {
+        # The account's own file types (HKCU\Software\Classes), loaded while it is signed in.
+        $UserClasses = $Users.OpenSubKey("${Sid}_Classes")
+        if ($UserClasses) {
+            foreach ($Ext in $Types.Keys) {
+                foreach ($Name in @($Ext, $Types[$Ext])) {
+                    $Base = "$($Users.Name)\${Sid}_Classes\$Name"
+                    $Key = $UserClasses.OpenSubKey($Name)
+                    if (-not $Key) { continue }
+                    $Type = if ($Name -eq $Ext) { $Key.GetValue('') } else { $null }
+                    if ($Type -and "$Type" -ne $Types[$Ext]) {
+                        [PSCustomObject]@{ Type = $Names[$Ext]; Where = $Sid; Fix = 'DeleteValue'; Path = $Base; Name = ''; Value = $null; Kind = $null
+                            Text = "the account's own setting makes $Ext a $Type file" }
+                    }
+                    $Shell = $Key.OpenSubKey('shell')
+                    if ($Shell) {
+                        if ("$($Shell.GetValue(''))") {
+                            [PSCustomObject]@{ Type = $Names[$Ext]; Where = $Sid; Fix = 'DeleteValue'; Path = "$Base\shell"; Name = ''; Value = $null; Kind = $null
+                                Text = "the account's own setting changes what opening $Name does first ($($Shell.GetValue('')))" }
+                        }
+                        foreach ($Verb in 'open', 'runas') {
+                            $Sub = $Shell.OpenSubKey($Verb)
+                            if (-not $Sub) { continue }
+                            $Command = $Sub.OpenSubKey('command')
+                            $Says = if ($Command) { "$($Command.GetValue('', '', 'DoNotExpandEnvironmentNames'))" } else { '' }
+                            if ($Command) { $Command.Close() }
+                            $Sub.Close()
+                            [PSCustomObject]@{ Type = $Names[$Ext]; Where = $Sid; Fix = 'DeleteKey'; Path = "$Base\shell\$Verb"; Name = $null; Value = $null; Kind = $null
+                                Text = "the account's own setting replaces '$Verb' for $Name$(if ($Says) { " with $Says" })" }
+                        }
+                        $Shell.Close()
+                    }
+                    $Key.Close()
+                }
+            }
+            $UserClasses.Close()
+        }
+        # "Always open with" for the extension: Windows never sets one for these.
+        $Exts = $Users.OpenSubKey("$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts")
+        if ($Exts) {
+            foreach ($Ext in $Types.Keys) {
+                $Key = $Exts.OpenSubKey($Ext)
+                if (-not $Key) { continue }
+                foreach ($Choice in @($Key.GetSubKeyNames() | Where-Object { $_ -in 'UserChoice', 'UserChoiceLatest' })) {
+                    $Sub = $Key.OpenSubKey($Choice)
+                    $App = if ($Sub) { "$($Sub.GetValue('ProgId'))" } else { '' }
+                    if (-not $App -and $Sub -and $Sub.OpenSubKey('ProgId')) { $App = "$($Sub.OpenSubKey('ProgId').GetValue('ProgId'))" }
+                    if ($Sub) { $Sub.Close() }
+                    [PSCustomObject]@{ Type = $Names[$Ext]; Where = $Sid; Fix = 'DeleteKey'; Path = "$($Users.Name)\$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$Ext\$Choice"; Name = $null; Value = $null; Kind = $null
+                        Text = "the account always opens $Ext files with $(if ($App) { $App } else { 'a chosen app' })" }
+                }
+                $Key.Close()
+            }
+            $Exts.Close()
+        }
+    }
+}
+
+# Puts back what Get-FileAssociationProblem found. First every key a fix touches is saved, by reg.exe, into one .reg
+# file ($Backup): opening it puts the old settings back. If that can't be done, it throws and nothing is changed.
+# Returns Fixed (how many) and Failed (what could not be fixed, and why).
+function Repair-FileAssociation($Problems, [string]$Backup) {
+    $Roots = @{ HKEY_LOCAL_MACHINE = [Microsoft.Win32.Registry]::LocalMachine; HKEY_USERS = [Microsoft.Win32.Registry]::Users; HKEY_CURRENT_USER = [Microsoft.Win32.Registry]::CurrentUser }
+    $Reg = Join-Path $env:windir 'System32\reg.exe'
+    $Saved = New-Object System.Collections.Generic.List[string]
+    $Temp = [IO.Path]::GetTempFileName()
+    try {
+        foreach ($Path in @($Problems | ForEach-Object { $_.Path } | Select-Object -Unique)) {
+            $Root, $Sub = $Path -split '\\', 2
+            $Key = $Roots[$Root].OpenSubKey($Sub)
+            if (-not $Key) { continue } # not there yet: nothing to keep (the fix creates it with Windows' value)
+            $Key.Close()
+            & $Reg export $Path $Temp /y 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "reg.exe could not save $Path (exit code $LASTEXITCODE)" }
+            # (UTF-16, starting with the header line, which the file gets once)
+            $Saved.Add(([IO.File]::ReadAllText($Temp) -replace '^\uFEFF?Windows Registry Editor Version 5\.00\s*', '').Trim())
+        }
+    } finally { Remove-Item -LiteralPath $Temp -Force -ErrorAction SilentlyContinue }
+    if ($Saved.Count) {
+        [void](New-Item -ItemType Directory -Path (Split-Path $Backup) -Force -ErrorAction Stop)
+        [IO.File]::WriteAllText($Backup, "Windows Registry Editor Version 5.00`r`n`r`n$($Saved -join "`r`n`r`n")`r`n", [Text.Encoding]::Unicode)
+    }
+    $Fixed = 0
+    $Failed = New-Object System.Collections.Generic.List[string]
+    foreach ($P in $Problems) {
+        $Root, $Sub = $P.Path -split '\\', 2
+        try {
+            switch ($P.Fix) {
+                'Set' {
+                    $Key = $Roots[$Root].CreateSubKey($Sub)
+                    $Key.SetValue($P.Name, $P.Value, [Microsoft.Win32.RegistryValueKind]$P.Kind)
+                    $Key.Close()
+                }
+                'DeleteValue' {
+                    $Key = $Roots[$Root].OpenSubKey($Sub, $true)
+                    if ($Key) { $Key.DeleteValue($P.Name, $false); $Key.Close() }
+                }
+                'DeleteKey' {
+                    $Parent, $Leaf = $Sub -split '\\(?=[^\\]+$)'
+                    $Key = $Roots[$Root].OpenSubKey($Parent, $true)
+                    if ($Key) {
+                        # An "always open with" choice is protected against changes; reg.exe can usually still remove it.
+                        try { $Key.DeleteSubKeyTree($Leaf, $false) } catch { & $Reg delete $P.Path /f 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { throw } }
+                        $Key.Close()
+                    }
+                }
+            }
+            $Fixed++
+        } catch { $Failed.Add("$($P.Type): $($P.Text) ($($_.Exception.Message))") }
+    }
+    # Tells File Explorer and the desktop that file associations changed, so they don't keep the old ones.
+    try {
+        if (-not ('FixUp.ShellNotify' -as [type])) { Add-Type -Namespace FixUp -Name ShellNotify -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int eventId, int flags, IntPtr item1, IntPtr item2);' }
+        [FixUp.ShellNotify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+    } catch { }
+    return @{ Fixed = $Fixed; Failed = $Failed.ToArray() }
+}
+
 #region ======================= Shared by the GUI and the console view =======================
 # --- Friendly descriptions for the script's switches ---
 $OptionInfo = @{
@@ -299,6 +460,9 @@ $OptionInfo = @{
     ResetProxyAndHosts    = @{ Group = 'Network'; Label = 'Reset proxy settings and the hosts file'
                                Detail = 'Removes proxy settings and hosts-file entries left by adware, "privacy" tweaks or an old job, which block websites, Windows Update or the Store. A backup of the hosts file is kept.'
                                Caution = 'A proxy that a work or school network needs must be set again, and custom hosts entries are removed.' }
+    RepairFileAssociations = @{ Group = 'Security'; Label = 'Fix programs, scripts and shortcuts that don''t open'
+                               Detail = 'Puts back how Windows opens programs (.exe), scripts (.bat, .cmd) and shortcuts (.lnk) when malware or a wrong "Open with" choice changed it. Only settings that differ from Windows'' own are changed, and they are saved first: the backup puts them back with a double-click. When nothing is wrong, nothing is changed.'
+                               Caution = 'A program that changed these on purpose (rare) stops doing so until it is set up again.' }
     RunDefenderScan       = @{ Group = 'Security'; Label = 'Scan for malware (quick scan)'
                                Detail = 'Runs a Microsoft Defender quick scan of the places malware usually hides, and lists anything it finds.'
                                Caution = 'Adds 5 to 15 minutes.' }
@@ -3146,6 +3310,16 @@ Invoke-Check 'Temporary files' {
 
 # ---------------------------------------------------------------------------
 Start-Section 'Apps, Office and Search'
+# How programs, scripts and shortcuts open (Get-FileAssociationProblem, the same check the repair makes).
+Invoke-Check 'File associations' {
+    $Found = @(Get-FileAssociationProblem -UserSids @($UserSid | Where-Object { $_ }))
+    if (-not $Found) {
+        Add-Item 'File associations' 'Programs, scripts and shortcuts open normally' 'OK' 'How Windows opens programs (.exe, .com), scripts (.bat, .cmd) and shortcuts (.lnk) is set the Windows way.'
+        return
+    }
+    $Types = @($Found | ForEach-Object { $_.Type } | Select-Object -Unique)
+    Add-Item 'File associations' "Changed for $($Types -join ', ')" 'Problem' "These files may not open, or may open with the wrong program. Malware does this, and so does a wrong ""Open with"" choice. The repair option ""Fix programs, scripts and shortcuts that don't open"" puts back only these settings, after saving them." -Fields @($Found | ForEach-Object { New-Field $_.Type $_.Text })
+}
 # The built-in apps that the Start menu, the taskbar, search and the Store are made of: registered for the signed-in
 # user (Windows' list of each account's apps), and their files there. When one is missing, Start or search does not
 # open. (Read from the registry: the AppX commands are not reliable in PowerShell 7.)
@@ -5634,7 +5808,7 @@ function Show-SystemDetails {
 }
 
 # The collector with the functions it borrows from this script put in front.
-function Get-DetailCollector { "function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`n$DiagnosticsScript" }
+function Get-DetailCollector { "function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`nfunction Get-FileAssociationProblem {$(${function:Get-FileAssociationProblem})}`n$DiagnosticsScript" }
 
 # --- System details for another computer, over PowerShell remoting (WinRM) ---
 # The collector runs there, in a few workers side by side as it does here, and each message it makes comes back as
@@ -9939,6 +10113,29 @@ if ($ResetNetwork) {
 
 # Proxy settings and the hosts file: leftovers from adware, "privacy" tweaks or an old job can block the internet,
 # Windows Update or the Store. The hosts file is backed up first; the old proxy settings are written to the log.
+# Programs, scripts or shortcuts that don't open: their file associations put back the Windows way, only where they
+# differ (see Get-FileAssociationProblem and Repair-FileAssociation). A healthy computer is not changed at all.
+if ($RepairFileAssociations) {
+    Invoke-Task -Description 'Checking how programs, scripts and shortcuts open (file associations)...' -ScriptBlock {
+        # Every account that is signed in: an account's own settings are only loaded while it is.
+        $Sids = @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match '^S-1-5-21-[\d-]+$' })
+        $Problems = @(Get-FileAssociationProblem -UserSids $Sids)
+        if (-not $Problems) { Write-HostTimestamp 'Programs, scripts and shortcuts open the Windows way. Nothing was changed.'; return }
+        $Who = @{}
+        foreach ($Sid in $Sids) { $Who[$Sid] = try { (New-Object System.Security.Principal.SecurityIdentifier $Sid).Translate([System.Security.Principal.NTAccount]).Value } catch { $Sid } }
+        foreach ($P in $Problems) { Write-Host "- $($P.Type): $($P.Text)$(if ($P.Where -ne 'system') { " (account $($Who[$P.Where]))" })" }
+        $Backup = Join-Path $env:ProgramData "Windows-Fix-Up\Backups\file-associations_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').reg"
+        try { $Result = Repair-FileAssociation $Problems $Backup }
+        catch { Add-Finding Warning "Did not change the file associations: the backup of the current settings could not be saved ($($_.Exception.Message))."; return }
+        foreach ($Line in $Result.Failed) { Write-Host "- Not fixed: $Line" }
+        $Types = (@($Problems | ForEach-Object { $_.Type } | Select-Object -Unique) -join ', ')
+        $Undo = if (Test-Path -LiteralPath $Backup) { " The previous settings are saved in $Backup (open it to put them back)." } else { '' }
+        $Left = @(Get-FileAssociationProblem -UserSids $Sids)
+        if ($Result.Fixed -and -not $Left) { Add-Finding Note "Put back how these open: $Types ($($Result.Fixed) setting(s)).$Undo" }
+        elseif ($Left) { Add-Finding Warning "Could not put back $($Left.Count) file association setting(s) for $((@($Left | ForEach-Object { $_.Type } | Select-Object -Unique)) -join ', '). An antivirus may be protecting them, or malware is still setting them: run a malware scan.$Undo" }
+    }
+}
+
 if ($ResetProxyAndHosts) {
     Invoke-Task -Description 'Resetting proxy settings and the hosts file...' -ScriptBlock {
         & netsh.exe winhttp show proxy 2>&1 | Out-Host
