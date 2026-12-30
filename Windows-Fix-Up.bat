@@ -130,7 +130,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.4'
+$ScriptVersion = '2026.12.29.5'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -2309,7 +2309,7 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # Invoke-Check 'Partitions'). -Table: tab-separated text for "Copy as a table" (it pastes into Excel). -Probe: the row
 # gets a "Find switch port and VLAN" button (wired adapters). -Usage: a drive's size and free space, drawn as a bar. -Tip: shown when the
 # mouse is over the row's name (a program's file); a field can have one too (New-Field -Tip). -Action: the row gets a button
-# that finds out more when clicked (Kind 'Winget': program updates).
+# that finds out more when clicked (Kind: see $DetailActions in the window's code).
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null) {
     $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action })
 }
@@ -4212,9 +4212,11 @@ Invoke-Check 'Internet' {
         }
     }
     $Fields = @(foreach ($S in $Steps) { New-Field $S.Name "$(if ($S.Ok) { 'OK' } else { 'FAILED' }): $($S.Text)" })
-    if (-not $Fail) { Add-Item 'Internet' 'Connected' 'OK' '' $Fields }
-    elseif ($Fail -eq 'Sign-in page') { Add-Item 'Internet' 'Blocked by a sign-in page or filter' 'Warning' $Hint $Fields }
-    else { Add-Item 'Internet' "Not working: stops at $Fail" 'Problem' "$Hint Updates, the Store and activation need the internet." $Fields }
+    # The "Test the connection" button: how fast and steady the router and the internet answer, when there is a network.
+    $Test = if ($Up) { @{ Kind = 'Connection'; Gateway = $Gateway } } else { $null }
+    if (-not $Fail) { Add-Item 'Internet' 'Connected' 'OK' 'Slow, or keeps dropping? The test below shows whether it is the Wi-Fi (or cable) or the internet connection.' $Fields -Action $Test }
+    elseif ($Fail -eq 'Sign-in page') { Add-Item 'Internet' 'Blocked by a sign-in page or filter' 'Warning' $Hint $Fields -Action $Test }
+    else { Add-Item 'Internet' "Not working: stops at $Fail" 'Problem' "$Hint Updates, the Store and activation need the internet." $Fields -Action $Test }
 }
 Invoke-Check 'Proxy' {
     # The signed-in person's settings (these details run as administrator, whose own settings are someone else's).
@@ -4586,6 +4588,95 @@ Invoke-Check 'Scheduled tasks' {
 # Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
 # and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
 # browser then says "Managed by your organization". Extension names come from the user's own browser profile.
+# Browser extensions of the signed-in user, in each profile of Edge, Chrome, Brave and Firefox: on or off, where each
+# came from, and when it was added. Adware and "search helpers" usually arrive as an extension that another program
+# added, not from the browser's store, or one loaded from a folder (developer mode). Chromium browsers keep each
+# extension's record (with its manifest) in a profile's Secure Preferences; Firefox in extensions.json. Built-in parts
+# of the browser are left out.
+Invoke-Check 'Browser extensions' {
+    if (-not $UserProfile) { return }
+    $Local = Join-Path $UserProfile 'AppData\Local'
+    function Read-Json([string]$Path) { try { $S = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $S).ReadToEnd() | ConvertFrom-Json } finally { $S.Close() } } catch { $null } }
+    # A name like __MSG_appName__ is looked up in the extension's own translations.
+    function Get-LocalName($Name, [string]$Folder, [string]$Locale) {
+        if ("$Name" -notmatch '^__MSG_(.+)__$' -or -not $Folder) { return "$Name" }
+        $Key = $Matches[1]
+        foreach ($L in @($Locale, 'en', 'en_US') | Where-Object { $_ } | Select-Object -Unique) {
+            $Msgs = Read-Json (Join-Path $Folder "_locales\$L\messages.json")
+            $P = @($Msgs.PSObject.Properties | Where-Object { $_.Name -ieq $Key })[0]
+            if ($P) { return "$($P.Value.message)" }
+        }
+        "$Name"
+    }
+    # Google's own apps that Chrome adds by itself (Docs Offline and the like) are not another program's doing.
+    $Defaults = 'ghbmnnjooekpmoecnnnilnnbdlolhkhi', 'lmjegmlicamnimmfhcmpkclmigmmcbeh', 'apdfllckaahabafndbhieahigkjlhalf', 'aapocclcgogkmnckokdopfmhonfmgoek', 'felcaaldnbdncclmgdcncolpebgiejap', 'pjkljhegncpnkpknbcohdijeoejaedia', 'blpcfgokakmgnkcojhhkbfbldkacnbeo', 'aohghmighlieiainnegkcijnfilokake', 'coobgpohoikkiipiblmjeljniedjpjpf'
+    $Found = New-Object System.Collections.Generic.List[object]
+    foreach ($B in @(@{ Name = 'Edge'; Data = "$Local\Microsoft\Edge\User Data"; Store = 'Edge Add-ons' }, @{ Name = 'Chrome'; Data = "$Local\Google\Chrome\User Data"; Store = 'Chrome Web Store' }, @{ Name = 'Brave'; Data = "$Local\BraveSoftware\Brave-Browser\User Data"; Store = 'Chrome Web Store' })) {
+        if (-not (Test-Path -LiteralPath $B.Data)) { continue }
+        $Names = (Read-Json (Join-Path $B.Data 'Local State')).profile.info_cache
+        foreach ($Dir in @(Get-ChildItem -LiteralPath $B.Data -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
+            $Settings = (Read-Json (Join-Path $Dir.FullName 'Secure Preferences')).extensions.settings
+            if (-not $Settings) { $Settings = (Read-Json (Join-Path $Dir.FullName 'Preferences')).extensions.settings }
+            if (-not $Settings) { continue }
+            $ProfileName = "$($Names.($Dir.Name).name)"; if (-not $ProfileName) { $ProfileName = $Dir.Name }
+            foreach ($Id in @($Settings.PSObject.Properties.Name)) {
+                $X = $Settings.$Id
+                $Where = [int]$X.location
+                # 0: left from an uninstall; 5 and 10: part of the browser.
+                if ($Where -in 0, 5, 10 -or $X.was_installed_by_default -eq $true) { continue }
+                $Folder = if ([IO.Path]::IsPathRooted("$($X.path)")) { "$($X.path)" } elseif ($X.path) { Join-Path $Dir.FullName "Extensions\$($X.path)" } else { '' }
+                $Manifest = $X.manifest
+                if (-not $Manifest -and $Folder) { $Manifest = Read-Json (Join-Path $Folder 'manifest.json') }
+                if ("$($Manifest.type)" -in 'hosted_app', 'legacy_packaged_app', 'theme') { continue } # (apps and themes, not extensions)
+                $Name = Get-LocalName $Manifest.name $Folder "$($Manifest.default_locale)"
+                $Source = switch ($Where) {
+                    1 { $B.Store }
+                    4 { 'loaded from a folder (developer mode)' }
+                    { $_ -in 7, 9 } { 'added by an organization policy' }
+                    default { if ($Defaults -contains $Id) { "added by $($B.Name) itself" } else { 'added by another program' } }
+                }
+                $Added = try { [datetime]::FromFileTimeUtc([int64]$X.first_install_time * 10).ToLocalTime() } catch { $null }
+                $Found.Add([PSCustomObject]@{
+                    Browser = $B.Name; Profile = $ProfileName; Name = $(if ($Name) { $Name } else { $Id }); Id = $Id; Version = "$($Manifest.version)"
+                    On = -not @($X.disable_reasons | Where-Object { $_ }).Count -and "$($X.state)" -ne '0'; Source = $Source; Added = $Added
+                    Flag = $(if ($Where -eq 4) { 'Folder' } elseif ($Source -eq 'added by another program') { 'Program' } else { '' })
+                })
+            }
+        }
+    }
+    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $UserProfile 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
+        $Addons = @((Read-Json (Join-Path $Dir.FullName 'extensions.json')).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notlike 'app-builtin*' -and "$($_.location)" -notlike 'app-system-*' })
+        foreach ($A in $Addons) {
+            $Other = $A.foreignInstall -eq $true -or "$($A.location)" -ne 'app-profile'
+            $Found.Add([PSCustomObject]@{
+                Browser = 'Firefox'; Profile = ($Dir.Name -replace '^[^.]+\.', ''); Name = $(if ($A.defaultLocale.name) { "$($A.defaultLocale.name)" } else { "$($A.id)" }); Id = "$($A.id)"; Version = "$($A.version)"
+                On = $A.active -eq $true; Source = $(if ($Other) { 'added by another program' } else { 'Firefox Add-ons' })
+                Added = $(if ($A.installDate) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$A.installDate).LocalDateTime } else { $null })
+                Flag = $(if ($Other) { 'Program' } elseif ([int]$A.signedState -lt 0) { 'Unsigned' } else { '' })
+            })
+        }
+    }
+    foreach ($G in @($Found | Group-Object Browser)) {
+        $List = @($G.Group | Sort-Object @{ Expression = { -not $_.On } }, Name)
+        $Profiles = @($List | ForEach-Object Profile | Select-Object -Unique)
+        $Fields = @(foreach ($E in $List) {
+            $Label = if ($Profiles.Count -gt 1) { "$($E.Name) ($($E.Profile))" } else { $E.Name }
+            New-Field $Label "$(if ($E.On) { 'On' } else { 'Off' }), $($E.Source)$(if ($E.Added) { ", added $($E.Added.ToString('d'))" })$(if ($E.Version) { ", version $($E.Version)" })" "ID: $($E.Id)"
+        })
+        $On = @($List | Where-Object On)
+        $Value = "$($On.Count) on$(if ($List.Count -gt $On.Count) { ", $($List.Count - $On.Count) off" })"
+        $Odd = @($On | Where-Object Flag)
+        $Name = "$($G.Name) extensions"
+        if ($Odd) {
+            Add-Item $Name "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields
+        } elseif ($On.Count -ge 15) {
+            Add-Item $Name $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields
+        } else {
+            Add-Item $Name $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know.' $Fields
+        }
+    }
+    if (-not $Found.Count) { Add-Item 'Browser extensions' 'None' 'OK' }
+}
 Invoke-Check 'Browser policies' {
     $Roots = @('HKLM:\SOFTWARE\Policies') + @(if ($UserHive) { "$UserHive\Software\Policies" })
     $LocalApp = if ($UserProfile) { Join-Path $UserProfile 'AppData\Local' } else { $null }
@@ -5806,7 +5897,7 @@ function Remove-DetailRow($Row) {
 function Stop-DetailCollection {
     Stop-DetailLive
     Stop-SwitchProbe
-    Stop-WingetCheck
+    Stop-RunningAction
     $script:Det.Poll.Stop()
     $Shells = @($script:Det.Shells)
     $script:Det.Shells = @()
@@ -6709,10 +6800,14 @@ function Stop-SwitchProbe {
     try { $State.Shell.Dispose() } catch { }
 }
 
-# --- Program updates ---
-# "winget upgrade" lists the installed programs that have a newer version. It prints a table for people: its columns
-# start where the headings do (the line before the dashes), in any language. A spinner before the table is erased with
-# carriage returns, so only what follows the last one on a line counts. It runs in the background; up to 3 minutes.
+# --- Buttons that find out more (Add-Item -Action) ---
+# A row can have a button for something that takes too long to do for every look, or that is only wanted sometimes.
+# Each kind ($DetailActions) has the button's text, the script that runs in the background with the item's details,
+# how long it may take, what to show while it runs and what to show when it is done. They run side by side.
+
+# Program updates: "winget upgrade" lists the installed programs that have a newer version. It prints a table for
+# people: its columns start where the headings do (the line before the dashes), in any language. A spinner before the
+# table is erased with carriage returns, so only what follows the last one on a line counts.
 $WingetScript = @'
 param($Path, $Shared)
 $Info = New-Object System.Diagnostics.ProcessStartInfo $Path, 'upgrade --accept-source-agreements --disable-interactivity'
@@ -6743,84 +6838,184 @@ $Last = @($Lines | Where-Object { "$_".Trim() -and "$_" -notmatch '^[\s\-\\|/]*$
 return @{ Rows = $Rows.ToArray(); Note = $(if ($Last) { "$($Last[-1])".Trim() } else { '' }); Code = $P.ExitCode; Errors = "$($Errors.Result)".Trim() }
 '@
 
-# The button under "Program updates", and where the answer goes.
-function New-WingetPanel($Item, $Row) {
+# Connection quality: the router and a server on the internet pinged every 0.7 seconds for 14 seconds, and a few DNS
+# lookups of names no one has looked up (so no cache answers; "no such name" is the expected answer). Loss and lag up
+# to the router point at the Wi-Fi or the cable; after it, at the internet connection itself.
+$ConnectionScript = @'
+param($Gateway, $Shared)
+$Ping = New-Object System.Net.NetworkInformation.Ping
+$Targets = @(
+    @{ Name = 'Router'; Address = $Gateway; Times = New-Object System.Collections.Generic.List[double]; Lost = 0 }
+    @{ Name = 'Internet'; Address = '1.1.1.1'; Times = New-Object System.Collections.Generic.List[double]; Lost = 0 }
+)
+$Dns = New-Object System.Collections.Generic.List[double]; $DnsFailed = 0
+$Rounds = 20
+for ($i = 1; $i -le $Rounds; $i++) {
+    $Started = [DateTime]::UtcNow
+    foreach ($T in $Targets) {
+        if (-not $T.Address) { continue }
+        $R = try { $Ping.Send($T.Address, 1000) } catch { $null }
+        if ($R -and "$($R.Status)" -eq 'Success') { $T.Times.Add([double]$R.RoundtripTime) } else { $T.Lost++ }
+    }
+    # Some networks block 1.1.1.1: another public server then.
+    if ($i -eq 3 -and $Targets[1].Address -eq '1.1.1.1' -and $Targets[1].Times.Count -eq 0) { $Targets[1].Address = '8.8.8.8'; $Targets[1].Lost = 0 }
+    if ($i % 4 -eq 0) {
+        $Clock = [Diagnostics.Stopwatch]::StartNew()
+        $Answered = $true
+        try { [void](Resolve-DnsName -Name "fixup-$([guid]::NewGuid().ToString('N').Substring(0, 12)).example.com" -Type A -DnsOnly -QuickTimeout -ErrorAction Stop) }
+        catch { $Answered = [int]$_.Exception.NativeErrorCode -eq 9003 } # 9003: no such name, the answer expected
+        if ($Answered) { $Dns.Add($Clock.Elapsed.TotalMilliseconds) } else { $DnsFailed++ }
+    }
+    $Shared.Done = $i
+    $Wait = 700 - ([DateTime]::UtcNow - $Started).TotalMilliseconds
+    if ($Wait -gt 0 -and $i -lt $Rounds) { Start-Sleep -Milliseconds ([int]$Wait) }
+}
+function Get-Stats($Times, [int]$Lost) {
+    $T = $Times.ToArray()
+    $Jitter = 0.0
+    for ($k = 1; $k -lt $T.Count; $k++) { $Jitter += [Math]::Abs($T[$k] - $T[$k - 1]) }
+    @{ Sent = $T.Count + $Lost; Lost = $Lost; Avg = $(if ($T) { ($T | Measure-Object -Average).Average } else { 0 }); Min = $(if ($T) { ($T | Measure-Object -Minimum).Minimum } else { 0 }); Max = $(if ($T) { ($T | Measure-Object -Maximum).Maximum } else { 0 }); Jitter = $(if ($T.Count -gt 1) { $Jitter / ($T.Count - 1) } else { 0 }) }
+}
+return @{
+    Router = (Get-Stats $Targets[0].Times $Targets[0].Lost) + @{ Address = $Targets[0].Address }
+    Internet = (Get-Stats $Targets[1].Times $Targets[1].Lost) + @{ Address = $Targets[1].Address }
+    Dns = (Get-Stats $Dns $DnsFailed)
+}
+'@
+
+$DetailActions = @{
+    Winget = @{
+        Button = 'Check for program updates'; Tip = 'Asks winget which installed programs have a newer version. It only looks: nothing is installed.'
+        Script = $WingetScript; Args = { param($Action) , @("$($Action.Path)") }; Seconds = 180
+        Progress = { param($State) "Asking winget... ($([int]((Get-Date) - $State.Start).TotalSeconds) s; the first time can take a minute)" }
+        Late = 'winget did not answer in 3 minutes. Check the internet connection and try again.'
+        Done = { param($State, $Result) Show-WingetResult $State $Result }
+    }
+    Connection = @{
+        Button = 'Test the connection'; Tip = 'For about 15 seconds, measures how fast and how steadily the router and the internet answer, and how fast names are looked up (DNS). It only measures: nothing is changed.'
+        Script = $ConnectionScript; Args = { param($Action) , @("$($Action.Gateway)") }; Seconds = 60
+        Progress = { param($State) "Testing the connection... $([int]$State.Shared.Done) of 20" }
+        Late = 'The test did not finish. Try again.'
+        Done = { param($State, $Result) Show-ConnectionResult $State $Result }
+    }
+}
+$script:RunningActions = New-Object System.Collections.ArrayList
+
+# The button under a row, and where the answer goes.
+function New-ActionPanel($Item, $Row) {
+    $Def = $DetailActions[$Item.Action.Kind]
     $Panel = New-Object System.Windows.Controls.StackPanel
     $Panel.Margin = New-Object System.Windows.Thickness 0, 6, 0, 0
     $Button = New-Object System.Windows.Controls.Button
-    $Button.Content = 'Check for program updates'
+    $Button.Content = $Def.Button
     $Button.FontSize = 12
     $Button.Padding = New-Object System.Windows.Thickness 10, 3, 10, 3
     $Button.MinWidth = 0
     $Button.Margin = New-Object System.Windows.Thickness 0
     $Button.HorizontalAlignment = 'Left'
-    $Button.ToolTip = 'Asks winget which installed programs have a newer version. It only looks: nothing is installed.'
+    $Button.ToolTip = $Def.Tip
     $Status = New-DetailText '' '#6B7280' 'Normal' 12
     $Status.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
     $Status.Visibility = 'Collapsed'
     [void]$Panel.Children.Add($Button)
     [void]$Panel.Children.Add($Status)
-    $Button.Tag = @{ Item = $Item; Row = $Row; Panel = $Panel; Button = $Button; Status = $Status; Shell = $null; Handle = $null; Timer = $null; Start = $null; Shared = $null; List = $null }
-    $Button.Add_Click({ Start-WingetCheck $this.Tag })
+    $Button.Tag = @{ Def = $Def; Item = $Item; Row = $Row; Panel = $Panel; Button = $Button; Status = $Status; Shell = $null; Handle = $null; Timer = $null; Start = $null; Shared = $null; List = $null; Base = @($Item.Fields) }
+    $Button.Add_Click({ Start-DetailAction $this.Tag })
     return $Panel
 }
 
-function Start-WingetCheck($State) {
-    Stop-WingetCheck
+function Start-DetailAction($State) {
+    Stop-DetailAction $State
     $State.Button.IsEnabled = $false
     $State.Status.Visibility = 'Visible'
-    $State.Status.Text = 'Asking winget...'
+    $State.Start = Get-Date
+    $State.Shared = [hashtable]::Synchronized(@{ Process = $null; Done = 0 })
+    $State.Status.Text = & $State.Def.Progress $State
     if ($State.List) { $State.Panel.Children.Remove($State.List); $State.List = $null }
-    $State.Shared = [hashtable]::Synchronized(@{ Process = $null })
     $Shell = [powershell]::Create()
-    [void]$Shell.AddScript($WingetScript).AddArgument($State.Item.Action.Path).AddArgument($State.Shared)
+    [void]$Shell.AddScript($State.Def.Script)
+    foreach ($Arg in @(& $State.Def.Args $State.Item.Action)) { [void]$Shell.AddArgument($Arg) }
+    [void]$Shell.AddArgument($State.Shared)
     $State.Shell = $Shell
     $State.Handle = $Shell.BeginInvoke()
-    $State.Start = Get-Date
     $State.Timer = New-Object System.Windows.Threading.DispatcherTimer
     $State.Timer.Interval = [TimeSpan]::FromMilliseconds(500)
     $State.Timer.Tag = $State
-    $State.Timer.Add_Tick({ Update-WingetCheck $this.Tag })
+    $State.Timer.Add_Tick({ Update-DetailAction $this.Tag })
     $State.Timer.Start()
-    $script:WingetCheck = $State
+    [void]$script:RunningActions.Add($State)
 }
 
-function Update-WingetCheck($State) {
+function Update-DetailAction($State) {
     if (-not $State.Handle.IsCompleted) {
         $Took = ((Get-Date) - $State.Start).TotalSeconds
-        if ($Took -lt 180) { $State.Status.Text = "Asking winget... ($([int]$Took) s; the first time can take a minute)"; return }
-        Stop-WingetCheck
+        if ($Took -lt $State.Def.Seconds) { $State.Status.Text = & $State.Def.Progress $State; return }
+        Stop-DetailAction $State
         $State.Button.IsEnabled = $true
         $State.Button.Content = 'Try again'
-        $State.Status.Text = 'winget did not answer in 3 minutes. Check the internet connection and try again.'
+        $State.Status.Text = $State.Def.Late
         return
     }
     $State.Timer.Stop()
-    $script:WingetCheck = $null
+    $script:RunningActions.Remove($State)
     $Result = try { @($State.Shell.EndInvoke($State.Handle)) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 1 } catch { @{ Error = $_.Exception.Message } }
     $State.Shell.Dispose()
     $State.Button.IsEnabled = $true
     $State.Button.Content = 'Check again'
-    if (-not $Result) { $Result = @{ Error = 'winget stopped without an answer.' } }
+    if (-not $Result) { $Result = @{ Error = 'It stopped without an answer.' } }
     if ($Result.Error) { $State.Status.Text = $Result.Error; return }
+    & $State.Def.Done $State $Result
+}
+
+# What a button found: the text under it, the list of what it found, and maybe a new value for the row. The item gets
+# them after its own fields (and the text as a last one), for the menu and the report.
+function Set-ActionResult($State, [string]$Text, $Fields, [string]$Value) {
+    $State.Status.Text = $Text
+    if (@($Fields).Count) {
+        $List = New-FieldList @($Fields)
+        $List.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+        [void]$State.Panel.Children.Add($List)
+        Set-TextBoxMenu $List $State.Row.ContextMenu
+        $State.List = $List
+    }
+    $State.Item.Fields = @($State.Base) + @($Fields) + @(@{ Label = 'Result'; Value = $Text })
+    if ($Value) {
+        $State.Item.Value = $Value
+        $Right = @($State.Row.Children | Where-Object { [System.Windows.Controls.Grid]::GetColumn($_) -eq 2 })[0]
+        $Box = Find-FirstTextBox $Right # the row's value: the first text box on its right side
+        if ($Box) { $Box.Text = $Value }
+    }
+}
+
+function Show-WingetResult($State, $Result) {
     $Rows = @($Result.Rows)
     if (-not $Rows) {
         $State.Status.Text = if ($Result.Code -eq 0 -or $Result.Note) { "No newer versions found. (winget: $(if ($Result.Note) { $Result.Note } else { 'nothing to update' }))" } else { 'winget could not check (error 0x{0:X8}). {1}' -f ([int64]$Result.Code -band 4294967295), $Result.Errors }
         return
     }
-    $State.Status.Text = "$($Rows.Count) program(s) have a newer version. The option ""Update installed apps"" installs them all; to update one, run: winget upgrade --id followed by its ID (hover a line to see it)."
     $Fields = @(foreach ($R in $Rows) { @{ Label = $R.Name; Value = "$($R.Version) -> $($R.Available)"; Tip = "ID: $($R.Id)" } })
-    $List = New-FieldList $Fields
-    $List.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
-    [void]$State.Panel.Children.Add($List)
-    Set-TextBoxMenu $List $State.Row.ContextMenu
-    $State.List = $List
-    $State.Item.Value = "$($Rows.Count) with a newer version"
-    # The row's value too: the first text box on its right side.
-    $Right = @($State.Row.Children | Where-Object { [System.Windows.Controls.Grid]::GetColumn($_) -eq 2 })[0]
-    $Box = Find-FirstTextBox $Right
-    if ($Box) { $Box.Text = $State.Item.Value }
-    $State.Item.Fields = $Fields # for the menu and the report
+    Set-ActionResult $State "$($Rows.Count) program(s) have a newer version. The option ""Update installed apps"" installs them all; to update one, run: winget upgrade --id followed by its ID (hover a line to see it)." $Fields "$($Rows.Count) with a newer version"
+}
+
+function Show-ConnectionResult($State, $Result) {
+    $R = $Result.Router; $I = $Result.Internet; $D = $Result.Dns
+    $Line = { param($S) if ($S.Sent -eq $S.Lost) { "no answer to $($S.Sent) pings" } else { '{0:N0} ms on average ({1:N0} to {2:N0}), {3} of {4} lost, varies by {5:N0} ms' -f $S.Avg, $S.Min, $S.Max, $S.Lost, $S.Sent, $S.Jitter } }
+    $Fields = @(
+        if ($R.Address) { @{ Label = "Router ($($R.Address))"; Value = (& $Line $R) } }
+        @{ Label = "Internet ($($I.Address))"; Value = (& $Line $I) }
+        @{ Label = 'Name lookups (DNS)'; Value = $(if ($D.Sent -eq $D.Lost) { "no answer to $($D.Sent) lookups" } else { '{0:N0} ms on average ({1:N0} to {2:N0}), {3} of {4} failed' -f $D.Avg, $D.Min, $D.Max, $D.Lost, $D.Sent }) }
+    )
+    $Loss = { param($S) if ($S.Sent) { $S.Lost / $S.Sent } else { 0 } }
+    $RouterAnswers = $R.Address -and $R.Sent -gt $R.Lost
+    $Found = @(
+        if ($RouterAnswers -and ((& $Loss $R) -ge 0.05 -or $R.Avg -gt 20 -or $R.Jitter -gt 20)) { 'Wi-Fi or cable: the router answers slowly, unevenly or not every time. Move closer to the router or use a cable, restart the router, and on Wi-Fi try its 5 GHz network.' }
+        if ($I.Sent -eq $I.Lost) { 'The internet does not answer pings: the connection is down, or this network blocks pings.' }
+        elseif ((& $Loss $I) -ge 0.05 -or $I.Avg -gt 100 -or $I.Jitter -gt 30) { $(if ($RouterAnswers -and (& $Loss $R) -lt 0.05 -and $R.Avg -le 20) { 'The internet connection: the router answers well, but past it the connection is slow, uneven or loses data. Restart the modem and router; if it stays like this, contact the internet provider.' } else { 'The internet connection is slow, uneven or loses data too.' }) }
+        if ($D.Sent -gt $D.Lost -and $D.Avg -gt 300) { 'Looking up names (DNS) is slow, so every new site starts late: restart the router, or set a public DNS server in the adapter settings.' }
+        elseif ($D.Sent -and $D.Sent -eq $D.Lost) { 'Name lookups (DNS) do not get an answer: see the Internet steps above.' }
+    )
+    if ($Found) { Set-ActionResult $State ("Connection test: " + ($Found -join ' ')) $Fields }
+    else { Set-ActionResult $State 'Connection test: healthy. Quick and steady answers, nothing lost.' $Fields }
 }
 
 function Find-FirstTextBox($Element) {
@@ -6830,11 +7025,10 @@ function Find-FirstTextBox($Element) {
     return $null
 }
 
-# Ends a check that is still running (the window closed, or Refresh), winget too.
-function Stop-WingetCheck {
-    $State = $script:WingetCheck
-    if (-not $State) { return }
-    $script:WingetCheck = $null
+# Ends a button's work that is still running (the window closed, or Refresh), its program too.
+function Stop-DetailAction($State) {
+    if (-not $script:RunningActions.Contains($State)) { return }
+    $script:RunningActions.Remove($State)
     try { $State.Timer.Stop() } catch { }
     if (-not $State.Handle.IsCompleted) {
         try { if ($State.Shared.Process -and -not $State.Shared.Process.HasExited) { $State.Shared.Process.Kill() } } catch { }
@@ -6843,6 +7037,8 @@ function Stop-WingetCheck {
         try { $State.Shell.Dispose() } catch { }
     }
 }
+function Stop-RunningAction { foreach ($State in @($script:RunningActions)) { Stop-DetailAction $State } }
+
 # Text that can be selected and copied (Ctrl+C), but looks like the other text: a read-only text box without a frame.
 function New-SelectableText([string]$Text, [string]$Color = '#1F2328', [double]$Size = 13, [string]$Weight = 'Normal') {
     $T = New-Object System.Windows.Controls.TextBox
@@ -7195,7 +7391,7 @@ function Add-DetailRow($Item) {
         $DetailText.Margin = New-Object System.Windows.Thickness -2, 2, 0, 0 # the text box draws its text 2 px in
         [void]$Right.Children.Add($DetailText)
     }
-    if ($Item.Action -and $Item.Action.Kind -eq 'Winget') { [void]$Right.Children.Add((New-WingetPanel $Item $Row)) } # (under its explanation)
+    if ($Item.Action -and $DetailActions[$Item.Action.Kind]) { [void]$Right.Children.Add((New-ActionPanel $Item $Row)) } # (under its explanation)
     Add-OpenLinks $Right "$($Item.Value) $($Item.Detail)"
     # One menu for the row and every text box in it (a text box would otherwise show its own Copy/Paste menu).
     $Row.Background = [System.Windows.Media.Brushes]::Transparent # so a right-click anywhere on the row opens the menu
