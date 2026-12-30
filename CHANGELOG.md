@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### Improved
+
+- **Back to the menu in the text menu.** When a run started from the text menu (`-Cli`) is done, press **M** to go back to the menu and run something else, with the options you chose still switched on. The window's own **Back to the start** button already did this.
+
 ## 2026.12.28.4 (2026-12-28)
 
 This release makes **System details** smooth on slower computers, adds an option to bring back a deleted **recovery partition**, and makes **Disable manufacturer background services** turn off only the extras.
