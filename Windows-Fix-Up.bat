@@ -130,7 +130,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.2'
+$ScriptVersion = '2026.12.29.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -1215,13 +1215,42 @@ if ($ConsoleHandle -ne [IntPtr]::Zero) {
     }
 }
 # For the tiles at the top of System details: the processor's busy and idle time, and the memory in use. Two cheap
-# calls, the same in every Windows language (performance counter names are translated).
+# calls, the same in every Windows language (performance counter names are translated). And for "What fills the Windows
+# drive", a folder's size: the same walk as its Measure-Folder, many times faster than PowerShell going file by file
+# (the collector's runspaces are in this process, so they find this type; elsewhere they walk in PowerShell). And
+# KeepFullSpeed: Windows slows a program whose window is not in front (on some processors it moves it to the slower
+# cores), which made System details take twice as long when its window was behind another one while it collected.
 Add-Type -Namespace FixUpGui -Name Meter -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct MemoryStatus { public uint Length; public uint Load; public ulong TotalPhys; public ulong AvailPhys; public ulong TotalPageFile; public ulong AvailPageFile; public ulong TotalVirtual; public ulong AvailVirtual; public ulong AvailExtendedVirtual; }
 [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
 [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
 public static MemoryStatus Memory() { MemoryStatus s = new MemoryStatus(); s.Length = (uint)Marshal.SizeOf(typeof(MemoryStatus)); GlobalMemoryStatusEx(ref s); return s; }
+public static double[] FolderSize(string path, string skip, double seconds) {
+    System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    double total = 0; bool done = true;
+    System.Collections.Generic.Stack<System.IO.DirectoryInfo> stack = new System.Collections.Generic.Stack<System.IO.DirectoryInfo>();
+    stack.Push(new System.IO.DirectoryInfo(path));
+    while (stack.Count > 0) {
+        if (clock.Elapsed.TotalSeconds > seconds) { done = false; break; }
+        System.IO.DirectoryInfo dir = stack.Pop();
+        try {
+            foreach (System.IO.FileSystemInfo e in dir.EnumerateFileSystemInfos()) { // the folder read once, files and folders together
+                System.IO.DirectoryInfo d = e as System.IO.DirectoryInfo;
+                if (d == null) { if (((int)e.Attributes & 0x441000) == 0) { total += ((System.IO.FileInfo)e).Length; } }
+                else if (((int)d.Attributes & 0x400) == 0 && d.FullName != skip) { stack.Push(d); }
+            }
+        } catch { }
+    }
+    return new double[] { total, done ? 1 : 0 };
+}
+[StructLayout(LayoutKind.Sequential)] struct PowerThrottling { public uint Version; public uint ControlMask; public uint StateMask; }
+[DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int infoClass, ref PowerThrottling info, uint size);
+public static bool KeepFullSpeed() { // ProcessPowerThrottling, execution speed: not throttled (Windows 10 1709 and later)
+    PowerThrottling p = new PowerThrottling(); p.Version = 1; p.ControlMask = 1; p.StateMask = 0;
+    try { return SetProcessInformation(System.Diagnostics.Process.GetCurrentProcess().Handle, 4, ref p, (uint)Marshal.SizeOf(typeof(PowerThrottling))); } catch { return false; }
+}
 '@
+[void][FixUpGui.Meter]::KeepFullSpeed()
 $ES_CONTINUOUS = [uint32]'0x80000000'
 $ES_SYSTEM_REQUIRED = [uint32]'0x00000001'
 
@@ -2267,6 +2296,9 @@ $DiagnosticsScript = @'
 $Queue = $args[0] # (not param(): a function is put in front of this script)
 # The checks to run, by name: all when empty. The window's live updates run a few of them again and again.
 $OnlyChecks = @($args[1] | Where-Object { $_ })
+# When a few copies of this script run side by side, they share this list: each check is run by the first copy to
+# reach it, and the others skip it.
+$Claims = $args[2]
 $script:Check = ''
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
@@ -2289,6 +2321,7 @@ function Add-KeyItem([string]$Name, [string]$Value, [string]$Level, [string]$Det
 }
 function Invoke-Check([string]$Name, [scriptblock]$Block) {
     if ($OnlyChecks.Count -and $OnlyChecks -notcontains $Name) { return }
+    if ($Claims -and -not $Claims.TryAdd($Name, $true)) { return }
     $script:Check = $Name # each item names the check that made it, so the window can replace a check's rows
     try { & $Block } catch { Add-Item $Name "Could not be read ($($_.Exception.Message))" 'Info' }
 }
@@ -2396,7 +2429,7 @@ Invoke-Check 'Computer' {
     }
 }
 Invoke-Check 'Windows' {
-    $Os = Get-CimInstance Win32_OperatingSystem
+    $Os = Get-CimInstance Win32_OperatingSystem -Property Caption, InstallDate, LastBootUpTime, OSArchitecture
     $Cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $Version = if ($Cv.DisplayVersion) { $Cv.DisplayVersion } else { $Cv.ReleaseId }
     $WindowsText = "$($Os.Caption) $Version (build $($Cv.CurrentBuild).$($Cv.UBR), $($Os.OSArchitecture))"
@@ -2579,7 +2612,7 @@ Invoke-Check 'Windows 11 compatibility' {
     }
 
     # Processor: Microsoft lists supported models; this judges by generation (Intel 8th gen / AMD Ryzen 2000 and newer).
-    $Cpu = @(Get-CimInstance Win32_Processor)
+    $Cpu = @(Get-CimInstance Win32_Processor -Property Name, NumberOfCores, MaxClockSpeed) # (all properties take a second: LoadPercentage is sampled)
     $Name = "$($Cpu[0].Name)".Trim()
     $Verdict = 'Unsure'
     if ($Name -match 'Core\(TM\) Ultra|Core Ultra|Ryzen AI|Core\(TM\) [3579] \d{3}') { $Verdict = 'Pass' }
@@ -2602,7 +2635,7 @@ Invoke-Check 'Windows 11 compatibility' {
     Add-Requirement 'Processor' $Name $Verdict $CpuDetail
     $Cores = ($Cpu | Measure-Object NumberOfCores -Sum).Sum
     $Ghz = [Math]::Round(($Cpu | Measure-Object MaxClockSpeed -Maximum).Maximum / 1000, 1)
-    $Is64 = (Get-CimInstance Win32_OperatingSystem).OSArchitecture -match '64'
+    $Is64 = (Get-CimInstance Win32_OperatingSystem -Property OSArchitecture).OSArchitecture -match '64'
     Add-Requirement 'Cores, speed, 64-bit' "$Cores cores, $Ghz GHz, $(if ($Is64) { '64-bit' } else { '32-bit Windows' })" $(if ($Cores -ge 2 -and $Ghz -ge 1 -and $Is64) { 'Pass' } else { 'Fail' }) 'Needs 2 or more cores at 1 GHz or faster, and 64-bit.'
 
     $Memory = [double](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
@@ -2626,7 +2659,8 @@ Invoke-Check 'Windows 11 compatibility' {
     else { Add-Requirement 'Secure Boot' 'Not available' 'Fail' 'Needs UEFI firmware.' }
 
     $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    $Tpm = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
+    # (Only an administrator can read the TPM; anyone else waits 5 seconds to be told no.)
+    $Tpm = if ($IsAdmin) { Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue }
     if (-not $Tpm -and -not $IsAdmin) {
         Add-Requirement 'TPM' 'Could not be read' 'Unsure' 'Reading the TPM needs administrator rights.'
     } elseif (-not $Tpm) {
@@ -2829,7 +2863,7 @@ Invoke-Check 'Drivers installed (14 days)' {
     $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 } 1000
     $Infs = @($Ev | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { $Matches[1] } } | Select-Object -Unique)
     if ($Infs) {
-        $Names = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object { $Infs -contains $_.InfName -and $_.DeviceName } | ForEach-Object { "$($_.DeviceName) ($($_.DriverVersion))" } | Select-Object -Unique)
+        $Names = @(Get-CimInstance Win32_PnPSignedDriver -Filter (($Infs | ForEach-Object { "InfName='$($_ -replace "'", '')'" }) -join ' OR ') -Property InfName, DeviceName, DriverVersion | Where-Object { $Infs -contains $_.InfName -and $_.DeviceName } | ForEach-Object { "$($_.DeviceName) ($($_.DriverVersion))" } | Select-Object -Unique)
         if (-not $Names) { $Names = $Infs }
         Add-Item 'Drivers installed (14 days)' "$($Names.Count)" 'Info' ('Did a problem start after one of these? ' + (($Names | Select-Object -First 10) -join '; '))
     } else { Add-Item 'Drivers installed (14 days)' 'None' 'Info' }
@@ -2877,7 +2911,7 @@ Invoke-Check 'Busiest programs' {
 }
 Invoke-Check 'Services not running' {
     $Skip = 'sppsvc', 'RemoteRegistry', 'MapsBroker', 'gupdate', 'gupdatem', 'edgeupdate', 'edgeupdatem', 'MicrosoftEdgeElevationService', 'BITS', 'wuauserv', 'UsoSvc', 'WbioSrvc', 'DoSvc', 'TrustedInstaller', 'CDPSvc', 'tiledatamodelsvc', 'ShellHWDetection', 'sedsvc', 'WaaSMedicSvc', 'TabletInputService', 'IntelAudioService'
-    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
     $Stopped = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" | Where-Object {
         $Name = $_.Name
         $Name -notin $Skip -and $Name -notlike 'GoogleUpdater*' -and $Name -notlike 'clr_optimization*' -and
@@ -2899,7 +2933,7 @@ Invoke-Check 'Temporary files' {
 # ---------------------------------------------------------------------------
 Start-Section 'Processor and memory'
 Invoke-Check 'Processor' {
-    $Cpu = @(Get-CimInstance Win32_Processor)
+    $Cpu = @(Get-CimInstance Win32_Processor -Property Name, LoadPercentage, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, SocketDesignation, VirtualizationFirmwareEnabled)
     $Load = [int](($Cpu | Measure-Object LoadPercentage -Average).Average)
     # With Windows' hypervisor running (Hyper-V, WSL, memory integrity), the processor reports virtualization as off.
     $Virtualization = if ((Get-CimInstance Win32_ComputerSystem).HypervisorPresent) { 'On (in use by Windows)' } elseif ($Cpu[0].VirtualizationFirmwareEnabled) { 'On' } else { 'Off in the BIOS/UEFI settings (needed for virtual machines and WSL)' }
@@ -2912,7 +2946,7 @@ Invoke-Check 'Processor' {
     )
 }
 Invoke-Check 'Memory (RAM)' {
-    $Os = Get-CimInstance Win32_OperatingSystem
+    $Os = Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize, FreePhysicalMemory
     $Total = [double]$Os.TotalVisibleMemorySize * 1KB
     $Free = [double]$Os.FreePhysicalMemory * 1KB
     $UsedPct = [int](100 * ($Total - $Free) / $Total)
@@ -3136,7 +3170,12 @@ Invoke-Check 'Drives' {
 # only take no space here and are not counted, and links into other folders are not followed.
 Invoke-Check 'What fills the Windows drive' {
     $Clock = [Diagnostics.Stopwatch]::StartNew()
+    $Native = 'FixUpGui.Meter' -as [type] # (in the window's process: see its Add-Type)
     function Measure-Folder([string]$Path, [string]$Skip = '') {
+        if ($Native) {
+            $Size = $Native::FolderSize($Path, $Skip, [Math]::Max(0.0, 15 - $Clock.Elapsed.TotalSeconds))
+            return @{ Bytes = $Size[0]; Done = $Size[1] -eq 1 }
+        }
         $Total = [double]0; $Done = $true
         $Stack = New-Object System.Collections.Stack
         $Stack.Push((New-Object System.IO.DirectoryInfo $Path))
@@ -3562,7 +3601,7 @@ namespace FixUpAudio {
         $Audio = $true
         } catch { } # compiling is blocked (some security programs and policies): the device list still works
     }
-    $Boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $Boot = (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
     $RunningPaths = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { Get-ProcessPath $_ } | Where-Object { $_ })
     # The audio devices Windows knows (output: Render, input: Capture): state 1 on, 2 turned off, 4 not present, 8 unplugged.
     function Get-AudioDevices([string]$Kind) {
@@ -4124,8 +4163,8 @@ Invoke-Check 'Core isolation' {
 Invoke-Check 'Secure Boot and TPM' {
     $Sb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -ErrorAction SilentlyContinue).UEFISecureBootEnabled
     $SbText = if ($Sb -eq 1) { 'Secure Boot on' } elseif ($null -ne $Sb) { 'Secure Boot off' } else { 'Secure Boot not supported (older BIOS mode)' }
-    $Tpm = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
     $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $Tpm = if ($IsAdmin) { Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue } # (administrators only)
     $TpmText = if ($Tpm) { "TPM $(("$($Tpm.SpecVersion)" -split ',')[0].Trim())$(if (-not $Tpm.IsEnabled_InitialValue) { ' (disabled)' })" } elseif ($IsAdmin) { 'no TPM found' } else { 'TPM not readable without administrator rights' }
     Add-Item 'Secure Boot and TPM' "$SbText, $TpmText" 'Info'
 }
@@ -5415,11 +5454,19 @@ function Stop-DetailCollection {
     Stop-DetailLive
     Stop-SwitchProbe
     $script:Det.Poll.Stop()
-    if ($script:Det.Shell) {
-        $Shell = $script:Det.Shell
-        $script:Det.Shell = $null
-        try { [void]$Shell.BeginStop($null, $null) } catch { }
-    }
+    $Shells = @($script:Det.Shells)
+    $script:Det.Shells = @()
+    foreach ($Shell in $Shells) { try { [void]$Shell.BeginStop($null, $null) } catch { } }
+}
+
+# The collector's checks in their order (its top-level Invoke-Check 'Name' lines): where each one's rows go.
+function Get-DetailCheckOrder {
+    $Ast = [System.Management.Automation.Language.Parser]::ParseInput($DiagnosticsScript, [ref]$null, [ref]$null)
+    @(foreach ($S in $Ast.EndBlock.Statements) {
+        if ($S -isnot [System.Management.Automation.Language.PipelineAst] -or $S.PipelineElements.Count -ne 1) { continue }
+        $C = $S.PipelineElements[0]
+        if ($C -is [System.Management.Automation.Language.CommandAst] -and $C.GetCommandName() -eq 'Invoke-Check' -and $C.CommandElements[1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $C.CommandElements[1].Value }
+    })
 }
 
 function Start-DetailCollection {
@@ -5436,24 +5483,95 @@ function Start-DetailCollection {
     Reset-GlanceTiles
     foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
     $script:Det.DetailsProgress.Visibility = 'Visible'
-    $script:Det.DetailsStatus.Text = 'Collecting... This takes up to a minute.'
+    $script:Det.DetailsStatus.Text = 'Collecting... This takes a few seconds, up to half a minute on a slower computer.'
     $script:Det.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
-    $Runspace = [runspacefactory]::CreateRunspace()
-    $Runspace.Open()
-    $Shell = [powershell]::Create()
-    $Shell.Runspace = $Runspace
-    [void]$Shell.AddScript((Get-DetailCollector)).AddArgument($script:Det.Queue)
-    [void]$Shell.BeginInvoke()
-    $script:Det.Shell = $Shell
+    # The checks run side by side in a few workers: most of the time each one waits on Windows (WMI, the event logs),
+    # so together they finish in a fraction of the time. Each worker goes down the list and takes the next check no
+    # other worker has taken. Each row still goes where it would in check order.
+    $Names = [string[]](Get-DetailCheckOrder)
+    $script:Det.Order = @{}
+    for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $script:Det.Order.ContainsKey($Names[$i])) { $script:Det.Order[$Names[$i]] = $i } }
+    $script:Det.SectionRank = @{}
+    $script:Det.Seq = 0
+    # Half as many as the processor has threads (2 to 6): more stopped making it faster, and a small computer stays usable.
+    $Workers = if ($Names.Count -lt 8) { 1 } else { [Math]::Max(2, [Math]::Min(6, [int][Math]::Floor([Environment]::ProcessorCount / 2))) }
+    $Claims = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,bool]'
+    $Collector = Get-DetailCollector
+    $script:Det.Shells = @(for ($i = 0; $i -lt $Workers; $i++) {
+        $Runspace = [runspacefactory]::CreateRunspace()
+        $Runspace.Open()
+        $Shell = [powershell]::Create()
+        $Shell.Runspace = $Runspace
+        [void]$Shell.AddScript($Collector).AddArgument($script:Det.Queue).AddArgument([string[]]@()).AddArgument($Claims)
+        [void]$Shell.BeginInvoke()
+        $Shell
+    })
+    $script:Det.Pending = $script:Det.Shells.Count
     $script:Det.Poll.Start()
+}
+
+# A new row, which Add-DetailRow put at the end of its section, moved to its place in check order (rows of the same
+# check stay in the order they came), and its section to its place among the sections.
+function Move-DetailRowToPlace($Item) {
+    $Rank = $script:Det.Order[$Item.Check]
+    if ($null -eq $Rank) { return }
+    $Stack = $script:Det.Sections[$Item.Section]
+    if (-not $Stack) { return }
+    $Row = $Stack.Children[$Stack.Children.Count - 1]
+    for ($i = 1; $i -lt $Stack.Children.Count - 1; $i++) {
+        $Other = $Stack.Children[$i]
+        if ($Other -isnot [System.Windows.Controls.Grid] -or -not $Other.Tag) { continue }
+        $OtherRank = $script:Det.Order[$Other.Tag.Check]
+        if ($null -ne $OtherRank -and $OtherRank -gt $Rank) {
+            $Stack.Children.RemoveAt($Stack.Children.Count - 1)
+            $Stack.Children.Insert($i, $Row)
+            break
+        }
+    }
+    # The section: placed by its first check that has rows.
+    $Name = $Item.Section
+    $Old = $script:Det.SectionRank[$Name]
+    if ($null -ne $Old -and $Old -le $Rank) { return }
+    $script:Det.SectionRank[$Name] = $Rank
+    $Card = $Stack.Parent
+    $Link = $script:Det.NavLinks[$Name]
+    $At = @($script:Det.SectionRank.Keys | Where-Object { $_ -ne $Name -and $script:Det.SectionRank[$_] -lt $Rank }).Count
+    $Panel = $script:Det.SectionsPanel
+    if ($Panel.Children.IndexOf($Card) -ne $At) {
+        $Panel.Children.Remove($Card)
+        $Panel.Children.Insert([Math]::Min($At, $Panel.Children.Count), $Card)
+    }
+    if ($Link -and $script:Det.SectionLinks.Children.IndexOf($Link) -ne $At) {
+        $script:Det.SectionLinks.Children.Remove($Link)
+        $script:Det.SectionLinks.Children.Insert([Math]::Min($At, $script:Det.SectionLinks.Children.Count), $Link)
+        Update-SectionNav
+    }
+}
+
+# Once every worker is done: the report in check order, and Worth a look problems first, then in check order.
+function Complete-DetailOrder {
+    $RankOf = { param($I) $R = $script:Det.Order[$I.Check]; if ($null -eq $R) { 99999 } else { $R } }
+    $Sorted = @($script:Det.Items | Sort-Object { & $RankOf $_ }, { [int]$_.Seq })
+    $script:Det.Items.Clear()
+    if ($Sorted) { $script:Det.Items.AddRange([object[]]$Sorted) }
+    $Lines = @($script:Det.AttentionList.Children | Sort-Object { if ($_.Tag.Tag.Level -eq 'Problem') { 0 } else { 1 } }, { & $RankOf $_.Tag.Tag }, { [int]$_.Tag.Tag.Seq })
+    $script:Det.AttentionList.Children.Clear()
+    foreach ($L in $Lines) { [void]$script:Det.AttentionList.Children.Add($L) }
 }
 
 function Receive-DetailItem {
     $Msg = $null
     while ($script:Det.Queue.TryDequeue([ref]$Msg)) {
-        if ($Msg.Kind -eq 'Section') { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." }
-        elseif ($Msg.Kind -eq 'Item') { [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg; Update-GlanceFromItem $Msg; Update-SectionBadge $Msg.Section }
+        if ($Msg.Kind -eq 'Section') { if ($script:Det.Shells.Count -le 1) { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." } }
+        elseif ($Msg.Kind -eq 'Item') {
+            $Msg.Seq = ++$script:Det.Seq
+            [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg; Move-DetailRowToPlace $Msg; Update-GlanceFromItem $Msg; Update-SectionBadge $Msg.Section
+            if ($script:Det.Shells.Count -gt 1) { $script:Det.DetailsStatus.Text = "Collecting... $($script:Det.Items.Count) details so far." }
+        }
         elseif ($Msg.Kind -eq 'Done') {
+            # Each worker says when it is done; the collection is done when all of them are.
+            if (--$script:Det.Pending -gt 0) { continue }
+            Complete-DetailOrder
             $script:Det.Poll.Stop()
             $script:Det.DetailsProgress.Visibility = 'Collapsed'
             $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
