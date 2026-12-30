@@ -133,7 +133,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.6'
+$ScriptVersion = '2026.12.29.7'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -5784,7 +5784,7 @@ function Show-ConnectDialog($Failure = $null) {
     [xml]$ConnectXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up - Other computer" Width="560" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
+        Title="Windows Fix-Up - Other computer" Width="720" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="20,16,20,16">
@@ -5798,16 +5798,19 @@ function Show-ConnectDialog($Failure = $null) {
       <StackPanel x:Name="ConnectAccount" Visibility="Collapsed" Margin="24,8,0,0">
         <TextBlock Text="User name" Margin="0,0,0,4"/>
         <TextBox x:Name="ConnectUser" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
-        <TextBlock Foreground="#6B7280" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"
+        <TextBlock Foreground="#4B5563" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"
                    Text="An account of that computer: just its name, or COMPUTER\name. A domain account: DOMAIN\name or name@domain."/>
         <TextBlock Text="Password" Margin="0,8,0,4"/>
         <PasswordBox x:Name="ConnectPassword" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
       </StackPanel>
-      <Border x:Name="ConnectProblem" Visibility="Collapsed" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,14,0,0">
+      <!-- What went wrong: a red title, then plain text on a quiet background, each command in a box of its own to copy. -->
+      <Border x:Name="ConnectProblem" Visibility="Collapsed" Background="#F1F2F4" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0">
         <StackPanel>
-          <TextBlock x:Name="ConnectProblemTitle" FontWeight="SemiBold" Foreground="#B42318" TextWrapping="Wrap"/>
-          <!-- A text box, so the commands in it can be selected and copied. -->
-          <TextBox x:Name="ConnectProblemText" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" Padding="0" Margin="0,4,0,0" Foreground="#1F2328"/>
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#B42318" Margin="0,2,8,0"/>
+            <TextBlock x:Name="ConnectProblemTitle" FontWeight="SemiBold" Foreground="#B42318" TextWrapping="Wrap"/>
+          </DockPanel>
+          <StackPanel x:Name="ConnectProblemBody"/>
         </StackPanel>
       </Border>
       <DockPanel Margin="0,16,0,0" LastChildFill="False">
@@ -5824,7 +5827,7 @@ function Show-ConnectDialog($Failure = $null) {
     $Dialog.Owner = $script:Det.Window
     $Dialog.Icon = $script:Det.Window.Icon
     $C = @{ Dialog = $Dialog; Choice = $null }
-    foreach ($Name in 'ConnectName', 'ConnectOther', 'ConnectAccount', 'ConnectUser', 'ConnectPassword', 'ConnectProblem', 'ConnectProblemTitle', 'ConnectProblemText', 'ConnectLocal', 'ConnectGo') { $C[$Name] = $Dialog.FindName($Name) }
+    foreach ($Name in 'ConnectName', 'ConnectOther', 'ConnectAccount', 'ConnectUser', 'ConnectPassword', 'ConnectProblem', 'ConnectProblemTitle', 'ConnectProblemBody', 'ConnectLocal', 'ConnectGo') { $C[$Name] = $Dialog.FindName($Name) }
     $Target = $script:Det.Target
     if ($Target) {
         $C.ConnectName.Text = $Target.Name
@@ -5834,8 +5837,36 @@ function Show-ConnectDialog($Failure = $null) {
     $C.Problem = {
         param($Title, $Text)
         $C.ConnectProblemTitle.Text = $Title
-        $C.ConnectProblemText.Text = $Text
-        $C.ConnectProblemText.Visibility = if ($Text) { 'Visible' } else { 'Collapsed' }
+        $Body = $C.ConnectProblemBody
+        $Body.Children.Clear()
+        # Each paragraph: its text, then its commands (lines that start with one), each in a box that can be copied from.
+        foreach ($Paragraph in ("$Text" -split "`r`n`r`n")) {
+            $Lines = @($Paragraph -split "`r`n" | Where-Object { $_.Trim() })
+            $Prose = @($Lines | Where-Object { $_ -notmatch '^(Enable-PSRemoting|Start-Service|Set-Item) ' }) -join ' '
+            if ($Prose) {
+                $Block = New-Object System.Windows.Controls.TextBlock
+                $Block.Text = $Prose
+                $Block.TextWrapping = 'Wrap'
+                $Block.Margin = New-Object System.Windows.Thickness 0, 8, 0, 0
+                $Block.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Theme1F2328')
+                [void]$Body.Children.Add($Block)
+            }
+            foreach ($Command in @($Lines | Where-Object { $_ -match '^(Enable-PSRemoting|Start-Service|Set-Item) ' })) {
+                $Box = New-Object System.Windows.Controls.TextBox
+                $Box.Text = $Command
+                $Box.IsReadOnly = $true
+                $Box.TextWrapping = 'Wrap'
+                $Box.FontFamily = New-Object System.Windows.Media.FontFamily 'Consolas'
+                $Box.FontSize = 12.5
+                $Box.Padding = New-Object System.Windows.Thickness 6, 4, 6, 4
+                $Box.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+                $Box.ToolTip = 'Select the text and press Ctrl+C to copy it'
+                $Box.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'ThemeFFFFFF')
+                $Box.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, 'ThemeC9CED6')
+                $Box.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Theme1F2328')
+                [void]$Body.Children.Add($Box)
+            }
+        }
         $C.ConnectProblem.Visibility = 'Visible'
     }.GetNewClosure()
     if ($Failure) {
