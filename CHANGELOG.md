@@ -10,6 +10,8 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 - **System details at a glance.** Six tiles at the top of System details sum the computer up: how busy the processor is (with a graph of the last two minutes), memory in use and the free space on the Windows drive (each with a bar), time since the last restart, whether it is protected, and when the last update was installed. Processor and memory update every two seconds while **Live updates** is on, and a tile turns amber or red when what it shows needs attention.
 
+- **Browser extensions.** Under **Security**, System details lists the extensions in each profile of Edge, Chrome, Brave and Firefox: on or off, version, when each was added, and where it came from. It warns about ones that did not come from the browser's store (added by another program, or loaded from a folder), which is how adware and "search helpers" usually arrive.
+- **Test the connection.** A button under **Internet** measures for about 15 seconds how fast and how steadily the router and the internet answer, and how fast names are looked up (DNS). It then says whether slowness or drops come from the Wi-Fi (or cable) or from the internet connection itself.
 - **What happened in the last 14 days.** The first item under **Updates and recent changes** lists updates, programs and drivers installed, blue screens, unexpected shutdowns, crashes and restore points in one place, newest first, so you can see what came just before a problem started.
 - **Apps, Office and Search.** A new section in System details:
   - Whether the parts of Windows that make up Start, the taskbar, search and the Store are there for your account.
