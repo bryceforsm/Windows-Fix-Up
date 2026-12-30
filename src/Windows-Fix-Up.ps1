@@ -71,12 +71,15 @@
     # Opens only the System details window (no repairs), to look a computer over. Not an optional fix.
     [Alias('Details')]
     [switch]$DetailsOnly,
+    # Opens System details for another computer on the network, over PowerShell remoting (see Start-RemoteDetailCollection).
+    # Implies -Details: nothing is repaired or changed there. Not an optional fix.
+    [string]$ComputerName,
     [switch]$UseWindowsPowerShell # Always uses Windows PowerShell 5.1, even if PowerShell 7 is installed
 )
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.5'
+$ScriptVersion = '2026.12.29.7'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -389,8 +392,23 @@ function Get-PlannedSteps([string[]]$On) {
     return $Planned
 }
 #endregion
-# No switches (other than -UseWindowsPowerShell and -Details): open the GUI. Any other switch: run the repairs in the console.
-$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly' }).Count -eq 0
+# -ComputerName: System details for another computer. This computer's own name (or localhost) means this one.
+if ($ComputerName -and $ComputerName.Trim() -notin '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) {
+    $ComputerName = $ComputerName.Trim()
+    # A computer name, a full DNS name or an IP address: it goes on the command line of the copy with administrator rights.
+    if ($ComputerName -notmatch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$') {
+        Write-Host "Not a computer name: $ComputerName" -ForegroundColor Red
+        exit 1
+    }
+    $DetailsOnly = $true
+} else { $ComputerName = '' }
+# No switches (other than -UseWindowsPowerShell, -Details and -ComputerName): open the GUI. Any other switch: run the repairs in the console.
+$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly', 'ComputerName' }).Count -eq 0
+# Repairs run only on this computer: -ComputerName with repair switches would repair this one instead.
+if ($ComputerName -and -not $GuiMode) {
+    Write-Host '-ComputerName opens System details for another computer in a window. It works only alone, or with -Details or -UseWindowsPowerShell: repairs run only on this computer.' -ForegroundColor Red
+    exit 1
+}
 
 if ($GuiMode) {
 #region ================================ GUI ================================
@@ -434,6 +452,7 @@ function Start-Relaunch {
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
     if ($DetailsOnly) { $RelaunchArgs += '-Details' }
+    if ($ComputerName) { $RelaunchArgs += '-ComputerName', $ComputerName } # (checked to be a plain name above)
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
     $Headless = if (-not $Elevate) { Get-HeadlessHost }
     if ($Headless) { $StartArgs.FilePath = $Headless; $StartArgs.ArgumentList = @('--headless', "`"$Exe`"") + $RelaunchArgs }
@@ -5498,6 +5517,8 @@ function Show-SystemDetails {
       <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="DetailsConnect" Content="Other computer..."
+                ToolTip="Read System details from another computer on the network, over PowerShell remoting"/>
         <Button x:Name="DetailsRefresh" Content="Refresh" IsEnabled="False"/>
         <Button x:Name="DetailsCopy" Content="Copy report" IsEnabled="False"/>
         <Button x:Name="DetailsSave" Content="Save report..." IsEnabled="False"/>
@@ -5511,8 +5532,11 @@ function Show-SystemDetails {
     # With -Details the main window is never shown, and a window that has not been shown cannot own another.
     if ($Window.IsVisible) { $Details.Owner = $Window } else { $Details.WindowStartupLocation = 'CenterScreen' }
     $Details.Icon = $Window.Icon
-    $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    # Target: the other computer the details are read from ($null: this one), with Name and maybe Credential.
+    # Computer: the name of the one the details came from, for the status line and the reports.
+    $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
+        Target = $(if ($ComputerName) { @{ Name = $ComputerName } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -5525,13 +5549,14 @@ function Show-SystemDetails {
     $script:Det.DetailsLive.IsChecked = [Environment]::ProcessorCount -gt 4
     $script:Det.DetailsLive.Add_Click({ Update-DetailLiveState })
     $script:Det.DetailsRefresh.Add_Click({ Start-DetailCollection })
+    $script:Det.DetailsConnect.Add_Click({ Show-ConnectDialog })
     $script:Det.DetailsCopy.Add_Click({
         Copy-Text (Get-DetailReport)
         $script:Det.DetailsStatus.Text = 'Copied the report. Paste it into an email or a message.'
     })
     $script:Det.DetailsSave.Add_Click({
         $Dialog = New-Object Microsoft.Win32.SaveFileDialog
-        $Dialog.FileName = "System-details_$($env:COMPUTERNAME)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
+        $Dialog.FileName = "System-details_$($script:Det.Computer)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
         $Dialog.Filter = 'Text file (*.txt)|*.txt|Web page (*.html)|*.html'
         $Dialog.InitialDirectory = [Environment]::GetFolderPath('Desktop')
         if ($Dialog.ShowDialog($script:Det.Window)) {
@@ -5556,6 +5581,288 @@ function Show-SystemDetails {
 
 # The collector with the functions it borrows from this script put in front.
 function Get-DetailCollector { "function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`n$DiagnosticsScript" }
+
+# --- System details for another computer, over PowerShell remoting (WinRM) ---
+# The collector runs there, in a few workers side by side as it does here, and each message it makes comes back as
+# text (PSSerializer) that this computer turns into the same hashtable a local check would have made. Nothing is
+# copied to or left on the other computer, and nothing there is changed.
+# $RemoteDetailWrapper runs on the other computer: first a Hello (its name, its Windows drive) and a Glance (what the
+# tiles show, read once), then the items as the workers make them.
+$RemoteDetailWrapper = @'
+param($Collector)
+$ErrorActionPreference = 'SilentlyContinue'
+$Send = { param($Msg) [System.Management.Automation.PSSerializer]::Serialize($Msg, 8) }
+$Threads = [Environment]::ProcessorCount
+& $Send @{ Kind = 'Hello'; Computer = $env:COMPUTERNAME; Drive = $env:SystemDrive; Threads = $Threads }
+# Read before the workers start, so their own work does not count.
+$Os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize
+$Load = @(Get-CimInstance Win32_Processor -Property LoadPercentage | ForEach-Object { $_.LoadPercentage } | Where-Object { $null -ne $_ })
+$Glance = @{ Kind = 'Glance'; Threads = $Threads }
+if ($Load) { $Glance.Cpu = [Math]::Round(($Load | Measure-Object -Average).Average) }
+if ($Os.TotalVisibleMemorySize) { $Glance.MemTotal = [double]$Os.TotalVisibleMemorySize * 1KB; $Glance.MemFree = [double]$Os.FreePhysicalMemory * 1KB }
+try { $Disk = New-Object System.IO.DriveInfo $env:SystemDrive; $Glance.DriveFree = [double]$Disk.AvailableFreeSpace; $Glance.DriveSize = [double]$Disk.TotalSize } catch { }
+& $Send $Glance
+$Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+$Claims = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,bool]'
+$Workers = [Math]::Max(2, [Math]::Min(6, [int][Math]::Floor($Threads / 2)))
+$Shells = @(for ($i = 0; $i -lt $Workers; $i++) {
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [powershell]::Create()
+    $Shell.Runspace = $Runspace
+    [void]$Shell.AddScript($Collector).AddArgument($Queue).AddArgument([string[]]@()).AddArgument($Claims)
+    @{ Shell = $Shell; Handle = $Shell.BeginInvoke() }
+})
+try {
+    $Msg = $null
+    while ($true) {
+        $Busy = @($Shells | Where-Object { -not $_.Handle.IsCompleted }).Count
+        while ($Queue.TryDequeue([ref]$Msg)) { if ($Msg.Kind -ne 'Done') { & $Send $Msg } }
+        if (-not $Busy) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    & $Send @{ Kind = 'Finished' }
+} finally {
+    # Also when this computer stops the collection (Refresh, Close): the workers stop with it.
+    foreach ($S in $Shells) { try { [void]$S.Shell.BeginStop($null, $null) } catch { } }
+}
+'@
+
+# $RemoteDetailScript runs in a runspace on this computer. It first looks up the name and knocks on the remoting port,
+# to tell "no such computer" from "remoting is off", then opens a session ($Open: New-PSSession's parameters) and runs
+# the wrapper in it. Ends with Done, or with Failed (Reason: Name, Port, Trust, Access, Password, Lost or Other; Got:
+# how many items came before; see Get-RemoteFailureText).
+$RemoteDetailScript = @'
+param($Queue, $Collector, $Wrapper, $Open)
+$Got = 0
+$Fail = { param([string]$Reason, [string]$Message) $Queue.Enqueue(@{ Kind = 'Failed'; Reason = $Reason; Message = $Message.Trim(); Got = $Got }) }
+$Name = $Open.ComputerName
+if ($Name) {
+    try { [void][System.Net.Dns]::GetHostAddresses($Name) } catch { & $Fail 'Name' $_.Exception.InnerException.Message; return }
+    $Port = if ($Open.UseSSL) { 5986 } else { 5985 }
+    $Tcp = New-Object System.Net.Sockets.TcpClient
+    try {
+        $Knock = $Tcp.BeginConnect($Name, $Port, $null, $null)
+        if (-not $Knock.AsyncWaitHandle.WaitOne(5000) -or -not $Tcp.Connected) { & $Fail 'Port' "No answer on port $Port."; return }
+    } catch { & $Fail 'Port' $_.Exception.Message; return } finally { $Tcp.Close() }
+}
+try { $Session = New-PSSession @Open -ErrorAction Stop }
+catch {
+    $E = $_.Exception
+    $Code = 0
+    if ($E.PSObject.Properties['ErrorCode']) { $Code = [long]$E.ErrorCode }
+    $Text = "$($E.Message)"
+    # By code where it says enough (the messages are in the language of Windows), by the message where not.
+    $Reason = if ($Text -match 'TrustedHosts') { 'Trust' } elseif ($Code -in 1326, 1327, 1330, 1331, 1909) { 'Password' } elseif ($Code -eq 5) { 'Access' } elseif ($Code -eq 53) { 'Port' } else { 'Other' }
+    & $Fail $Reason $Text
+    return
+}
+try {
+    $Finished = $false
+    Invoke-Command -Session $Session -ScriptBlock ([scriptblock]::Create($Wrapper)) -ArgumentList $Collector -ErrorAction SilentlyContinue -ErrorVariable Errors | ForEach-Object {
+        $Msg = [System.Management.Automation.PSSerializer]::Deserialize($_)
+        if ($Msg.Kind -eq 'Finished') { $Finished = $true; return }
+        if ($Msg.Kind -eq 'Item') { $Got++ }
+        $Queue.Enqueue($Msg)
+    }
+    if ($Finished) { $Queue.Enqueue(@{ Kind = 'Done' }) }
+    else { & $Fail 'Lost' "$(@($Errors | ForEach-Object { $_.Exception.Message } | Select-Object -Last 1))" }
+} finally {
+    # (A method, not Remove-PSSession: when the window stops this, the pipeline is stopping and runs no more commands.)
+    try { $Session.Runspace.Dispose() } catch { }
+}
+'@
+
+# What Windows Fix-Up connects to: New-PSSession's parameters for the computer in $script:Det.Target.
+function Get-RemoteConnection($Target) {
+    $Open = @{ ComputerName = $Target.Name; SessionOption = (New-PSSessionOption -OpenTimeout 20000 -NoMachineProfile) }
+    if ($Target.Credential) { $Open.Credential = $Target.Credential }
+    return $Open
+}
+
+# What went wrong connecting to $Name, and what to do about it, for a Failed message. Account: whether to sign in with
+# another account is the way forward.
+function Get-RemoteFailureText($Msg, [string]$Name) {
+    $Said = if ($Msg.Message) { "`r`n`r`nWindows said: $($Msg.Message)" } else { '' }
+    switch ($Msg.Reason) {
+        'Name' { @{ Title = "Can't find $Name"; Account = $false
+            Text = "No computer called $Name answers on this network. Check the spelling, or use its IP address (on that computer: Settings > Network & internet > Properties)." } }
+        'Port' { @{ Title = "$Name doesn't answer remote requests"; Account = $false
+            Text = "It may be off, asleep or on another network. Or PowerShell remoting is turned off there: it is off on Windows 10 and 11 unless an organization turned it on.`r`n`r`nTo turn it on, on $Name open PowerShell as administrator and run:`r`nEnable-PSRemoting -Force`r`n`r`nIf its network is set to Public (common at home), run this instead. It allows only computers on the same network:`r`nEnable-PSRemoting -SkipNetworkProfileCheck -Force" } }
+        'Trust' { @{ Title = "Windows won't sign in to $Name with your account"; Account = $true
+            Text = "$Name is not in the same domain as this computer, so Windows can't check that it is really $Name.`r`n`r`nSign in with an administrator account of $Name (below), and add $Name to the computers this one trusts: on this computer, open PowerShell as administrator and run:`r`nStart-Service WinRM`r`nSet-Item WSMan:\localhost\Client\TrustedHosts -Value '$Name' -Concatenate -Force" } }
+        'Access' { @{ Title = "$Name refused the account"; Account = $true
+            Text = "Reading System details there takes an administrator of $Name. Sign in with an administrator account of $Name below." } }
+        'Password' { @{ Title = 'The user name or password is wrong'; Account = $true
+            Text = "For an account of $Name itself (not of a domain), write $Name\name as the user name." } }
+        'Lost' {
+            $After = if ($Msg.Got) { "after $($Msg.Got) details" } else { 'before any details came' }
+            @{ Title = "Lost the connection to $Name"; Account = $false
+                Text = "The connection ended $After. $Name may have restarted, gone to sleep or left the network.$Said" } }
+        default { @{ Title = "Could not connect to $Name"; Account = $false; Text = "$($Msg.Message)" } }
+    }
+}
+
+# The other computer could not be read, or stopped answering: what came before stays, and the person is asked again.
+function Complete-RemoteFailure($Msg) {
+    $script:Det.Poll.Stop()
+    $script:Det.Shells = @()
+    $script:Det.DetailsProgress.Visibility = 'Collapsed'
+    $Why = Get-RemoteFailureText $Msg $script:Det.Computer
+    $script:Det.DetailsRefresh.IsEnabled = $true
+    if ($script:Det.Items.Count) {
+        Complete-DetailOrder
+        $script:Det.DetailsCopy.IsEnabled = $true
+        $script:Det.DetailsSave.IsEnabled = $true
+        $script:Det.DetailsStatus.Text = "$($Why.Title) after $($script:Det.Items.Count) details, shown below. Refresh tries again."
+        return
+    }
+    $script:Det.DetailsStatus.Text = "$($Why.Title). Refresh tries again; Other computer... tries another one."
+    # Asked again with what went wrong, once this tick is over (the dialog waits for an answer).
+    $script:Det.Failure = $Why
+    [void]$script:Det.Window.Dispatcher.BeginInvoke([action] { Show-ConnectDialog $script:Det.Failure })
+}
+
+# "Other computer...": the computer to read and, when its own account is needed, a user name and password. Connect
+# starts the collection there; "This computer" goes back to this one. $Failure: why the last try failed (see
+# Get-RemoteFailureText), shown above the buttons.
+function Show-ConnectDialog($Failure = $null) {
+    [xml]$ConnectXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up - Other computer" Width="720" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="20,16,20,16">
+    <StackPanel>
+      <TextBlock Text="Look at another computer" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold"/>
+      <TextBlock Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"
+                 Text="System details can read another computer on your network, over PowerShell remoting. Nothing is changed or left there. It takes an administrator account of that computer: your own works if both are in the same domain."/>
+      <TextBlock Text="Computer name or IP address" Margin="0,14,0,4"/>
+      <TextBox x:Name="ConnectName" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
+      <CheckBox x:Name="ConnectOther" Content="Sign in with another account" Margin="0,12,0,0"/>
+      <StackPanel x:Name="ConnectAccount" Visibility="Collapsed" Margin="24,8,0,0">
+        <TextBlock Text="User name" Margin="0,0,0,4"/>
+        <TextBox x:Name="ConnectUser" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
+        <TextBlock Foreground="#4B5563" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"
+                   Text="An account of that computer: just its name, or COMPUTER\name. A domain account: DOMAIN\name or name@domain."/>
+        <TextBlock Text="Password" Margin="0,8,0,4"/>
+        <PasswordBox x:Name="ConnectPassword" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
+      </StackPanel>
+      <!-- What went wrong: a red title, then plain text on a quiet background, each command in a box of its own to copy. -->
+      <Border x:Name="ConnectProblem" Visibility="Collapsed" Background="#F1F2F4" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0">
+        <StackPanel>
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#B42318" Margin="0,2,8,0"/>
+            <TextBlock x:Name="ConnectProblemTitle" FontWeight="SemiBold" Foreground="#B42318" TextWrapping="Wrap"/>
+          </DockPanel>
+          <StackPanel x:Name="ConnectProblemBody"/>
+        </StackPanel>
+      </Border>
+      <DockPanel Margin="0,16,0,0" LastChildFill="False">
+        <Button x:Name="ConnectLocal" DockPanel.Dock="Left" Content="This computer" Visibility="Collapsed" Margin="0"
+                ToolTip="Show the details of the computer Windows Fix-Up is running on again"/>
+        <Button x:Name="ConnectGo" DockPanel.Dock="Right" Content="Connect" Style="{StaticResource Primary}" FontSize="13" Padding="18,6" MinWidth="96" Margin="8,0,0,0" IsDefault="True"/>
+        <Button x:Name="ConnectCancel" DockPanel.Dock="Right" Content="Cancel" IsCancel="True" Margin="0"/>
+      </DockPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $Dialog = New-ThemedWindow $ConnectXaml
+    $Dialog.Owner = $script:Det.Window
+    $Dialog.Icon = $script:Det.Window.Icon
+    $C = @{ Dialog = $Dialog; Choice = $null }
+    foreach ($Name in 'ConnectName', 'ConnectOther', 'ConnectAccount', 'ConnectUser', 'ConnectPassword', 'ConnectProblem', 'ConnectProblemTitle', 'ConnectProblemBody', 'ConnectLocal', 'ConnectGo') { $C[$Name] = $Dialog.FindName($Name) }
+    $Target = $script:Det.Target
+    if ($Target) {
+        $C.ConnectName.Text = $Target.Name
+        $C.ConnectLocal.Visibility = 'Visible'
+        if ($Target.Credential) { $C.ConnectOther.IsChecked = $true; $C.ConnectUser.Text = $Target.Credential.UserName }
+    }
+    $C.Problem = {
+        param($Title, $Text)
+        $C.ConnectProblemTitle.Text = $Title
+        $Body = $C.ConnectProblemBody
+        $Body.Children.Clear()
+        # Each paragraph: its text, then its commands (lines that start with one), each in a box that can be copied from.
+        foreach ($Paragraph in ("$Text" -split "`r`n`r`n")) {
+            $Lines = @($Paragraph -split "`r`n" | Where-Object { $_.Trim() })
+            $Prose = @($Lines | Where-Object { $_ -notmatch '^(Enable-PSRemoting|Start-Service|Set-Item) ' }) -join ' '
+            if ($Prose) {
+                $Block = New-Object System.Windows.Controls.TextBlock
+                $Block.Text = $Prose
+                $Block.TextWrapping = 'Wrap'
+                $Block.Margin = New-Object System.Windows.Thickness 0, 8, 0, 0
+                $Block.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Theme1F2328')
+                [void]$Body.Children.Add($Block)
+            }
+            foreach ($Command in @($Lines | Where-Object { $_ -match '^(Enable-PSRemoting|Start-Service|Set-Item) ' })) {
+                $Box = New-Object System.Windows.Controls.TextBox
+                $Box.Text = $Command
+                $Box.IsReadOnly = $true
+                $Box.TextWrapping = 'Wrap'
+                $Box.FontFamily = New-Object System.Windows.Media.FontFamily 'Consolas'
+                $Box.FontSize = 12.5
+                $Box.Padding = New-Object System.Windows.Thickness 6, 4, 6, 4
+                $Box.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+                $Box.ToolTip = 'Select the text and press Ctrl+C to copy it'
+                $Box.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'ThemeFFFFFF')
+                $Box.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, 'ThemeC9CED6')
+                $Box.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'Theme1F2328')
+                [void]$Body.Children.Add($Box)
+            }
+        }
+        $C.ConnectProblem.Visibility = 'Visible'
+    }.GetNewClosure()
+    if ($Failure) {
+        & $C.Problem $Failure.Title $Failure.Text
+        if ($Failure.Account) { $C.ConnectOther.IsChecked = $true }
+    }
+    $C.ShowAccount = { $C.ConnectAccount.Visibility = if ($C.ConnectOther.IsChecked) { 'Visible' } else { 'Collapsed' } }.GetNewClosure()
+    & $C.ShowAccount
+    $C.ConnectOther.Add_Click({ if ($C.ConnectOther.IsChecked) { [void]$C.ConnectUser.Focus() } }.GetNewClosure())
+    $C.ConnectOther.Add_Checked($C.ShowAccount)
+    $C.ConnectOther.Add_Unchecked($C.ShowAccount)
+    # What went wrong is about the name tried: it goes when the name changes.
+    $C.ConnectName.Add_TextChanged({ $C.ConnectProblem.Visibility = 'Collapsed' }.GetNewClosure())
+    $C.ConnectLocal.Add_Click({ $C.Choice = 'Local'; $C.Dialog.Close() }.GetNewClosure())
+    $C.ConnectGo.Add_Click({
+        $Typed = $C.ConnectName.Text.Trim()
+        if ($Typed -notmatch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$') {
+            & $C.Problem 'Type the name of the computer, or its IP address' ''
+            [void]$C.ConnectName.Focus()
+            return
+        }
+        if ($C.ConnectOther.IsChecked -and -not $C.ConnectUser.Text.Trim()) {
+            & $C.Problem 'Type the user name of an administrator account of that computer' ''
+            [void]$C.ConnectUser.Focus()
+            return
+        }
+        $C.Choice = 'Go'
+        $C.Dialog.Close()
+    }.GetNewClosure())
+    $Dialog.Add_ContentRendered({
+        $Box = if ($C.ConnectOther.IsChecked -and $C.ConnectUser.Text) { $C.ConnectPassword } elseif ($C.ConnectOther.IsChecked -and $C.ConnectName.Text) { $C.ConnectUser } else { $C.ConnectName }
+        [void]$Box.Focus()
+        if ($Box -eq $C.ConnectName) { $C.ConnectName.SelectAll() }
+    }.GetNewClosure())
+    [void]$Dialog.ShowDialog()
+
+    if ($C.Choice -eq 'Local') { $script:Det.Target = $null; Start-DetailCollection; return }
+    if ($C.Choice -ne 'Go') { return }
+    $Name = $C.ConnectName.Text.Trim()
+    if ($Name -in '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) { $script:Det.Target = $null; Start-DetailCollection; return }
+    $New = @{ Name = $Name }
+    if ($C.ConnectOther.IsChecked) {
+        $User = $C.ConnectUser.Text.Trim()
+        # A bare name is an account of that computer (by its name; an address can't name a computer's accounts).
+        if ($User -notmatch '[\\@]' -and $Name -notmatch '^[\d.]+$|:') { $User = "$($Name.Split('.')[0])\$User" }
+        $New.Credential = New-Object System.Management.Automation.PSCredential ($User, $C.ConnectPassword.SecurePassword)
+    }
+    $script:Det.Target = $New
+    Start-DetailCollection
+}
 
 # Live updates: once the details are collected, these checks run again every few seconds (the collector runs only them,
 # in a runspace of its own) and their rows are replaced where they are, until the window closes or Refresh. Only the
@@ -5871,19 +6178,40 @@ function Start-DetailCollection {
     $script:Det.Items.Clear()
     $script:Det.Sections = @{}
     $script:Det.NavLinks = @{}
+    $Target = $script:Det.Target
+    $script:Det.Computer = if ($Target) { $Target.Name } else { $env:COMPUTERNAME }
+    $script:Det.SystemDrive = $env:SystemDrive # (another computer's comes with its Hello)
+    $script:Det.Window.Title = if ($Target) { "Windows Fix-Up - System details - $($Target.Name)" } else { 'Windows Fix-Up - System details' }
     Reset-GlanceTiles
     foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
     $script:Det.DetailsProgress.Visibility = 'Visible'
     $script:Det.DetailsStatus.Text = 'Collecting... This takes a few seconds, up to half a minute on a slower computer.'
     $script:Det.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
-    # The checks run side by side in a few workers: most of the time each one waits on Windows (WMI, the event logs),
-    # so together they finish in a fraction of the time. Each worker goes down the list and takes the next check no
-    # other worker has taken. Each row still goes where it would in check order.
+    # Live updates and the buttons in the rows (switch port, program updates, connection test) work on this computer only.
+    $script:Det.DetailsLive.Visibility = 'Collapsed'
     $Names = [string[]](Get-DetailCheckOrder)
     $script:Det.Order = @{}
     for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $script:Det.Order.ContainsKey($Names[$i])) { $script:Det.Order[$Names[$i]] = $i } }
     $script:Det.SectionRank = @{}
     $script:Det.Seq = 0
+    if ($Target) {
+        # One runspace here, which reads the other computer (see $RemoteDetailScript); it says Done or Failed.
+        $script:Det.DetailsStatus.Text = "Connecting to $($Target.Name)..."
+        $Runspace = [runspacefactory]::CreateRunspace()
+        $Runspace.Open()
+        $Shell = [powershell]::Create()
+        $Shell.Runspace = $Runspace
+        [void]$Shell.AddScript($RemoteDetailScript).AddArgument($script:Det.Queue).AddArgument((Get-DetailCollector)).AddArgument($RemoteDetailWrapper).AddArgument((Get-RemoteConnection $Target))
+        [void]$Shell.BeginInvoke()
+        $script:Det.Shells = @($Shell)
+        $script:Det.Workers = 0 # (until the Hello: there it runs a few side by side)
+        $script:Det.Pending = 1
+        $script:Det.Poll.Start()
+        return
+    }
+    # The checks run side by side in a few workers: most of the time each one waits on Windows (WMI, the event logs),
+    # so together they finish in a fraction of the time. Each worker goes down the list and takes the next check no
+    # other worker has taken. Each row still goes where it would in check order.
     # Half as many as the processor has threads (2 to 6): more stopped making it faster, and a small computer stays usable.
     $Workers = if ($Names.Count -lt 8) { 1 } else { [Math]::Max(2, [Math]::Min(6, [int][Math]::Floor([Environment]::ProcessorCount / 2))) }
     $Claims = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,bool]'
@@ -5897,7 +6225,7 @@ function Start-DetailCollection {
         [void]$Shell.BeginInvoke()
         $Shell
     })
-    $script:Det.Pending = $script:Det.Shells.Count
+    $script:Det.Workers = $script:Det.Pending = $script:Det.Shells.Count
     $script:Det.Poll.Start()
 }
 
@@ -5953,12 +6281,25 @@ function Complete-DetailOrder {
 function Receive-DetailItem {
     $Msg = $null
     while ($script:Det.Queue.TryDequeue([ref]$Msg)) {
-        if ($Msg.Kind -eq 'Section') { if ($script:Det.Shells.Count -le 1) { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." } }
+        $Where = if ($script:Det.Target) { " on $($script:Det.Computer)" } else { '' }
+        if ($Msg.Kind -eq 'Section') { if ($script:Det.Workers -eq 1) { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." } }
         elseif ($Msg.Kind -eq 'Item') {
             $Msg.Seq = ++$script:Det.Seq
+            # The row buttons would run on this computer, not on the one the row is about.
+            if ($script:Det.Target) { $Msg.Probe = $null; $Msg.Action = $null }
             [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg; Move-DetailRowToPlace $Msg; Update-GlanceFromItem $Msg; Update-SectionBadge $Msg.Section
-            if ($script:Det.Shells.Count -gt 1) { $script:Det.DetailsStatus.Text = "Collecting... $($script:Det.Items.Count) details so far." }
+            if ($script:Det.Workers -gt 1) { $script:Det.DetailsStatus.Text = "Collecting$Where... $($script:Det.Items.Count) details so far." }
         }
+        elseif ($Msg.Kind -eq 'Hello') {
+            # The other computer answered: its own name (the one typed may be an address) and its Windows drive.
+            if ($Msg.Computer) { $script:Det.Computer = "$($Msg.Computer)" }
+            if ($Msg.Drive) { $script:Det.SystemDrive = "$($Msg.Drive)" }
+            $script:Det.Workers = 2 # (a few side by side there: the status line counts the details)
+            $script:Det.Glance.drive.Title.Text = "Drive $($script:Det.SystemDrive)"
+            $script:Det.DetailsStatus.Text = "Collecting on $($script:Det.Computer)..."
+        }
+        elseif ($Msg.Kind -eq 'Glance') { $script:Det.RemoteGlance = $Msg; Update-GlanceLive }
+        elseif ($Msg.Kind -eq 'Failed') { Complete-RemoteFailure $Msg; return }
         elseif ($Msg.Kind -eq 'Done') {
             # Each worker says when it is done; the collection is done when all of them are.
             if (--$script:Det.Pending -gt 0) { continue }
@@ -5968,10 +6309,12 @@ function Receive-DetailItem {
             $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
             $Warnings = @($script:Det.Items | Where-Object { $_.Level -eq 'Warning' }).Count
             $Tally = if ($Problems -or $Warnings) { "$Problems problem(s) and $Warnings warning(s), listed below." } else { 'Nothing looks wrong.' }
-            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $env:COMPUTERNAME. $Tally"
+            $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $($script:Det.Computer). $Tally"
             foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
-            $script:Det.DetailsLive.Visibility = 'Visible'
-            Start-DetailLive
+            if (-not $script:Det.Target) {
+                $script:Det.DetailsLive.Visibility = 'Visible'
+                Start-DetailLive
+            }
         }
     }
 }
@@ -6072,7 +6415,7 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
     $Sub = New-DetailText '' '#6B7280' 'Normal' 11
     $Sub.TextWrapping = 'NoWrap'; $Sub.TextTrimming = 'CharacterEllipsis'
     [void]$Stack.Children.Add($Sub)
-    $Tile = @{ Key = $Key; Card = $Card; Icon = $Icon; Value = $Value; Sub = $Sub; Level = 'Info' }
+    $Tile = @{ Key = $Key; Card = $Card; Icon = $Icon; Title = $Name; Value = $Value; Sub = $Sub; Level = 'Info' }
     if ($Bar) {
         # How full: a thin bar under the text.
         $Track = New-Object System.Windows.Controls.Grid
@@ -6192,11 +6535,47 @@ function Reset-GlanceTiles {
     $script:Det.GlanceFrom = @{}
     $script:Det.DriveLevel = $null
     foreach ($Key in 'restart', 'security', 'updates') { Set-GlanceTile $Key '...' '' 'Info' }
+    # The processor, memory and drive tiles too when the computer changes (another one's, or this one again).
+    $Remote = [bool]$script:Det.Target
+    if ($Remote -or $script:Det.GlanceRemote) {
+        foreach ($Key in 'cpu', 'mem', 'drive') { Set-GlanceTile $Key '...' '' 'Info' }
+        $Cpu = $script:Det.Glance.cpu
+        $Cpu.History.Clear(); Update-GlanceSpark $Cpu
+        $Cpu.Canvas.Visibility = if ($Remote) { 'Collapsed' } else { 'Visible' } # (one reading: no line to draw)
+        $script:Det.CpuTimes = $null
+        $script:Det.Glance.drive.Title.Text = "Drive $($script:Det.SystemDrive)"
+    }
+    $script:Det.GlanceRemote = $Remote
+    $script:Det.RemoteGlance = $null
+}
+
+# Another computer's processor, memory and Windows drive: read there once, when the collection starts (its Glance).
+function Update-GlanceRemote {
+    $G = $script:Det.RemoteGlance
+    if (-not $G) { return }
+    $Tip = "Read on $($script:Det.Computer) when the details were collected."
+    if ($null -ne $G.Cpu) {
+        $Level = if ($G.Cpu -ge 90) { 'Warning' } else { 'Info' }
+        Set-GlanceTile 'cpu' "$($G.Cpu)%" "$($G.Threads) threads" $Level -Tip "How busy the processor was. $Tip"
+    }
+    if ($G.MemTotal) {
+        $Used = [double]$G.MemTotal - [double]$G.MemFree
+        $Share = $Used / $G.MemTotal
+        $Level = if ($Share -ge 0.9) { 'Warning' } else { 'Info' }
+        Set-GlanceTile 'mem' "$([Math]::Round($Share * 100))%" "$(Format-SizeText $Used) of $(Format-SizeText $G.MemTotal)" $Level $Share "Memory in use. $Tip"
+    }
+    if ($G.DriveSize) {
+        $Free = [double]$G.DriveFree; $Size = [double]$G.DriveSize
+        $Level = if ($Free -lt 5GB) { 'Problem' } elseif ($Free -lt 15GB -or $Free / $Size -lt 0.1) { 'Warning' } else { 'Info' }
+        if ($script:Det.DriveLevel -eq 'Problem' -or ($script:Det.DriveLevel -eq 'Warning' -and $Level -eq 'Info')) { $Level = $script:Det.DriveLevel }
+        Set-GlanceTile 'drive' (Format-SizeText $Free) "free of $(Format-SizeText $Size)" $Level (1 - $Free / $Size) "Free space on the Windows drive. Windows needs about 10 GB for updates and repairs. $Tip"
+    }
 }
 
 # Processor (busy share of the time since the last reading), memory in use and the Windows drive's free space.
 function Update-GlanceLive {
     if ($script:Det.Window.WindowState -eq 'Minimized') { return }
+    if ($script:Det.GlanceRemote) { Update-GlanceRemote; return }
     $Idle = [long]0; $Kernel = [long]0; $User = [long]0
     if ([FixUpGui.Meter]::GetSystemTimes([ref]$Idle, [ref]$Kernel, [ref]$User)) {
         $Prev = $script:Det.CpuTimes
@@ -6238,7 +6617,7 @@ function Update-GlanceLive {
 function Update-GlanceFromItem($Item) {
     if (-not $script:Det.Glance) { return }
     $Short = { param([string]$Text) ($Text -replace '\s*\(.*$', '').Trim() }
-    if ($Item.Name -like "Drive $($env:SystemDrive)*") { $script:Det.DriveLevel = "$($Item.Level)"; Update-GlanceLive; return }
+    if ($Item.Name -like "Drive $($script:Det.SystemDrive)*") { $script:Det.DriveLevel = "$($Item.Level)"; Update-GlanceLive; return }
     switch ($Item.Name) {
         'Time since restart' {
             # "23 days 4 hours (since 12/3/2026 8:12 AM)": "23 days", and the date under it.
@@ -7398,7 +7777,7 @@ function Update-DetailFilter {
 # The details as plain text, for pasting into a message or saving.
 function Get-DetailReport {
     $Lines = New-Object System.Collections.Generic.List[string]
-    $Lines.Add("Windows Fix-Up $ScriptVersion - system details for $env:COMPUTERNAME, $((Get-Date).ToString('g'))")
+    $Lines.Add("Windows Fix-Up $ScriptVersion - system details for $($script:Det.Computer), $((Get-Date).ToString('g'))")
     $Attention = @($script:Det.Items | Where-Object { $_.Level -in 'Problem', 'Warning' } | Sort-Object { if ($_.Level -eq 'Problem') { 0 } else { 1 } })
     if ($Attention) {
         $Lines.Add('')
@@ -7450,7 +7829,7 @@ function Get-DetailHtmlReport {
     $Sections = [ordered]@{}
     foreach ($I in $script:Det.Items) { if (-not $Sections.Contains($I.Section)) { $Sections[$I.Section] = New-Object System.Collections.Generic.List[object] }; $Sections[$I.Section].Add($I) }
     $Attention = @($script:Det.Items | Where-Object { $_.Level -in 'Problem', 'Warning' } | Sort-Object { if ($_.Level -eq 'Problem') { 0 } else { 1 } })
-    $Title = "System details for $env:COMPUTERNAME"
+    $Title = "System details for $($script:Det.Computer)"
     $Html = New-Object System.Collections.Generic.List[string]
     $Html.Add("<!DOCTYPE html><html lang=`"en`"><head><meta charset=`"utf-8`"><meta name=`"viewport`" content=`"width=device-width, initial-scale=1`"><title>$(Get-HtmlText $Title)</title><style>")
     $Html.Add('body{font-family:"Segoe UI",system-ui,sans-serif;font-size:14px;color:#1F2328;background:#F1F4F8;margin:0;padding:24px}main{max-width:980px;margin:0 auto}')

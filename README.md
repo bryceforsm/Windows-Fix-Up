@@ -63,6 +63,18 @@ At the top, six tiles sum the computer up at a glance: how busy the processor is
 
 Each item is marked OK, a note, a **warning** or a **problem** with a plain explanation, and warnings and problems are also listed at the top under **Worth a look**. Everything can be copied: point at a value (the computer name, serial number, Windows build, an IP or MAC address, a group member, a connection) and click the copy icon that appears beside it. Any text can also be selected and copied with Ctrl+C, and right-clicking a line offers each of its values, the whole line, or, for connections, a table to paste into Excel. **Copy report** and **Save report** produce a text version to send to whoever is helping, and **Save report** can also save it as a web page (choose *Web page* as the file type): the same sections, marks and Worth a look list, easy to read in any browser and to print. Both include the computer name, serial number, accounts and network addresses and connections, but never a key. To open only System details, without the repair window, run `Windows-Fix-Up.bat -Details`.
 
+#### Another Computer on the Network
+
+System details can also read another computer, over PowerShell remoting: click **Other computer...** at the bottom of the window and type its name or IP address, or run `Windows-Fix-Up.bat -ComputerName PC-0142`. The same sections, tiles and Worth a look list fill in, and the reports carry that computer's name. Nothing is copied to or changed on that computer. **This computer** in the same dialog goes back to the one Windows Fix-Up runs on. A few things work on this computer only, so they are left out for another one: **Live updates** (the tiles show one reading, taken when the details are collected), **Test the connection**, **Check for program updates** and **Find switch port and VLAN**.
+
+What it needs:
+
+* **An administrator account of that computer.** On a domain, your own sign-in is used. Otherwise, tick **Sign in with another account** and type an account of that computer (just its name, or `PC-0142\name`) and its password. The password is kept only while the window is open.
+* **PowerShell remoting turned on there.** It is off on Windows 10 and 11 unless an organization turned it on. To turn it on, on that computer open PowerShell as administrator and run `Enable-PSRemoting -Force` (or `Enable-PSRemoting -SkipNetworkProfileCheck -Force` if its network is set to Public, which allows only computers on the same network).
+* **Outside a domain, a trusted name on this computer.** Windows only signs in to a computer outside your domain if it is on this computer's trusted list. In PowerShell as administrator on this computer: `Start-Service WinRM`, then `Set-Item WSMan:\localhost\Client\TrustedHosts -Value 'PC-0142' -Concatenate -Force`.
+
+When it can't connect, the dialog says why (no such name, no answer from remoting, the account was refused, the password is wrong, or the name needs to be trusted) and what to do about it, with the commands above ready to copy.
+
 Nothing needs to be installed first. Windows Fix-Up runs in **PowerShell 7** if it's installed and otherwise uses **Windows PowerShell 5.1**, which comes with Windows; the window shows which one it is using. The one step that only works reliably in 5.1 (re-registering built-in apps) always runs in 5.1 behind the scenes. To force 5.1 for everything, run `Windows-Fix-Up.bat -UseWindowsPowerShell`.
 
 > [!TIP]
@@ -126,6 +138,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). It does not switch on `-SkipRestorePoint`, `-ClearBrowserHistory` or `-RebuildRecoveryPartition`. |
 | `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). When a run is done, press **M** to go back to the menu (the options you chose stay switched on), **L** to open the log file, or **Enter** to close. |
 | `-Details` | Opens only the System details window, to look a computer over without the repair screen. Nothing is changed; closing the window ends Windows Fix-Up. |
+| `-ComputerName` | Opens System details for another computer on the network, over PowerShell remoting (for example `-ComputerName PC-0142`). Implies `-Details`, and works only alone or with `-Details` and `-UseWindowsPowerShell`: repairs run only on this computer. See [Another Computer on the Network](#another-computer-on-the-network). |
 | `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
 ## The Log File
