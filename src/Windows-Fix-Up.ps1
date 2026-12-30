@@ -53,6 +53,10 @@
     [switch]$ScheduleMemoryTest,
     [Parameter(HelpMessage = 'Recreates the recovery partition at the end of the disk when it is missing, so the recovery environment has a place of its own. Not part of -All')]
     [switch]$RebuildRecoveryPartition,
+    [Parameter(HelpMessage = 'Repairs the Configuration Manager client (Software Center): the services it needs, stuck downloads and old cached content, then asks for new policy. Offered only when the client is installed')]
+    [switch]$RepairConfigMgrClient,
+    [Parameter(HelpMessage = 'Fixes what stops Intune from checking in (services, clock, check-in tasks), then starts a sync. Offered only when the computer is enrolled in Intune')]
+    [switch]$RepairIntuneCheckIn,
     [Parameter(HelpMessage = 'Puts back how programs (.exe, .com), scripts (.bat, .cmd) and shortcuts (.lnk) open, where it differs from Windows (a backup is kept)')]
     [switch]$RepairFileAssociations,
     [Parameter(HelpMessage = 'Restores the default Windows power plans')]
@@ -81,7 +85,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.1'
+$ScriptVersion = '2026.12.30.2'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -363,6 +367,25 @@ function Repair-FileAssociation($Problems, [string]$Backup) {
     return @{ Fixed = $Fixed; Failed = $Failed.ToArray() }
 }
 
+# --- Software an organization installs: its fixes are offered only on a computer that has it ---
+# The computer's Intune enrollments (Windows' own built-in ones are not counted): each one's ID, which names the folder
+# of its check-in tasks (\Microsoft\Windows\EnterpriseMgmt\<ID>\), and the account it was enrolled with.
+function Get-IntuneEnrollment {
+    @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Enrollments' -ErrorAction SilentlyContinue | ForEach-Object {
+        $E = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+        if ($E.ProviderID -eq 'MS DM Server' -and [int]$E.EnrollmentState -eq 1) { [PSCustomObject]@{ Id = $_.PSChildName; Account = "$($E.UPN)" } }
+    })
+}
+# Whether this computer has what an optional fix is for ($OptionInfo's OnlyIf). The window, the text menu and -All leave
+# the fix out when it hasn't; the fix itself also checks, and does nothing, when run with its switch anyway.
+function Test-OrgComponent([string]$Name) {
+    switch ($Name) {
+        'ConfigMgr' { return [bool](Get-Service -Name CcmExec -ErrorAction SilentlyContinue) }
+        'Intune' { return [bool](Get-IntuneEnrollment) }
+    }
+    return $true
+}
+
 #region ======================= Shared by the GUI and the console view =======================
 # --- Friendly descriptions for the script's switches ---
 $OptionInfo = @{
@@ -406,6 +429,13 @@ $OptionInfo = @{
     ResetProxyAndHosts    = @{ Group = 'Network'; Label = 'Reset proxy settings and the hosts file'
                                Detail = 'Removes proxy settings and hosts-file entries left by adware, "privacy" tweaks or an old job, which block websites, Windows Update or the Store. A backup of the hosts file is kept.'
                                Caution = 'A proxy that a work or school network needs must be set again, and custom hosts entries are removed.' }
+    # Offered only on a computer that has what they fix (OnlyIf, see Test-OrgComponent).
+    RepairConfigMgrClient = @{ Group = 'Organization'; Label = 'Repair Software Center (Configuration Manager client)'; OnlyIf = 'ConfigMgr'
+                               Detail = 'For computers managed with Configuration Manager (SCCM or MECM). Turns back on and starts the services the client needs, clears downloads that are stuck and content cached more than 30 days ago, restarts the client and asks for new policy, apps and updates. If its data is damaged or it will not start, starts the client''s own repair.'
+                               Caution = 'Software Center closes while the client restarts. The client''s own repair, when needed, runs on in the background for 10 to 30 minutes.' }
+    RepairIntuneCheckIn   = @{ Group = 'Organization'; Label = 'Fix Intune check-in'; OnlyIf = 'Intune'
+                               Detail = 'For computers enrolled in Microsoft Intune. Turns back on the services and check-in tasks Intune needs (often turned off by "debloat" tools), sets the clock right, restarts the Intune Management Extension and starts a sync. Nothing is enrolled, removed or reset.'
+                               Caution = 'Apps and settings assigned to this computer may install or change right after the sync.' }
     RepairFileAssociations = @{ Group = 'Security'; Label = 'Fix programs, scripts and shortcuts that don''t open'
                                Detail = 'Puts back how Windows opens programs (.exe), scripts (.bat, .cmd) and shortcuts (.lnk) when malware or a wrong "Open with" choice changed it. Only settings that differ from Windows'' own are changed, and they are saved first: the backup puts them back with a double-click. When nothing is wrong, nothing is changed.'
                                Caution = 'A program that changed these on purpose (rare) stops doing so until it is set up again.' }
@@ -430,7 +460,7 @@ $OptionInfo = @{
                                Detail = 'Brings back Windows'' own power plans. Fixes missing plans and broken sleep, screen-off or battery settings.'
                                Caution = 'Custom power plans, and plans added by the computer maker, are removed.' }
 }
-$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Browsers', 'Security', 'Power', 'Advanced', 'Other')
+$GroupOrder = @('Cleanup and performance', 'Updates', 'Network', 'Browsers', 'Security', 'Power', 'Organization', 'Advanced', 'Other')
 $RecommendedOptions = @('RunDiskCleanup', 'RunDiskOptimization', 'InstallWindowsUpdates', 'UpdateAllWinGet')
 # The restore point setting (-SkipRestorePoint) has its own toggle in the GUI and the console menu.
 $RestorePointLabel = 'Create a restore point first'
@@ -1405,6 +1435,7 @@ foreach ($Param in $ScriptAst.ParamBlock.Parameters) {
     }
     if ([string]::IsNullOrWhiteSpace($Help)) { continue } # Unattended, All, SkipInteractive have no HelpMessage
     $Info = $OptionInfo[$Name]
+    if ($Info.OnlyIf -and -not (Test-OrgComponent $Info.OnlyIf)) { continue } # (not installed here)
     if (-not $Info) { $Info = @{ Group = 'Other'; Label = $Name; Detail = $Help } }
     $Options += [PSCustomObject]@{
         Name    = $Name
@@ -8268,6 +8299,7 @@ foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
     $Help = ($MyInvocation.MyCommand.Parameters[$Key].Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] }).HelpMessage
     if ([string]::IsNullOrWhiteSpace($Help)) { continue }
     $Info = $OptionInfo[$Key]
+    if ($Info.OnlyIf -and -not (Test-OrgComponent $Info.OnlyIf)) { continue } # (not installed here: not in the menu or -All)
     if (-not $Info) { $Info = @{ Group = 'Other'; Label = $Help } }
     $MenuOptions += [PSCustomObject]@{
         Name = $Key; Order = $MenuOptions.Count; Group = $Info.Group; Label = $Info.Label; Caution = $Info.Caution; NotInAll = [bool]$Info.NotInAll
@@ -10059,6 +10091,153 @@ if ($ResetNetwork) {
 
 # Proxy settings and the hosts file: leftovers from adware, "privacy" tweaks or an old job can block the internet,
 # Windows Update or the Store. The hosts file is backed up first; the old proxy settings are written to the log.
+# The Configuration Manager client (CcmExec, which Software Center talks to): the usual reasons it won't start or
+# stops getting apps and updates, and some housekeeping. Nothing is uninstalled or reinstalled: when its data is
+# damaged or it won't start, the client's own repair (ccmrepair.exe) is started, which runs on in the background.
+if ($RepairConfigMgrClient) {
+    Invoke-Task -Description 'Repairing the Configuration Manager client (Software Center)...' -ScriptBlock {
+        $Service = Get-Service -Name CcmExec -ErrorAction SilentlyContinue
+        if (-not $Service) { Write-HostTimestamp 'The Configuration Manager client is not installed on this computer. Skipped.'; return }
+        $Ccm = Join-Path $env:windir 'CCM'
+        $Logs = Join-Path $Ccm 'Logs'
+        $StartRepair = {
+            param([string]$Why)
+            $Tool = Join-Path $Ccm 'ccmrepair.exe'
+            if (-not (Test-Path -LiteralPath $Tool)) {
+                Add-Finding Problem "The Configuration Manager client $Why, and its repair tool ($Tool) is missing. Ask your IT department to reinstall the client."
+                return
+            }
+            Write-Host "Starting the client's own repair: $Tool"
+            Start-Process -FilePath $Tool -WindowStyle Hidden
+            Add-Finding Warning "The Configuration Manager client $Why, so its own repair was started. It runs in the background for 10 to 30 minutes; Software Center works again when it is done (progress: $Logs\ccmrepair.log and $env:windir\ccmsetup\Logs\ccmsetup.log)."
+        }
+
+        # 1. The services it needs: what it depends on (WMI and others), and BITS, which it downloads with.
+        $Needed = @(@($Service.ServicesDependedOn | ForEach-Object { $_.Name }) + 'Winmgmt', 'BITS' | Select-Object -Unique)
+        foreach ($Name in $Needed + 'CcmExec') {
+            $S = Get-Service -Name $Name -ErrorAction SilentlyContinue
+            if (-not $S) { continue }
+            if ($S.StartType -eq 'Disabled') {
+                $Type = if ($Name -in 'Winmgmt', 'CcmExec') { 'Automatic' } else { 'Manual' }
+                Set-Service -Name $Name -StartupType $Type -ErrorAction SilentlyContinue
+                $Why = if ($Name -eq 'CcmExec') { 'it is the Configuration Manager client itself' } else { 'the Configuration Manager client needs it' }
+                Add-Finding Note "Turned the $($S.DisplayName) service back on ($Type): it was disabled, and $Why."
+            }
+            if ($Name -ne 'CcmExec' -and $S.Status -ne 'Running') { Start-Service -Name $Name -ErrorAction SilentlyContinue } # (CcmExec: after its data is checked)
+        }
+
+        # 2. Its data in WMI (root\ccm), which the client and Software Center read. Damaged (often after a WMI rebuild):
+        # only the client's repair can put it back.
+        try {
+            $Client = Get-CimInstance -Namespace 'root\ccm' -ClassName SMS_Client -ErrorAction Stop
+            [void](Get-CimClass -Namespace 'root\ccm\ClientSDK' -ClassName CCM_Application -ErrorAction Stop)
+        } catch {
+            Write-Host "Its WMI data could not be read: $($_.Exception.Message)"
+            & $StartRepair 'could not read its own data in WMI'
+            return
+        }
+        $Site = Get-CimInstance -Namespace 'root\ccm' -ClassName SMS_Authority -ErrorAction SilentlyContinue | Select-Object -First 1
+        Write-Host "Client version $($Client.ClientVersion)$(if ($Site) { ", site $($Site.Name -replace '^SMS:', ''), management point $($Site.CurrentManagementPoint)" })"
+        if (-not (Test-Path -LiteralPath (Join-Path $Ccm 'ClientUX\SCClient.exe'))) { Write-Host 'Software Center (ClientUX\SCClient.exe) is missing.' }
+        # Running, for the housekeeping below (the cache is reached through the client itself).
+        $WaitRunning = {
+            $Clock = [Diagnostics.Stopwatch]::StartNew()
+            while ((Get-Service -Name CcmExec).Status -ne 'Running' -and $Clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Seconds 2 }
+            return (Get-Service -Name CcmExec).Status -eq 'Running'
+        }
+        Start-Service -Name CcmExec -ErrorAction SilentlyContinue
+        if (-not (& $WaitRunning)) { & $StartRepair "would not start (see $Logs\CcmExec.log)"; return }
+
+        # 3. Housekeeping: its downloads that BITS gave up on (they hold up new ones) ...
+        Invoke-WindowsPowerShell {
+            $Failed = @(Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'CCMDTS Job*' -and "$($_.JobState)" -eq 'Error' })
+            foreach ($Job in $Failed) { Write-Host "Removing a failed download: $($Job.DisplayName) ($($Job.FileList.Count) file(s))"; $Job | Remove-BitsTransfer -ErrorAction SilentlyContinue }
+            Write-Host "Failed Configuration Manager downloads removed: $($Failed.Count)"
+        }
+        # ... and cached content no deployment has used for 30 days and none is using now (the client downloads it
+        # again if it is needed).
+        try {
+            $Cache = (New-Object -ComObject UIResource.UIResourceMgr).GetCacheInfo()
+            $Old = @($Cache.GetCacheElements() | Where-Object { $_.ReferenceCount -eq 0 -and $_.LastReferenceTime -lt (Get-Date).AddDays(-30) })
+            $Freed = 0
+            foreach ($Item in $Old) { try { $Cache.DeleteCacheElement($Item.CacheElementID); $Freed += [double]$Item.ContentSize } catch { } }
+            Write-Host "Cache ($($Cache.Location)): removed $($Old.Count) item(s) unused for 30 days, about $([Math]::Round($Freed / 1KB)) MB."
+        } catch { Write-Host "The client's cache could not be read: $($_.Exception.Message)" }
+
+        # 4. A fresh start, then policy, apps and updates asked for now instead of at the next scheduled time.
+        Restart-Service -Name CcmExec -Force -ErrorAction SilentlyContinue
+        if (-not (& $WaitRunning)) { & $StartRepair "would not start again (see $Logs\CcmExec.log)"; return }
+        Start-Sleep -Seconds 15 # (it answers WMI requests a little after it starts)
+        $Asked = 0
+        # Machine policy retrieval and evaluation, application deployment evaluation, software updates scan and
+        # deployment evaluation.
+        foreach ($Id in '021', '022', '121', '113', '108') {
+            try { [void](Invoke-CimMethod -Namespace 'root\ccm' -ClassName SMS_Client -MethodName TriggerSchedule -Arguments @{ sScheduleID = "{00000000-0000-0000-0000-000000000$Id}" } -ErrorAction Stop); $Asked++ } catch { }
+        }
+        Write-Host "Asked the client for policy, apps and updates ($Asked of 5 requests accepted)."
+        Add-Finding Note 'Repaired the Configuration Manager client and restarted it. Software Center may take a few minutes to show new apps and updates.'
+    }
+}
+
+# Intune check-in: what stops the computer from checking in (often turned off by "debloat" tools), then a sync.
+# Nothing is enrolled, removed or reset; what can't be fixed here (an expired certificate, missing check-in tasks) is
+# reported for the IT department.
+if ($RepairIntuneCheckIn) {
+    Invoke-Task -Description 'Fixing what stops Intune from checking in...' -ScriptBlock {
+        $Enrollments = @(Get-IntuneEnrollment)
+        if (-not $Enrollments) { Write-HostTimestamp 'This computer is not enrolled in Intune. Skipped.'; return }
+        foreach ($E in $Enrollments) { Write-Host "Intune enrollment $($E.Id)$(if ($E.Account) { " ($($E.Account))" })" }
+        $Changed = New-Object System.Collections.Generic.List[string]
+
+        # 1. Services: the one that passes on Intune's "sync now" requests, the enrollment service, the clock, and the
+        # Intune Management Extension (apps and scripts) when it is installed.
+        foreach ($Svc in @(@('dmwappushservice', 'Manual'), @('DmEnrollmentSvc', 'Manual'), @('W32Time', 'Manual'), @('IntuneManagementExtension', 'Automatic'))) {
+            $S = Get-Service -Name $Svc[0] -ErrorAction SilentlyContinue
+            if (-not $S) { continue }
+            if ($S.StartType -eq 'Disabled') {
+                Set-Service -Name $Svc[0] -StartupType $Svc[1] -ErrorAction SilentlyContinue
+                $Changed.Add("turned the $($S.DisplayName) service back on")
+            }
+            if ($Svc[0] -ne 'IntuneManagementExtension' -and $S.Status -ne 'Running') { Start-Service -Name $Svc[0] -ErrorAction SilentlyContinue }
+        }
+
+        # 2. The clock: signing in to Intune fails when it is off by more than a few minutes.
+        & w32tm.exe /resync /force 2>&1 | Out-Host
+
+        # 3. Each enrollment's check-in tasks.
+        foreach ($E in $Enrollments) {
+            $Tasks = @(Get-ScheduledTask -TaskPath "\Microsoft\Windows\EnterpriseMgmt\$($E.Id)\" -ErrorAction SilentlyContinue)
+            if (-not $Tasks) {
+                Add-Finding Warning "The check-in tasks of the Intune enrollment $($E.Id) are missing, so it cannot check in on its own. Ask your IT department to enroll the computer again."
+                continue
+            }
+            foreach ($Task in @($Tasks | Where-Object { "$($_.State)" -eq 'Disabled' })) {
+                [void](Enable-ScheduledTask -InputObject $Task -ErrorAction SilentlyContinue)
+                $Changed.Add("turned the check-in task '$($Task.TaskName)' back on")
+            }
+        }
+
+        # 4. The computer's Intune certificate: once it has expired, check-in fails until the computer is enrolled again.
+        $Cert = @(Get-ChildItem -LiteralPath 'Cert:\LocalMachine\My' -ErrorAction SilentlyContinue | Where-Object { $_.Issuer -match 'Microsoft Intune MDM Device CA' } | Sort-Object NotAfter -Descending)[0]
+        if ($Cert) {
+            Write-Host "Intune certificate valid until $($Cert.NotAfter.ToString('yyyy-MM-dd'))"
+            if ($Cert.NotAfter -lt (Get-Date)) { Add-Finding Problem "The computer's Intune certificate expired on $($Cert.NotAfter.ToShortDateString()), so it can't check in. Ask your IT department to enroll the computer again." }
+        } else { Write-Host 'No Intune certificate was found in the computer''s certificate store.' }
+
+        # 5. A fresh start for the Intune Management Extension (it checks for apps and scripts when it starts), then a sync.
+        if (Get-Service -Name IntuneManagementExtension -ErrorAction SilentlyContinue) { Restart-Service -Name IntuneManagementExtension -Force -ErrorAction SilentlyContinue }
+        $Synced = $false
+        foreach ($E in $Enrollments) {
+            $Push = @(Get-ScheduledTask -TaskPath "\Microsoft\Windows\EnterpriseMgmt\$($E.Id)\" -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq 'PushLaunch' -or $_.TaskName -like 'Schedule to run OMADMClient by client*' })
+            $Task = @($Push | Sort-Object { $_.TaskName -ne 'PushLaunch' })[0]
+            if ($Task) { try { Start-ScheduledTask -InputObject $Task -ErrorAction Stop; $Synced = $true; Write-Host "Started $($Task.TaskName)" } catch { } }
+        }
+        if ($Changed.Count) { Add-Finding Note "Intune check-in: $($Changed -join '; ')." }
+        if ($Synced) { Add-Finding Note 'Started an Intune sync. Apps and settings assigned to this computer may arrive in the next few minutes (Settings > Accounts > Access work or school > Info shows the last sync).' }
+        else { Add-Finding Warning 'Could not start an Intune sync: start one from Settings > Accounts > Access work or school > Info > Sync.' }
+    }
+}
+
 # Programs, scripts or shortcuts that don't open: their file associations put back the Windows way, only where they
 # differ (see Get-FileAssociationProblem and Repair-FileAssociation). A healthy computer is not changed at all.
 if ($RepairFileAssociations) {
