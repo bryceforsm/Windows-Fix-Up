@@ -12,6 +12,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **System details fills in much faster.** The checks now run several at a time instead of one after another, the slowest ones ask Windows for less, and the size of the folders on the Windows drive is measured faster. On a test computer System details went from about 45 seconds to under 10. It also no longer slows down when you switch to another window while it collects, and without administrator rights it no longer waits on the TPM, which only an administrator can read. Each section and row still appears in its usual place.
 - **Section icons and warning counts.** Each section of System details has an icon, in the list on the left and in its heading, and the list shows how many warnings (amber) or problems (red) each section has, so you can see where to look.
 - **Bars for the busiest programs.** In **Using the most memory** and **Using the processor now**, each program has a bar sized by its share, so the heavy ones stand out at a glance. The bars follow the live updates.
 - **Straight to System details.** The first window, which asks for administrator rights, now has an **Open System details instead** link for when you only want to look: after Windows' permission prompt, only System details opens, without the repair screen.
