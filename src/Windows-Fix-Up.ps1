@@ -76,7 +76,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.29.1'
+$ScriptVersion = '2026.12.29.2'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -1019,6 +1019,10 @@ function Request-Elevation([scriptblock]$Relaunch) {
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
         <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
                    Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
+        <!-- Only System details: the same permission prompt, then the details window instead of the repairs. -->
+        <TextBlock x:Name="PermDetailsLine" Margin="0,10,0,0" Foreground="#3D444D" TextWrapping="Wrap">
+          <Run Text="Only want to look? "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">Open System details instead</Hyperlink><Run Text=". It only reads, and changes nothing."/>
+        </TextBlock>
         <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
         <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
           <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
@@ -1033,11 +1037,13 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $Perm = New-ThemedWindow $PermissionXaml
     $Perm.Icon = New-AppIcon
     $El = @{}
-    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    if ($DetailsOnly) { $El.PermDetailsLine.Visibility = 'Collapsed' } # Already on the way to System details
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
     $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $El.PermClose.Add_Click({ $State.Choice = 'Close'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $El.PermDetails.Add_Click({ $State.Choice = 'Details'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $Perm.Add_Closed({ if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $Perm.Show()
     [void]$Perm.Activate()
@@ -1049,9 +1055,16 @@ function Request-Elevation([scriptblock]$Relaunch) {
         $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
         [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
         $State.Frame = $null
-        if ($State.Choice -ne 'Go') { break }
+        if ($State.Choice -notin 'Go', 'Details') { break }
+        # Start-Relaunch passes -Details on when this is set; from then on, Ask again asks for System details too.
+        if ($State.Choice -eq 'Details') {
+            $script:DetailsOnly = $true
+            $El.PermTitle.Text = 'Open System details'
+            $El.PermBody.Text = 'System details reads how this computer is set up and what may be wrong. Some of it, such as BitLocker and restore points, only an administrator can read.'
+        }
 
         $El.PermButtons.Visibility = 'Collapsed'
+        $El.PermDetailsLine.Visibility = 'Collapsed'
         $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
         $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
         try {
@@ -1067,7 +1080,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
             $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString('#B54708'))
             if ($Declined) {
                 $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
-                $El.PermBody.Text = 'Without administrator rights it can''t repair anything, and nothing has been changed.'
+                $El.PermBody.Text = if ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
                 $El.PermHint.Text = 'Click Ask again and choose Yes on the Windows prompt. If you don''t know the administrator password, ask the person who set up this computer.'
             } else {
                 $El.PermTitle.Text = 'Windows Fix-Up could not ask for permission'
@@ -1077,6 +1090,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
             $El.PermRetry.Content = 'Ask again'
             $El.PermClose.Content = 'Close'
             $El.PermButtons.Visibility = 'Visible'
+            if (-not $DetailsOnly) { $El.PermDetailsLine.Visibility = 'Visible' }
             [void]$Perm.Activate()
             [void]$El.PermRetry.Focus()
         }
@@ -1146,6 +1160,14 @@ if ($ConsoleHandle -ne [IntPtr]::Zero) {
         [void][FixUpGui.Native]::ShowWindow($ConsoleHandle, 0)
     }
 }
+# For the tiles at the top of System details: the processor's busy and idle time, and the memory in use. Two cheap
+# calls, the same in every Windows language (performance counter names are translated).
+Add-Type -Namespace FixUpGui -Name Meter -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct MemoryStatus { public uint Length; public uint Load; public ulong TotalPhys; public ulong AvailPhys; public ulong TotalPageFile; public ulong AvailPageFile; public ulong TotalVirtual; public ulong AvailVirtual; public ulong AvailExtendedVirtual; }
+[DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+[DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+public static MemoryStatus Memory() { MemoryStatus s = new MemoryStatus(); s.Length = (uint)Marshal.SizeOf(typeof(MemoryStatus)); GlobalMemoryStatusEx(ref s); return s; }
+'@
 $ES_CONTINUOUS = [uint32]'0x80000000'
 $ES_SYSTEM_REQUIRED = [uint32]'0x00000001'
 
@@ -2204,7 +2226,8 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '') {
     $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim() })
 }
-function New-Field([string]$Label, [string]$Value, [string]$Tip = '') { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip.Trim()) { $F.Tip = $Tip.Trim() }; $F } }
+# A field: a label and a value, and maybe a tip (shown on hover) and a share (0-1, drawn as a bar after the value).
+function New-Field([string]$Label, [string]$Value, [string]$Tip = '', [double]$Share = -1) { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip.Trim()) { $F.Tip = $Tip.Trim() }; if ($Share -ge 0) { $F.Share = [Math]::Round([Math]::Min(1.0, $Share), 2) }; $F } }
 # A key (BitLocker recovery key, Windows product key): the window shows it only on request, and the text report never
 # contains it.
 function Add-KeyItem([string]$Name, [string]$Value, [string]$Level, [string]$Detail, [string]$Key) {
@@ -2784,14 +2807,17 @@ Invoke-Check 'Startup time' {
 }
 Invoke-Check 'Busiest programs' {
     # One line per program; its file shows when the mouse is over it.
+    # Each has a bar: its share of the biggest (at least 1 GB, or 10% of the processor, so small numbers stay small).
     $Memory = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6)
-    $MemFields = @($Memory | ForEach-Object { New-Field '' "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" (Get-ProcessPath $_) })
+    $MemScale = [Math]::Max([double]1GB, [double]$Memory[0].WorkingSet64)
+    $MemFields = @($Memory | ForEach-Object { New-Field '' "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" (Get-ProcessPath $_) ($_.WorkingSet64 / $MemScale) })
     Add-Item 'Using the most memory' "$(Format-Size ([double]($Memory | Measure-Object WorkingSet64 -Sum).Sum)) for these $($Memory.Count)" 'Info' '' $MemFields
     # Not Windows Fix-Up itself ($PID is the window's process): collecting these details, and updating them live, is what it is busy with.
     $Cpu = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.PercentProcessorTime -gt 0 -and $_.IDProcess -ne $PID } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
     $Cores = [Environment]::ProcessorCount
     if ($Cpu) {
-        $CpuFields = @($Cpu | ForEach-Object { New-Field '' "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" (Get-ProcessPath (Get-Process -Id $_.IDProcess -ErrorAction SilentlyContinue)) })
+        $CpuScale = [Math]::Max(10.0, [double]$Cpu[0].PercentProcessorTime / $Cores)
+        $CpuFields = @($Cpu | ForEach-Object { New-Field '' "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" (Get-ProcessPath (Get-Process -Id $_.IDProcess -ErrorAction SilentlyContinue)) (($_.PercentProcessorTime / $Cores) / $CpuScale) })
         Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object PercentProcessorTime -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields
     }
 }
@@ -4956,6 +4982,8 @@ function Show-SystemDetails {
           <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" TextWrapping="Wrap" Text="Collecting..."/>
         </DockPanel>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
+        <!-- At a glance: processor, memory, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
+        <UniformGrid x:Name="GlanceTiles" Rows="1" Margin="-4,10,-4,0"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
           <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
           <StackPanel x:Name="AttentionList"/>
@@ -5001,7 +5029,7 @@ function Show-SystemDetails {
     if ($Window.IsVisible) { $Details.Owner = $Window } else { $Details.WindowStartupLocation = 'CenterScreen' }
     $Details.Icon = $Window.Icon
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -5030,7 +5058,9 @@ function Show-SystemDetails {
         }
     })
     $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
-    $Details.Add_Closed({ Stop-DetailCollection })
+    Initialize-GlanceTiles
+    $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
+    $Details.Add_Closed({ Stop-DetailCollection; $script:Det.GlanceTimer.Stop() })
     if ($DetailsOnly -and -not $Window.IsVisible) {
         # -Details: this is the only window, and closing it ends Windows Fix-Up.
         $Details.Add_ContentRendered({ Start-DetailCollection })
@@ -5134,7 +5164,7 @@ function Update-DetailLiveState {
 
 # What a check's items show, to tell whether a round changed anything.
 function Get-DetailItemsText($Items) {
-    (@($Items) | ForEach-Object { "$($_.Name)|$($_.Value)|$($_.Level)|$($_.Detail)|$($_.Tip)|$((@($_.Fields) | ForEach-Object { "$($_.Label)=$($_.Value)~$($_.Tip)" }) -join ';')" }) -join "`n"
+    (@($Items) | ForEach-Object { "$($_.Name)|$($_.Value)|$($_.Level)|$($_.Detail)|$($_.Tip)|$((@($_.Fields) | ForEach-Object { "$($_.Label)=$($_.Value)~$($_.Tip)^$($_.Share)" }) -join ';')" }) -join "`n"
 }
 
 # Only the newest round matters, and only the checks in view whose rows it changes are redrawn. One that arrives while
@@ -5149,7 +5179,10 @@ function Receive-DetailLive {
         $Old = @($script:Det.Items | Where-Object { $_.Check -eq $Check })
         if ((Get-DetailItemsText $New) -cne (Get-DetailItemsText $Old)) { $Check }
     })
-    if ($Changed) { Update-DetailCheckRows $Changed @($Last.Items | Where-Object { $Changed -contains $_.Check }) }
+    if ($Changed) {
+        Update-DetailCheckRows $Changed @($Last.Items | Where-Object { $Changed -contains $_.Check })
+        foreach ($Section in @($script:Det.Items | Where-Object { $Changed -contains $_.Check } | ForEach-Object { $_.Section } | Select-Object -Unique)) { Update-SectionBadge $Section }
+    }
 }
 
 # Replaces the rows of the checks named, and their lines in the report, with new items in the same place. Not while
@@ -5285,11 +5318,11 @@ function Set-DetailRowText($Row, $New) {
     # readers, password managers and others), every text change is reported to it and can stall the window, while a new
     # line costs little. A labeled line keeps its place in the label column and gets the new text.
     $SetLine = {
-        param($P, $Label, $Value, $Tip, [string]$Color = '#1F2328')
-        if (-not $P.Label -and $P.Box.Text -cne $Value) {
+        param($P, $Label, $Value, $Tip, [string]$Color = '#1F2328', [double]$Share = -1)
+        if (-not $P.Label -and ($P.Box.Text -cne $Value -or [double]$P.Button.Tag.Share -ne $Share)) {
             $Panel = $P.Line.Parent
             $Index = $Panel.Children.IndexOf($P.Line)
-            $Line = New-FieldRow '' $Value $Color 13 -NoLabel -Tip $Tip
+            $Line = New-FieldRow '' $Value $Color 13 -NoLabel -Tip $Tip -Share $Share
             Set-TextBoxMenu $Line $Row.ContextMenu
             $Panel.Children.RemoveAt($Index)
             $Panel.Children.Insert($Index, $Line)
@@ -5304,8 +5337,9 @@ function Set-DetailRowText($Row, $New) {
     if ($ValueLine) { & $SetLine $ValueLine '' "$($New.Value)" '' $ValueColor }
     for ($i = 0; $i -lt $NewFields.Count; $i++) {
         $F = $NewFields[$i]
-        if ($i -lt $Lines.Count) { & $SetLine $Lines[$i] "$($F.Label)" "$($F.Value)" "$($F.Tip)"; continue }
-        $Line = New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)"
+        $FShare = if ($null -ne $F.Share) { [double]$F.Share } else { -1 }
+        if ($i -lt $Lines.Count) { & $SetLine $Lines[$i] "$($F.Label)" "$($F.Value)" "$($F.Tip)" '#1F2328' $FShare; continue }
+        $Line = New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)" -Share $FShare
         Set-TextBoxMenu $Line $Row.ContextMenu
         [void]$List.Children.Add($Line)
     }
@@ -5344,6 +5378,8 @@ function Start-DetailCollection {
     $script:Det.AttentionPanel.Visibility = 'Collapsed'
     $script:Det.Items.Clear()
     $script:Det.Sections = @{}
+    $script:Det.NavLinks = @{}
+    Reset-GlanceTiles
     foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
     $script:Det.DetailsProgress.Visibility = 'Visible'
     $script:Det.DetailsStatus.Text = 'Collecting... This takes up to a minute.'
@@ -5362,7 +5398,7 @@ function Receive-DetailItem {
     $Msg = $null
     while ($script:Det.Queue.TryDequeue([ref]$Msg)) {
         if ($Msg.Kind -eq 'Section') { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." }
-        elseif ($Msg.Kind -eq 'Item') { [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg }
+        elseif ($Msg.Kind -eq 'Item') { [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg; Update-GlanceFromItem $Msg; Update-SectionBadge $Msg.Section }
         elseif ($Msg.Kind -eq 'Done') {
             $script:Det.Poll.Stop()
             $script:Det.DetailsProgress.Visibility = 'Collapsed'
@@ -5399,6 +5435,275 @@ function New-DetailIcon([string]$Level) {
     return $I
 }
 
+# Each section's icon (Segoe MDL2 Assets), in its heading and in the list on the left.
+$SectionGlyphs = @{
+    'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor and memory' = 0xE950
+    'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
+    'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
+    'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
+    'Windows 11 compatibility' = 0xE73E
+}
+function New-SectionIcon([string]$Name, [double]$Size) {
+    $I = New-Object System.Windows.Controls.TextBlock
+    $I.Text = [string][char]$(if ($SectionGlyphs[$Name]) { $SectionGlyphs[$Name] } else { 0xE946 })
+    $I.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $I.FontSize = $Size
+    $I.Foreground = New-Brush '#0067C0'
+    $I.VerticalAlignment = 'Top'
+    return $I
+}
+
+# The count beside a section in the list on the left: its problems (red) or else its warnings (amber); none, no badge.
+function Update-SectionBadge([string]$Section) {
+    $Link = $script:Det.NavLinks[$Section]
+    if (-not $Link) { return }
+    $Mine = @($script:Det.Items | Where-Object { $_.Section -eq $Section })
+    $Problems = @($Mine | Where-Object { $_.Level -eq 'Problem' }).Count
+    $Warnings = @($Mine | Where-Object { $_.Level -eq 'Warning' }).Count
+    $Badge = $Link.Resources['Badge']
+    if (-not ($Problems + $Warnings)) { $Badge.Visibility = 'Collapsed'; return }
+    $Badge.Child.Text = "$($Problems + $Warnings)"
+    $Badge.Background = New-Brush $(if ($Problems) { '#B42318' } else { '#B54708' })
+    $Badge.Child.Foreground = New-Brush $(if ($Problems) { '#FFF8F7' } else { '#FFFCF5' })
+    $Badge.ToolTip = (@($(if ($Problems) { "$Problems problem(s)" }), $(if ($Warnings) { "$Warnings warning(s)" })) | Where-Object { $_ }) -join ', '
+    $Badge.Visibility = 'Visible'
+}
+
+# --- At a glance: six tiles under the title ---
+# Processor and memory are read every 2 seconds while live updates are on (with a graph of the last 2 minutes of the
+# processor); the Windows drive with them. Time since restart, security and the last update come from the collected
+# items as they arrive, with the item's mark: a warning or problem tints the tile amber or red.
+$GlanceLook = @{
+    OK      = @{ Back = '#F3FAF3'; Edge = '#E7F4E7'; Accent = '#107C10' }
+    Info    = @{ Back = '#FFFFFF'; Edge = '#E1E5EB'; Accent = '#0067C0' }
+    Note    = @{ Back = '#FFFFFF'; Edge = '#E1E5EB'; Accent = '#0067C0' }
+    Warning = @{ Back = '#FFFCF5'; Edge = '#FEF0C7'; Accent = '#B54708' }
+    Problem = @{ Back = '#FFF8F7'; Edge = '#FECDCA'; Accent = '#B42318' }
+}
+$GlanceSparkPoints = 60
+
+function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar, [switch]$Spark) {
+    $Card = New-Object System.Windows.Controls.Border
+    $Card.CornerRadius = New-Object System.Windows.CornerRadius 8
+    $Card.BorderThickness = New-Object System.Windows.Thickness 1
+    $Card.Padding = New-Object System.Windows.Thickness 10, 8, 10, 8
+    $Card.Margin = New-Object System.Windows.Thickness 4, 0, 4, 0
+    $Stack = New-Object System.Windows.Controls.StackPanel
+    $Head = New-Object System.Windows.Controls.StackPanel
+    $Head.Orientation = 'Horizontal'
+    $Icon = New-Object System.Windows.Controls.TextBlock
+    $Icon.Text = [string][char]$Glyph
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Icon.FontSize = 12
+    $Icon.Margin = New-Object System.Windows.Thickness 0, 2, 6, 0
+    [void]$Head.Children.Add($Icon)
+    $Name = New-DetailText $Title '#6B7280' 'Normal' 12
+    $Name.TextWrapping = 'NoWrap'; $Name.TextTrimming = 'CharacterEllipsis'
+    [void]$Head.Children.Add($Name)
+    [void]$Stack.Children.Add($Head)
+    $Value = New-DetailText '...' '#1F2328' 'SemiBold' 17
+    $Value.TextWrapping = 'NoWrap'; $Value.TextTrimming = 'CharacterEllipsis'
+    $Value.FontFamily = $Window.FindResource('HeadingFont')
+    $Value.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
+    [void]$Stack.Children.Add($Value)
+    $Sub = New-DetailText '' '#6B7280' 'Normal' 11
+    $Sub.TextWrapping = 'NoWrap'; $Sub.TextTrimming = 'CharacterEllipsis'
+    [void]$Stack.Children.Add($Sub)
+    $Tile = @{ Key = $Key; Card = $Card; Icon = $Icon; Value = $Value; Sub = $Sub; Level = 'Info' }
+    if ($Bar) {
+        # How full: a thin bar under the text.
+        $Track = New-Object System.Windows.Controls.Grid
+        $Track.Height = 4
+        $Track.Margin = New-Object System.Windows.Thickness 0, 6, 0, 0
+        $Back = New-Object System.Windows.Controls.Border
+        $Back.CornerRadius = New-Object System.Windows.CornerRadius 2
+        $Back.Background = New-Brush '#E5E7EB'
+        [void]$Track.Children.Add($Back)
+        $Fill = New-Object System.Windows.Controls.Border
+        $Fill.CornerRadius = New-Object System.Windows.CornerRadius 2
+        $Fill.HorizontalAlignment = 'Left'
+        $Fill.Width = 0
+        [void]$Track.Children.Add($Fill)
+        [void]$Stack.Children.Add($Track)
+        $Tile.Track = $Track; $Tile.Fill = $Fill
+    }
+    if ($Spark) {
+        # The last few readings as a line, newest on the right; scaled 0-100%.
+        $Canvas = New-Object System.Windows.Controls.Canvas
+        $Canvas.Height = 22
+        $Canvas.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+        $Canvas.ClipToBounds = $true
+        # A faint baseline across the tile, and the area under the line lightly filled.
+        $Base = New-Object System.Windows.Shapes.Rectangle
+        $Base.Height = 1
+        $Base.Fill = New-Brush '#E5E7EB'
+        [System.Windows.Controls.Canvas]::SetBottom($Base, 0)
+        [void]$Canvas.Children.Add($Base)
+        $Area = New-Object System.Windows.Shapes.Polygon
+        $Area.Opacity = 0.18
+        [void]$Canvas.Children.Add($Area)
+        $Line = New-Object System.Windows.Shapes.Polyline
+        $Line.StrokeThickness = 1.5
+        $Line.StrokeLineJoin = 'Round'
+        [void]$Canvas.Children.Add($Line)
+        [void]$Stack.Children.Add($Canvas)
+        $Tile.Canvas = $Canvas; $Tile.Line = $Line; $Tile.Area = $Area; $Tile.Base = $Base; $Tile.History = New-Object System.Collections.Generic.List[double]
+        $Canvas.Add_SizeChanged({ Update-GlanceSpark $script:Det.Glance.cpu })
+    }
+    $Card.Child = $Stack
+    Set-GlanceLevel $Tile 'Info'
+    return $Tile
+}
+
+function Set-GlanceLevel($Tile, [string]$Level) {
+    if (-not $GlanceLook[$Level]) { $Level = 'Info' }
+    $Look = $GlanceLook[$Level]
+    $Tile.Level = $Level
+    $Tile.Card.Background = New-Brush $Look.Back
+    $Tile.Card.BorderBrush = New-Brush $Look.Edge
+    $Tile.Icon.Foreground = New-Brush $Look.Accent
+    if ($Tile.Fill) { $Tile.Fill.Background = New-Brush $Look.Accent }
+    if ($Tile.Line) { $Tile.Line.Stroke = New-Brush $Look.Accent; $Tile.Area.Fill = New-Brush $Look.Accent }
+}
+
+function Set-GlanceTile([string]$Key, [string]$Value, [string]$Sub, [string]$Level = 'Info', [double]$Share = -1, [string]$Tip = '') {
+    $Tile = $script:Det.Glance[$Key]
+    if (-not $Tile) { return }
+    if ($Tile.Value.Text -cne $Value) { $Tile.Value.Text = $Value }
+    if ($Tile.Sub.Text -cne $Sub) { $Tile.Sub.Text = $Sub }
+    if ($Tile.Level -ne $Level) { Set-GlanceLevel $Tile $Level }
+    $Tile.Card.ToolTip = $(if ($Tip) { $Tip } else { $null })
+    if ($Tile.Fill -and $Share -ge 0) {
+        $Width = $Tile.Track.ActualWidth
+        if ($Width -gt 0) { $Tile.Fill.Width = [Math]::Max(2.0, [Math]::Min(1.0, $Share) * $Width) }
+        $Tile.Share = $Share
+    }
+}
+
+function Update-GlanceSpark($Tile) {
+    if (-not $Tile -or -not $Tile.Canvas) { return }
+    $W = $Tile.Canvas.ActualWidth; $H = $Tile.Canvas.Height
+    $Points = New-Object System.Windows.Media.PointCollection
+    $Count = $Tile.History.Count
+    for ($i = 0; $i -lt $Count; $i++) {
+        $X = $W - ($Count - 1 - $i) * ($W / ($GlanceSparkPoints - 1))
+        $Y = 1 + ($H - 2) * (1 - [Math]::Min(1.0, $Tile.History[$i] / 100))
+        $Points.Add((New-Object System.Windows.Point $X, $Y))
+    }
+    $Tile.Line.Points = $Points
+    $Tile.Base.Width = $W
+    $Under = New-Object System.Windows.Media.PointCollection
+    if ($Count -ge 2) {
+        foreach ($P in $Points) { $Under.Add($P) }
+        $Under.Add((New-Object System.Windows.Point $Points[$Count - 1].X, $H))
+        $Under.Add((New-Object System.Windows.Point $Points[0].X, $H))
+    }
+    $Tile.Area.Points = $Under
+}
+
+function Initialize-GlanceTiles {
+    $script:Det.Glance = @{}
+    $Drive = $env:SystemDrive
+    foreach ($T in @(
+        (New-GlanceTile 'cpu' 0xE950 'Processor' -Spark),
+        (New-GlanceTile 'mem' 0xE964 'Memory' -Bar),
+        (New-GlanceTile 'drive' 0xEDA2 "Drive $Drive" -Bar),
+        (New-GlanceTile 'restart' 0xE777 'Since restart'),
+        (New-GlanceTile 'security' 0xEA18 'Security'),
+        (New-GlanceTile 'updates' 0xE895 'Updates')
+    )) {
+        $script:Det.Glance[$T.Key] = $T
+        [void]$script:Det.GlanceTiles.Children.Add($T.Card)
+        if ($T.Track) { $T.Track.Add_SizeChanged({ param($Source) foreach ($G in $script:Det.Glance.Values) { if ($G.Track -eq $Source -and $null -ne $G.Share) { $G.Fill.Width = [Math]::Max(2.0, [Math]::Min(1.0, $G.Share) * $Source.ActualWidth) } } }) }
+    }
+    $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
+    $script:Det.GlanceTimer.Add_Tick({ if ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count) { Update-GlanceLive } })
+    Update-GlanceLive
+    $script:Det.GlanceTimer.Start()
+}
+
+# The tiles that come from the collected items, back to "..." for a new collection.
+function Reset-GlanceTiles {
+    if (-not $script:Det.Glance) { return }
+    $script:Det.GlanceFrom = @{}
+    $script:Det.DriveLevel = $null
+    foreach ($Key in 'restart', 'security', 'updates') { Set-GlanceTile $Key '...' '' 'Info' }
+}
+
+# Processor (busy share of the time since the last reading), memory in use and the Windows drive's free space.
+function Update-GlanceLive {
+    if ($script:Det.Window.WindowState -eq 'Minimized') { return }
+    $Idle = [long]0; $Kernel = [long]0; $User = [long]0
+    if ([FixUpGui.Meter]::GetSystemTimes([ref]$Idle, [ref]$Kernel, [ref]$User)) {
+        $Prev = $script:Det.CpuTimes
+        $script:Det.CpuTimes = @($Idle, ($Kernel + $User))
+        if ($Prev) {
+            $Total = ($Kernel + $User) - $Prev[1]
+            if ($Total -gt 0) {
+                $Busy = [Math]::Round(100 * (1 - ($Idle - $Prev[0]) / $Total))
+                $Busy = [Math]::Max(0.0, [Math]::Min(100.0, $Busy))
+                $Tile = $script:Det.Glance.cpu
+                $Tile.History.Add($Busy)
+                while ($Tile.History.Count -gt $GlanceSparkPoints) { $Tile.History.RemoveAt(0) }
+                $Recent = @($Tile.History | Select-Object -Last 15)
+                $Average = ($Recent | Measure-Object -Average).Average
+                $Level = if ($Recent.Count -ge 10 -and $Average -ge 90) { 'Warning' } else { 'Info' }
+                Set-GlanceTile 'cpu' "$Busy%" "$([Environment]::ProcessorCount) threads" $Level -Tip 'How busy the processor is, read every 2 seconds while live updates are on. The line shows the last 2 minutes.'
+                Update-GlanceSpark $Tile
+            }
+        } else { Set-GlanceTile 'cpu' '...' "$([Environment]::ProcessorCount) threads" }
+    }
+    $Mem = [FixUpGui.Meter]::Memory()
+    if ($Mem.TotalPhys) {
+        $Used = [double]($Mem.TotalPhys - $Mem.AvailPhys)
+        $Share = $Used / $Mem.TotalPhys
+        $Level = if ($Share -ge 0.9) { 'Warning' } else { 'Info' }
+        Set-GlanceTile 'mem' "$([Math]::Round($Share * 100))%" "$(Format-SizeText $Used) of $(Format-SizeText $Mem.TotalPhys)" $Level $Share 'Memory in use. Over 90% for long, Windows slows down: close programs or add memory.'
+    }
+    try {
+        $Info = New-Object System.IO.DriveInfo $env:SystemDrive
+        $Free = [double]$Info.AvailableFreeSpace; $Size = [double]$Info.TotalSize
+        $Level = if ($Free -lt 5GB) { 'Problem' } elseif ($Free -lt 15GB -or $Free / $Size -lt 0.1) { 'Warning' } else { 'Info' }
+        # The Drives section's own verdict on this drive, when it is worse.
+        if ($script:Det.DriveLevel -eq 'Problem' -or ($script:Det.DriveLevel -eq 'Warning' -and $Level -eq 'Info')) { $Level = $script:Det.DriveLevel }
+        Set-GlanceTile 'drive' (Format-SizeText $Free) "free of $(Format-SizeText $Size)" $Level (1 - $Free / $Size) 'Free space on the Windows drive. Windows needs about 10 GB for updates and repairs.'
+    } catch { }
+}
+
+# A collected item that one of the tiles shows.
+function Update-GlanceFromItem($Item) {
+    if (-not $script:Det.Glance) { return }
+    $Short = { param([string]$Text) ($Text -replace '\s*\(.*$', '').Trim() }
+    if ($Item.Name -like "Drive $($env:SystemDrive)*") { $script:Det.DriveLevel = "$($Item.Level)"; Update-GlanceLive; return }
+    switch ($Item.Name) {
+        'Time since restart' {
+            # "23 days 4 hours (since 12/3/2026 8:12 AM)": "23 days", and the date under it.
+            $Long = & $Short $Item.Value
+            $Big = if ($Long -match '^(\d+\s+\S+)') { $Matches[1] } else { $Long }
+            $Since = if ($Item.Value -match '\(since (\S+)') { "since $($Matches[1])" } else { '' }
+            Set-GlanceTile 'restart' $Big $Since $Item.Level -Tip ((@($Item.Value, $Item.Detail) | Where-Object { $_ }) -join "`n")
+        }
+        'Last update installed' {
+            $Ago = if ($Item.Value -match '\(([^)]+)\)') { $Matches[1] } else { "$($Item.Value)" }
+            Set-GlanceTile 'updates' $Ago "last on $(& $Short $Item.Value)" $Item.Level -Tip ((@($Item.Value, $Item.Detail) | Where-Object { $_ }) -join "`n")
+        }
+        { $_ -in 'Antivirus', 'Firewall', 'Microsoft Defender' } {
+            # The worst of the three, with the antivirus's name.
+            if (-not $script:Det.GlanceFrom) { $script:Det.GlanceFrom = @{} }
+            $script:Det.GlanceFrom[$Item.Name] = $Item
+            $Order = @('Problem', 'Warning', 'Note', 'OK', 'Info')
+            $Parts = @($script:Det.GlanceFrom.Values)
+            $Worst = @($Parts | Sort-Object { $L = [array]::IndexOf($Order, "$($_.Level)"); if ($L -lt 0) { 9 } else { $L } })[0]
+            $Av = $script:Det.GlanceFrom['Antivirus']
+            $Level = if ($Worst.Level -in 'Problem', 'Warning') { $Worst.Level } elseif (@($Parts | Where-Object { $_.Level -eq 'OK' }).Count) { 'OK' } else { 'Info' }
+            $Text = switch ($Level) { 'Problem' { 'At risk' } 'Warning' { 'Check' } default { 'Protected' } }
+            $Sub = if ($Level -in 'Problem', 'Warning') { "$($Worst.Name): $($Worst.Value)" } elseif ($Av) { "$($Av.Value)" } else { '' }
+            Set-GlanceTile 'security' $Text $Sub $Level -Tip ((@($Parts | ForEach-Object { "$($_.Name): $($_.Value)" })) -join "`n")
+        }
+    }
+}
+
 function Get-DetailSection([string]$Name) {
     if ($script:Det.Sections[$Name]) { return $script:Det.Sections[$Name] }
     $Card = New-Object System.Windows.Controls.Border
@@ -5410,9 +5715,16 @@ function Get-DetailSection([string]$Name) {
     $Card.Margin = New-Object System.Windows.Thickness 0, 0, 0, 10
     $Stack = New-Object System.Windows.Controls.StackPanel
     [System.Windows.Controls.Grid]::SetIsSharedSizeScope($Stack, $true) # the rows' field labels share one column width
-    $Title = New-DetailText $Name '#1F2328' 'SemiBold' 15
-    $Title.FontFamily = $Window.FindResource('HeadingFont')
+    # The heading: the section's icon and name.
+    $Title = New-Object System.Windows.Controls.StackPanel
+    $Title.Orientation = 'Horizontal'
     $Title.Margin = New-Object System.Windows.Thickness 0, 0, 0, 6
+    $TitleIcon = New-SectionIcon $Name 15
+    $TitleIcon.Margin = New-Object System.Windows.Thickness 0, 2, 10, 0
+    [void]$Title.Children.Add($TitleIcon)
+    $TitleText = New-DetailText $Name '#1F2328' 'SemiBold' 15
+    $TitleText.FontFamily = $Window.FindResource('HeadingFont')
+    [void]$Title.Children.Add($TitleText)
     [void]$Stack.Children.Add($Title)
     $Card.Child = $Stack
     [void]$script:Det.SectionsPanel.Children.Add($Card)
@@ -5429,8 +5741,30 @@ function Add-SectionLink([string]$Name, $Card) {
     $Link.Padding = New-Object System.Windows.Thickness 10, 5, 8, 6
     $Link.Margin = New-Object System.Windows.Thickness 0, 0, 0, 1
     $Link.Cursor = [System.Windows.Input.Cursors]::Hand
-    $Link.Child = New-DetailText $Name '#374151' 'Normal' 13
+    # The section's icon, its name, and on the right how many warnings and problems it has (Update-SectionBadge).
+    $Row = New-Object System.Windows.Controls.DockPanel
+    $Icon = New-SectionIcon $Name 13
+    $Icon.Margin = New-Object System.Windows.Thickness 0, 2, 9, 0
+    $Icon.Foreground = New-Brush '#6B7280'
+    [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
+    [void]$Row.Children.Add($Icon)
+    $Badge = New-Object System.Windows.Controls.Border
+    $Badge.CornerRadius = New-Object System.Windows.CornerRadius 8
+    $Badge.Padding = New-Object System.Windows.Thickness 6, 0, 6, 1
+    $Badge.Margin = New-Object System.Windows.Thickness 6, 1, 0, 0
+    $Badge.VerticalAlignment = 'Top'
+    $Badge.Visibility = 'Collapsed'
+    $Badge.Child = New-DetailText '' '#FFFFFF' 'SemiBold' 11
+    [System.Windows.Controls.DockPanel]::SetDock($Badge, 'Right')
+    [void]$Row.Children.Add($Badge)
+    $Text = New-DetailText $Name '#374151' 'Normal' 13
+    [void]$Row.Children.Add($Text)
+    $Link.Child = $Row
+    $Link.Resources['Text'] = $Text
+    $Link.Resources['Icon'] = $Icon
+    $Link.Resources['Badge'] = $Badge
     $Link.Tag = $Card
+    $script:Det.NavLinks[$Name] = $Link
     $Link.Add_MouseEnter({ if ($this -ne $script:Det.CurrentLink) { $this.Background = New-Brush '#F3F6FA' } })
     $Link.Add_MouseLeave({ if ($this -ne $script:Det.CurrentLink) { $this.Background = [System.Windows.Media.Brushes]::Transparent } })
     $Link.Add_MouseLeftButtonUp({ Show-DetailSection $this.Tag })
@@ -5453,8 +5787,9 @@ function Update-SectionNav {
         if (-not $Link) { continue }
         $On = $Link -eq $Current
         $Link.Background = if ($On) { New-Brush '#E8F1FB' } else { [System.Windows.Media.Brushes]::Transparent }
-        $Link.Child.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#374151' })
-        $Link.Child.FontWeight = [System.Windows.FontWeights]::$(if ($On) { 'SemiBold' } else { 'Normal' })
+        $Link.Resources['Text'].Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#374151' })
+        $Link.Resources['Text'].FontWeight = [System.Windows.FontWeights]::$(if ($On) { 'SemiBold' } else { 'Normal' })
+        $Link.Resources['Icon'].Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#6B7280' })
     }
     $script:Det.CurrentLink = $Current
 }
@@ -5869,7 +6204,7 @@ function New-SelectableText([string]$Text, [string]$Color = '#1F2328', [double]$
 
 # One value with its copy icon, which shows while the pointer is over the line. With a label, the label column lines up
 # with the other fields of the same list (SharedSizeGroup).
-function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328', [double]$Size = 13, [switch]$NoLabel, [string]$Tip = '') {
+function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328', [double]$Size = 13, [switch]$NoLabel, [string]$Tip = '', [double]$Share = -1) {
     $Line = New-Object System.Windows.Controls.Border
     $Line.CornerRadius = New-Object System.Windows.CornerRadius 4
     $Line.Background = [System.Windows.Media.Brushes]::Transparent
@@ -5888,6 +6223,13 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
         [void]$Grid.Children.Add($Name)
         $Column = 1
     }
+    if ($Share -ge 0) {
+        # With a share: the text in a column of its own (so the bars start together), then the bar.
+        $TextColumn = New-Object System.Windows.Controls.ColumnDefinition
+        $TextColumn.Width = [System.Windows.GridLength]::Auto
+        $TextColumn.MinWidth = 190
+        [void]$Grid.ColumnDefinitions.Add($TextColumn)
+    }
     [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
     $IconColumn = New-Object System.Windows.Controls.ColumnDefinition
     $IconColumn.Width = [System.Windows.GridLength]::Auto
@@ -5895,6 +6237,25 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
     $Text = New-SelectableText $Value $Color $Size
     [System.Windows.Controls.Grid]::SetColumn($Text, $Column)
     [void]$Grid.Children.Add($Text)
+    if ($Share -ge 0) {
+        $Column++
+        $Bar = New-Object System.Windows.Controls.Grid
+        $Bar.Width = 160; $Bar.Height = 6
+        $Bar.HorizontalAlignment = 'Left'; $Bar.VerticalAlignment = 'Center'
+        $Bar.Margin = New-Object System.Windows.Thickness 8, 1, 0, 0
+        $Track = New-Object System.Windows.Controls.Border
+        $Track.CornerRadius = New-Object System.Windows.CornerRadius 3
+        $Track.Background = New-Brush '#E5E7EB'
+        [void]$Bar.Children.Add($Track)
+        $Fill = New-Object System.Windows.Controls.Border
+        $Fill.CornerRadius = New-Object System.Windows.CornerRadius 3
+        $Fill.Background = New-Brush '#0067C0'
+        $Fill.HorizontalAlignment = 'Left'
+        $Fill.Width = [Math]::Max(3.0, 160 * [Math]::Min(1.0, $Share))
+        [void]$Bar.Children.Add($Fill)
+        [System.Windows.Controls.Grid]::SetColumn($Bar, $Column)
+        [void]$Grid.Children.Add($Bar)
+    }
     $Icon = New-Object System.Windows.Controls.Button
     $Icon.Style = $Window.FindResource('CopyIcon')
     $Glyph = New-Object System.Windows.Controls.TextBlock
@@ -5906,7 +6267,7 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
     $Icon.Opacity = 0
     $Icon.VerticalAlignment = 'Top'
     $Icon.Margin = New-Object System.Windows.Thickness 6, -1, 2, -1
-    $Icon.Tag = @{ Value = $Value; Glyph = $Glyph; Line = $Line; Copied = $false }
+    $Icon.Tag = @{ Value = $Value; Glyph = $Glyph; Line = $Line; Copied = $false; Share = $Share }
     $Icon.Add_Click({ Copy-FieldValue $this })
     [System.Windows.Controls.Grid]::SetColumn($Icon, $Column + 1)
     [void]$Grid.Children.Add($Icon)
@@ -5925,7 +6286,7 @@ function New-FieldList($Fields, [switch]$Section) {
     $List.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
     if (-not $Section) { [System.Windows.Controls.Grid]::SetIsSharedSizeScope($List, $true) }
     $Labeled = @($Fields | Where-Object { $_.Label }).Count -gt 0
-    foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)")) }
+    foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)" -Share $(if ($null -ne $F.Share) { $F.Share } else { -1 }))) }
     return $List
 }
 
