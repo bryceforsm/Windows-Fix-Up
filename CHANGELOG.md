@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### New
+
+- **System details for another computer.** **Other computer...** at the bottom of System details, or `-ComputerName PC-0142` on the command line, reads another computer on the network over PowerShell remoting: the same sections, tiles and reports, with nothing changed on that computer. It signs in with your own account on a domain, or with an account of that computer that you type in. When it can't connect, it says why and how to fix it, for example the command that turns remoting on.
+
 ## 2026.12.29.5 (2026-12-29)
 
 This release makes **System details** much faster (about 45 seconds down to under 10 on a test computer) and gives it more ways to find what is wrong: tiles that sum the computer up at a glance, a list of what happened in the last 14 days, a connection test that tells Wi-Fi trouble from internet trouble, browser extensions that did not come from the store, a new **Apps, Office and Search** section, and checks of system files, the user profile and, on work computers, Group Policy and device management. System details can now also be opened straight from the first window.
