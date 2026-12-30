@@ -9,6 +9,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 ### New
 
 - **System details for another computer.** **Other computer...** at the bottom of System details, or `-ComputerName PC-0142` on the command line, reads another computer on the network over PowerShell remoting: the same sections, tiles and reports, with nothing changed on that computer. It signs in with your own account on a domain, or with an account of that computer that you type in. When it can't connect, it says why and how to fix it, for example the command that turns remoting on.
+- **Programs, scripts and shortcuts that don't open.** System details now checks how .exe, .com, .bat, .cmd and .lnk files open, and flags settings that malware or a wrong "Open with" choice changed. A new option, **Fix programs, scripts and shortcuts that don't open** (`-RepairFileAssociations`), puts back only the settings that differ from Windows' own. It saves them first to a file that puts them back with a double-click, and changes nothing on a healthy computer.
 
 ## 2026.12.29.5 (2026-12-29)
 
