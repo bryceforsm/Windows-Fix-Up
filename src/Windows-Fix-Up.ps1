@@ -76,7 +76,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.28.4'
+$ScriptVersion = '2026.12.29.1'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -1435,9 +1435,9 @@ function Update-WindowDensity {
 $Window.Add_SizeChanged({ Update-WindowDensity })
 # As one page, the wheel scrolls the page wherever the pointer is (the list inside would otherwise take the wheel).
 $Ui.SetupView.Add_PreviewMouseWheel({
-    param($Sender, $E)
+    param($Source, $E)
     if (-not $script:SetupPaged) { return }
-    $Sender.ScrollToVerticalOffset($Sender.VerticalOffset - $E.Delta / 2)
+    $Source.ScrollToVerticalOffset($Source.VerticalOffset - $E.Delta / 2)
     $E.Handled = $true
 })
 
@@ -6202,7 +6202,7 @@ function Add-DetailRow($Item) {
         [System.Windows.Controls.DockPanel]::SetDock($LineIcon, 'Left')
         [void]$Line.Children.Add($LineIcon)
         [void]$Line.Children.Add((New-DetailText "$($Item.Name): $($Item.Value)" $DetailLook[$Item.Level].Color))
-        $Line.Add_MouseLeftButtonUp({ param($Sender) if (-not $Sender.Tag.IsVisible) { $script:Det.DetailsSearch.Text = '' }; $Sender.Tag.BringIntoView() })
+        $Line.Add_MouseLeftButtonUp({ param($Source) if (-not $Source.Tag.IsVisible) { $script:Det.DetailsSearch.Text = '' }; $Source.Tag.BringIntoView() })
         $Index = $script:Det.AttentionList.Children.Count
         if ($Item.Level -eq 'Problem') { $Index = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count - 1 }
         $script:Det.AttentionList.Children.Insert([Math]::Max(0, [Math]::Min($Index, $script:Det.AttentionList.Children.Count)), $Line)
@@ -6322,7 +6322,7 @@ $Ui.RunDetailsButton.Add_Click({ Show-SystemDetails })
 
 
 $Window.Add_Closing({
-    param($Sender, $E)
+    param($Source, $E)
     if ($script:Proc -and -not $script:Finished -and -not $script:Proc.HasExited) {
         $Answer = Show-Message 'Closing the window stops the current step. It is safe to run Windows Fix-Up again later.' -Buttons YesNo -Icon Warning -Title 'Windows Fix-Up is still running' -YesText 'Stop and close' -NoText 'Keep running'
         if ($Answer -ne 'Yes') { $E.Cancel = $true; return }
@@ -6559,255 +6559,263 @@ foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
 }
 
 if ($PSCommandPath -and -not [Console]::IsOutputRedirected) {
-    # --- Choose the options ---
-    $Chosen = @($PSBoundParameters.Keys)
-    if (-not $Unattended -and -not $SkipInteractive) {
-        $Picked = @(Read-OptionMenu $MenuOptions)
-        $Chosen = @($Chosen | Where-Object { $MenuOptions.Name -notcontains $_ -and $_ -ne 'SkipRestorePoint' }) + $Picked
-    }
-    $On = if ($Chosen -contains 'All') { @($MenuOptions | Where-Object { -not $_.NotInAll } | ForEach-Object Name) + $Chosen } else { $Chosen }
-
-    Clear-Host
-    Write-ViewHeader
-    $Labels = @($MenuOptions | Where-Object { $On -contains $_.Name } | ForEach-Object Label)
-    if ($Labels) { Write-Wrapped '  Optional fixes: ' DarkGray ($Labels -join ', ') DarkGray }
-    else { Write-Host '  Standard repairs only (no optional fixes).' -ForegroundColor DarkGray }
-    if ($On -contains 'SkipRestorePoint') { Write-Host '  No restore point will be made.' -ForegroundColor DarkYellow }
-
-    # --- A restart Windows is already waiting for: offer it first ---
-    $PendingReasons = @(Get-PendingRestartReason)
-    if ($PendingReasons -and -not $Unattended) {
-        $Pending = @(Get-PendingRestartInfo)
-        $Fresh = @($Pending | Where-Object { -not $_.Stuck })
-        $AllStuck = -not $Fresh.Count
-        Write-Host ''
-        if ($AllStuck) {
-            Write-Wrapped '  ! ' Yellow 'Windows still says it is waiting to restart, even though the computer has restarted since, so restarting again probably will not help.' Yellow
-        } else {
-            Write-Wrapped '  ! ' Yellow 'Windows is waiting to restart. Repairs and updates may fail until it does.' Yellow
+    # One run per round. After a run, M comes back here to the menu, with the options still chosen; -OnlySteps (from
+    # the command line) applies to the first run only.
+    $BackToMenu = $false
+    while ($true) {
+        # --- Choose the options ---
+        $Chosen = @($PSBoundParameters.Keys)
+        if ($BackToMenu) { $Chosen = @($Chosen | Where-Object { $_ -ne 'OnlySteps' }); $OnlySteps = '' }
+        if (-not $Unattended -and (-not $SkipInteractive -or $BackToMenu)) {
+            $Picked = @(Read-OptionMenu $MenuOptions)
+            $Chosen = @($Chosen | Where-Object { $MenuOptions.Name -notcontains $_ -and $_ -ne 'SkipRestorePoint' }) + $Picked
         }
-        foreach ($P in $Pending) { Write-Wrapped '    - ' DarkGray $P.Summary Gray }
-        Write-Wrapped '    ' DarkGray $(if ($AllStuck) { $Pending[0].Advice } else { $Fresh[0].Advice }) Gray
-        $Answer = Read-Host '  Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
-        if ($Answer -match '^\s*r') {
-            shutdown.exe /r /t 5 /c 'Restarting before Windows Fix-Up. Run it again afterwards.'
-            exit
-        }
-    }
-    Write-Host ''
+        $On = if ($Chosen -contains 'All') { @($MenuOptions | Where-Object { -not $_.NotInAll } | ForEach-Object Name) + $Chosen } else { $Chosen }
 
-    # --- The steps that will run, read from this file like the GUI does ---
-    $ScriptAst = [System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$null, [ref]$null)
-    $SwitchNames = @($ScriptAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-    $Steps = @(Get-PlannedSteps (@($On) + @('SkipInteractive')))
-    if ($OnlySteps) {
-        $OnlyLines = @($OnlySteps -split '[,; ]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
-        $Steps = @($Steps | Where-Object { $OnlyLines -contains $_.Line })
-    }
+        Clear-Host
+        Write-ViewHeader
+        $Labels = @($MenuOptions | Where-Object { $On -contains $_.Name } | ForEach-Object Label)
+        if ($Labels) { Write-Wrapped '  Optional fixes: ' DarkGray ($Labels -join ', ') DarkGray }
+        else { Write-Host '  Standard repairs only (no optional fixes).' -ForegroundColor DarkGray }
+        if ($On -contains 'SkipRestorePoint') { Write-Host '  No restore point will be made.' -ForegroundColor DarkYellow }
 
-    # --- Start the repairs: this same file, its output read here ---
-    $WorkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") +
-        @($Chosen | Where-Object { $_ -ne 'Cli' } | Select-Object -Unique | ForEach-Object { if ($_ -eq 'OnlySteps') { "-OnlySteps `"$OnlySteps`"" } else { "-$_" } }) + @('-SkipInteractive')
-    $Psi = New-Object System.Diagnostics.ProcessStartInfo
-    $Psi.FileName = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-    $Psi.Arguments = $WorkerArgs -join ' '
-    $Psi.WorkingDirectory = $PSScriptRoot
-    $Psi.UseShellExecute = $false
-    $Psi.RedirectStandardOutput = $true
-    $Psi.RedirectStandardError = $true
-    try {
-        $OemEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
-        $Psi.StandardOutputEncoding = $OemEncoding
-        $Psi.StandardErrorEncoding = $OemEncoding
-    } catch { }
-    $Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
-    $Worker = [System.Diagnostics.Process]::Start($Psi)
-    $Readers = @((Start-Reader $Worker.StandardOutput $Queue), (Start-Reader $Worker.StandardError $Queue))
-
-    # --- Show its progress ---
-    $View = @{
-        Index = -1; StepStart = $null; Percent = $null; Live = $false; LogFile = $null; InInventory = $false
-        Completed = $false; Summary = @(); AfterNotes = @(); Countdown = $null; Done = 0; Skipped = 0
-        Notes = @(); LastNote = $null   # The running step's notes: printed under its line once it is done
-    }
-    $RunStart = Get-Date
-
-    function Clear-LiveLine {
-        if ($View.Live) { Write-Host ("`r" + (' ' * (Get-ViewWidth)) + "`r") -NoNewline; $View.Live = $false }
-    }
-
-    # One step line: "  <mark>  Text  middle ........ right", cut to fit the window: the text first, then the middle
-    # part (a progress bar or the latest note). It never fills the last column: the console would wrap and the
-    # live line could not be redrawn in place.
-    function Write-StepLine([string]$Mark, [string]$MarkColor, [string]$Text, [string]$TextColor, [string]$Middle, [string]$MiddleColor, [string]$Right, [switch]$Live) {
-        $Room = (Get-ViewWidth) - 5 - $Right.Length - 3
-        if ($Text.Length -gt $Room) { $Text = $Text.Substring(0, [Math]::Max(0, $Room - 3)) + '...' }
-        $Left = $Room - $Text.Length
-        if ($Middle -and $Left -lt 10) { $Middle = '' }
-        if ($Middle) {
-            if ($Middle.Length -gt $Left - 2) { $Middle = $Middle.Substring(0, $Left - 5) + '...' }
-            $Left -= $Middle.Length + 2
-        }
-        $Leader = ' ' + ('.' * ($Left + 1)) + ' '
-        if ($Live) { Write-Host "`r" -NoNewline }
-        Write-Host "  $Mark  " -ForegroundColor $MarkColor -NoNewline
-        Write-Host $Text -ForegroundColor $TextColor -NoNewline
-        if ($Middle) { Write-Host "  $Middle" -ForegroundColor $MiddleColor -NoNewline }
-        Write-Host $Leader -ForegroundColor DarkGray -NoNewline
-        if ($Live) { Write-Host $Right -ForegroundColor DarkGray -NoNewline; $View.Live = $true }
-        else { Write-Host $Right -ForegroundColor DarkGray }
-    }
-
-    function Show-LiveLine {
-        if ($View.Countdown) {
-            Write-Host ("`r  " + $View.Countdown).PadRight((Get-ViewWidth)) -ForegroundColor Yellow -NoNewline
-            $View.Live = $true
-            return
-        }
-        if ($View.Index -lt 0 -or -not $View.StepStart) { return }
-        if ($null -ne $View.Percent) {
-            $Filled = [int][Math]::Round([Math]::Min(100, $View.Percent) / 10)
-            $Middle = ([string]$Glyph.Bar * $Filled) + ([string]$Glyph.BarEmpty * (10 - $Filled)) + (' {0,3}%' -f [int]$View.Percent)
-            $MiddleColor = 'Cyan'
-        } else {
-            $Middle = $View.LastNote
-            $MiddleColor = 'DarkGray'
-        }
-        $Counter = "$($View.Index + 1)/$($Steps.Count)  "
-        Write-StepLine $Glyph.Run Cyan $Steps[$View.Index].Text Cyan $Middle $MiddleColor ($Counter + (Format-Duration ((Get-Date) - $View.StepStart))) -Live
-    }
-
-    # Prints a note or a finding ("Warning: ..."), indented under its step.
-    function Write-ViewNote([string]$Message) {
-        Clear-LiveLine
-        if ($Message -match '^(Problem|Warning|Note|OK): (.+)$') {
-            $Look = $FindingLook[$Matches[1]]
-            Write-Wrapped "       $($Look.Mark)  " $Look.Color $Matches[2] $Look.Color
-        } else {
-            Write-Wrapped '          ' DarkGray $Message DarkGray
-        }
-    }
-
-    function Complete-ViewStep {
-        if ($View.Index -lt 0 -or -not $View.StepStart) { return }
-        Clear-LiveLine
-        Write-StepLine $Glyph.Done Green $Steps[$View.Index].Text Gray '' '' (Format-Duration ((Get-Date) - $View.StepStart))
-        foreach ($Note in $View.Notes) { Write-ViewNote $Note }
-        $View.Notes = @()
-        $View.LastNote = $null
-        $View.StepStart = $null
-        $View.Percent = $null
-        $View.Done++
-    }
-
-    function Start-ViewStep([string]$Message) {
-        for ($j = $View.Index + 1; $j -lt $Steps.Count; $j++) {
-            if ($Message -notmatch $Steps[$j].Pattern) { continue }
-            Complete-ViewStep
-            Clear-LiveLine
-            for ($k = $View.Index + 1; $k -lt $j; $k++) {
-                Write-StepLine $Glyph.Skip DarkGray $Steps[$k].Text DarkGray '' '' 'not needed'
-                $View.Skipped++
-            }
-            $View.Index = $j
-            $View.StepStart = Get-Date
-            return $true
-        }
-        return $false
-    }
-
-    function Receive-WorkerLine([string]$Line) {
-        $Clean = ($Line -replace "`0", '' -replace '\x1B\[[0-9;?]*[A-Za-z]', '').TrimEnd()
-        if ($View.InInventory) {
-            if ($Clean -like '*END OF SYSTEM INVENTORY*') { $View.InInventory = $false }
-            return
-        }
-        if ($Clean -like '*SYSTEM INVENTORY (before any changes)*') { $View.InInventory = $true; return }
-        if (-not $View.LogFile -and $Clean -match '^\s*\[detail\] Log file: (.+)$') {
-            $View.LogFile = $Matches[1].Trim()
-            Clear-LiveLine
-            Write-Host "  Log file: $($View.LogFile)" -ForegroundColor DarkGray
+        # --- A restart Windows is already waiting for: offer it first ---
+        $PendingReasons = @(Get-PendingRestartReason)
+        if ($PendingReasons -and -not $Unattended) {
+            $Pending = @(Get-PendingRestartInfo)
+            $Fresh = @($Pending | Where-Object { -not $_.Stuck })
+            $AllStuck = -not $Fresh.Count
             Write-Host ''
-            return
+            if ($AllStuck) {
+                Write-Wrapped '  ! ' Yellow 'Windows still says it is waiting to restart, even though the computer has restarted since, so restarting again probably will not help.' Yellow
+            } else {
+                Write-Wrapped '  ! ' Yellow 'Windows is waiting to restart. Repairs and updates may fail until it does.' Yellow
+            }
+            foreach ($P in $Pending) { Write-Wrapped '    - ' DarkGray $P.Summary Gray }
+            Write-Wrapped '    ' DarkGray $(if ($AllStuck) { $Pending[0].Advice } else { $Fresh[0].Advice }) Gray
+            $Answer = Read-Host '  Type R to restart now (then run Windows Fix-Up again), or press Enter to continue anyway'
+            if ($Answer -match '^\s*r') {
+                shutdown.exe /r /t 5 /c 'Restarting before Windows Fix-Up. Run it again afterwards.'
+                exit
+            }
         }
-        if ($Clean -match $StepEndPattern) { Complete-ViewStep; return }
-        if ($Clean -match $DismProgressPattern -or $Clean -match $SfcProgressPattern) { $View.Percent = [double]$Matches[1]; return }
-        if ($Clean -match $SummaryPattern) { $View.Summary += [PSCustomObject]@{ Level = $Matches[1]; Text = $Matches[2] }; return }
-        if ($Clean -notmatch $StepPattern) { return } # Tool output, verbose detail, errors: log file only
-        $Message = $Matches[1]
-        if ($Message -like 'Windows Fix Up completed!*') { Complete-ViewStep; $View.Completed = $true; return }
+        Write-Host ''
+
+        # --- The steps that will run, read from this file like the GUI does ---
+        $ScriptAst = [System.Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$null, [ref]$null)
+        $SwitchNames = @($ScriptAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+        $Steps = @(Get-PlannedSteps (@($On) + @('SkipInteractive')))
+        if ($OnlySteps) {
+            $OnlyLines = @($OnlySteps -split '[,; ]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+            $Steps = @($Steps | Where-Object { $OnlyLines -contains $_.Line })
+        }
+
+        # --- Start the repairs: this same file, its output read here ---
+        $WorkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") +
+            @($Chosen | Where-Object { $_ -ne 'Cli' } | Select-Object -Unique | ForEach-Object { if ($_ -eq 'OnlySteps') { "-OnlySteps `"$OnlySteps`"" } else { "-$_" } }) + @('-SkipInteractive')
+        $Psi = New-Object System.Diagnostics.ProcessStartInfo
+        $Psi.FileName = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $Psi.Arguments = $WorkerArgs -join ' '
+        $Psi.WorkingDirectory = $PSScriptRoot
+        $Psi.UseShellExecute = $false
+        $Psi.RedirectStandardOutput = $true
+        $Psi.RedirectStandardError = $true
+        try {
+            $OemEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+            $Psi.StandardOutputEncoding = $OemEncoding
+            $Psi.StandardErrorEncoding = $OemEncoding
+        } catch { }
+        $Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+        $Worker = [System.Diagnostics.Process]::Start($Psi)
+        $Readers = @((Start-Reader $Worker.StandardOutput $Queue), (Start-Reader $Worker.StandardError $Queue))
+
+        # --- Show its progress ---
+        $View = @{
+            Index = -1; StepStart = $null; Percent = $null; Live = $false; LogFile = $null; InInventory = $false
+            Completed = $false; Summary = @(); AfterNotes = @(); Countdown = $null; Done = 0; Skipped = 0
+            Notes = @(); LastNote = $null   # The running step's notes: printed under its line once it is done
+        }
+        $RunStart = Get-Date
+
+        function Clear-LiveLine {
+            if ($View.Live) { Write-Host ("`r" + (' ' * (Get-ViewWidth)) + "`r") -NoNewline; $View.Live = $false }
+        }
+
+        # One step line: "  <mark>  Text  middle ........ right", cut to fit the window: the text first, then the middle
+        # part (a progress bar or the latest note). It never fills the last column: the console would wrap and the
+        # live line could not be redrawn in place.
+        function Write-StepLine([string]$Mark, [string]$MarkColor, [string]$Text, [string]$TextColor, [string]$Middle, [string]$MiddleColor, [string]$Right, [switch]$Live) {
+            $Room = (Get-ViewWidth) - 5 - $Right.Length - 3
+            if ($Text.Length -gt $Room) { $Text = $Text.Substring(0, [Math]::Max(0, $Room - 3)) + '...' }
+            $Left = $Room - $Text.Length
+            if ($Middle -and $Left -lt 10) { $Middle = '' }
+            if ($Middle) {
+                if ($Middle.Length -gt $Left - 2) { $Middle = $Middle.Substring(0, $Left - 5) + '...' }
+                $Left -= $Middle.Length + 2
+            }
+            $Leader = ' ' + ('.' * ($Left + 1)) + ' '
+            if ($Live) { Write-Host "`r" -NoNewline }
+            Write-Host "  $Mark  " -ForegroundColor $MarkColor -NoNewline
+            Write-Host $Text -ForegroundColor $TextColor -NoNewline
+            if ($Middle) { Write-Host "  $Middle" -ForegroundColor $MiddleColor -NoNewline }
+            Write-Host $Leader -ForegroundColor DarkGray -NoNewline
+            if ($Live) { Write-Host $Right -ForegroundColor DarkGray -NoNewline; $View.Live = $true }
+            else { Write-Host $Right -ForegroundColor DarkGray }
+        }
+
+        function Show-LiveLine {
+            if ($View.Countdown) {
+                Write-Host ("`r  " + $View.Countdown).PadRight((Get-ViewWidth)) -ForegroundColor Yellow -NoNewline
+                $View.Live = $true
+                return
+            }
+            if ($View.Index -lt 0 -or -not $View.StepStart) { return }
+            if ($null -ne $View.Percent) {
+                $Filled = [int][Math]::Round([Math]::Min(100, $View.Percent) / 10)
+                $Middle = ([string]$Glyph.Bar * $Filled) + ([string]$Glyph.BarEmpty * (10 - $Filled)) + (' {0,3}%' -f [int]$View.Percent)
+                $MiddleColor = 'Cyan'
+            } else {
+                $Middle = $View.LastNote
+                $MiddleColor = 'DarkGray'
+            }
+            $Counter = "$($View.Index + 1)/$($Steps.Count)  "
+            Write-StepLine $Glyph.Run Cyan $Steps[$View.Index].Text Cyan $Middle $MiddleColor ($Counter + (Format-Duration ((Get-Date) - $View.StepStart))) -Live
+        }
+
+        # Prints a note or a finding ("Warning: ..."), indented under its step.
+        function Write-ViewNote([string]$Message) {
+            Clear-LiveLine
+            if ($Message -match '^(Problem|Warning|Note|OK): (.+)$') {
+                $Look = $FindingLook[$Matches[1]]
+                Write-Wrapped "       $($Look.Mark)  " $Look.Color $Matches[2] $Look.Color
+            } else {
+                Write-Wrapped '          ' DarkGray $Message DarkGray
+            }
+        }
+
+        function Complete-ViewStep {
+            if ($View.Index -lt 0 -or -not $View.StepStart) { return }
+            Clear-LiveLine
+            Write-StepLine $Glyph.Done Green $Steps[$View.Index].Text Gray '' '' (Format-Duration ((Get-Date) - $View.StepStart))
+            foreach ($Note in $View.Notes) { Write-ViewNote $Note }
+            $View.Notes = @()
+            $View.LastNote = $null
+            $View.StepStart = $null
+            $View.Percent = $null
+            $View.Done++
+        }
+
+        function Start-ViewStep([string]$Message) {
+            for ($j = $View.Index + 1; $j -lt $Steps.Count; $j++) {
+                if ($Message -notmatch $Steps[$j].Pattern) { continue }
+                Complete-ViewStep
+                Clear-LiveLine
+                for ($k = $View.Index + 1; $k -lt $j; $k++) {
+                    Write-StepLine $Glyph.Skip DarkGray $Steps[$k].Text DarkGray '' '' 'not needed'
+                    $View.Skipped++
+                }
+                $View.Index = $j
+                $View.StepStart = Get-Date
+                return $true
+            }
+            return $false
+        }
+
+        function Receive-WorkerLine([string]$Line) {
+            $Clean = ($Line -replace "`0", '' -replace '\x1B\[[0-9;?]*[A-Za-z]', '').TrimEnd()
+            if ($View.InInventory) {
+                if ($Clean -like '*END OF SYSTEM INVENTORY*') { $View.InInventory = $false }
+                return
+            }
+            if ($Clean -like '*SYSTEM INVENTORY (before any changes)*') { $View.InInventory = $true; return }
+            if (-not $View.LogFile -and $Clean -match '^\s*\[detail\] Log file: (.+)$') {
+                $View.LogFile = $Matches[1].Trim()
+                Clear-LiveLine
+                Write-Host "  Log file: $($View.LogFile)" -ForegroundColor DarkGray
+                Write-Host ''
+                return
+            }
+            if ($Clean -match $StepEndPattern) { Complete-ViewStep; return }
+            if ($Clean -match $DismProgressPattern -or $Clean -match $SfcProgressPattern) { $View.Percent = [double]$Matches[1]; return }
+            if ($Clean -match $SummaryPattern) { $View.Summary += [PSCustomObject]@{ Level = $Matches[1]; Text = $Matches[2] }; return }
+            if ($Clean -notmatch $StepPattern) { return } # Tool output, verbose detail, errors: log file only
+            $Message = $Matches[1]
+            if ($Message -like 'Windows Fix Up completed!*') { Complete-ViewStep; $View.Completed = $true; return }
+            if ($View.Completed) {
+                if ($Message -match '^Restart in \d+') { $View.Countdown = $Message } else { $View.AfterNotes += $Message }
+                return
+            }
+            if (Start-ViewStep $Message) { return }
+            if ($View.StepStart) {
+                # During a step: the latest note shows on its live line; all of them go under the step when it is done.
+                $View.Notes += $Message
+                $View.LastNote = $Message -replace '^(Problem|Warning|Note|OK): ', ''
+            } else {
+                Write-ViewNote $Message
+            }
+        }
+
+        $ExitCode = $null
+        try {
+            try { [Console]::CursorVisible = $false } catch { }
+            while ($true) {
+                $Line = $null
+                while ($Queue.TryDequeue([ref]$Line)) { Receive-WorkerLine $Line }
+                if ($Worker.HasExited -and $Queue.IsEmpty -and -not ($Readers | Where-Object { -not $_.Handle.IsCompleted })) { break }
+                Show-LiveLine
+                Start-Sleep -Milliseconds 250
+            }
+            $ExitCode = $Worker.ExitCode
+        } finally {
+            Clear-LiveLine
+            foreach ($Note in $View.Notes) { Write-ViewNote $Note } # A step that never finished
+            try { [Console]::CursorVisible = $true } catch { }
+            if (-not $Worker.HasExited) {
+                # Stopped with Ctrl+C: stop the repairs too, with everything they started.
+                & taskkill.exe /PID $Worker.Id /T /F 2>&1 | Out-Null
+                Write-Host ''
+                Write-Host '  Stopped. The repairs were cancelled.' -ForegroundColor Yellow
+            }
+            foreach ($Reader in $Readers) { try { $Reader.Shell.Dispose(); $Reader.Runspace.Dispose() } catch { } }
+        }
+
+        # --- The end: what was found, and what to do next ---
+        Write-Host ''
+        Write-Rule
+        $Tally = "$($View.Done) steps done" + $(if ($View.Skipped) { ", $($View.Skipped) not needed" })
         if ($View.Completed) {
-            if ($Message -match '^Restart in \d+') { $View.Countdown = $Message } else { $View.AfterNotes += $Message }
-            return
-        }
-        if (Start-ViewStep $Message) { return }
-        if ($View.StepStart) {
-            # During a step: the latest note shows on its live line; all of them go under the step when it is done.
-            $View.Notes += $Message
-            $View.LastNote = $Message -replace '^(Problem|Warning|Note|OK): ', ''
+            Write-Host "  Finished in $(Format-Duration ((Get-Date) - $RunStart))  $($Glyph.Dot)  $Tally" -ForegroundColor Green
         } else {
-            Write-ViewNote $Message
+            $CodeText = if ($null -ne $ExitCode) { " (exit code $ExitCode)" } else { '' }
+            Write-Host "  Windows Fix-Up stopped before it finished$CodeText  $($Glyph.Dot)  $Tally" -ForegroundColor Red
         }
-    }
-
-    $ExitCode = $null
-    try {
-        try { [Console]::CursorVisible = $false } catch { }
-        while ($true) {
-            $Line = $null
-            while ($Queue.TryDequeue([ref]$Line)) { Receive-WorkerLine $Line }
-            if ($Worker.HasExited -and $Queue.IsEmpty -and -not ($Readers | Where-Object { -not $_.Handle.IsCompleted })) { break }
-            Show-LiveLine
-            Start-Sleep -Milliseconds 250
-        }
-        $ExitCode = $Worker.ExitCode
-    } finally {
-        Clear-LiveLine
-        foreach ($Note in $View.Notes) { Write-ViewNote $Note } # A step that never finished
-        try { [Console]::CursorVisible = $true } catch { }
-        if (-not $Worker.HasExited) {
-            # Stopped with Ctrl+C: stop the repairs too, with everything they started.
-            & taskkill.exe /PID $Worker.Id /T /F 2>&1 | Out-Null
+        if ($View.Summary) {
             Write-Host ''
-            Write-Host '  Stopped. The repairs were cancelled.' -ForegroundColor Yellow
-        }
-        foreach ($Reader in $Readers) { try { $Reader.Shell.Dispose(); $Reader.Runspace.Dispose() } catch { } }
-    }
-
-    # --- The end: what was found, and what to do next ---
-    Write-Host ''
-    Write-Rule
-    $Tally = "$($View.Done) steps done" + $(if ($View.Skipped) { ", $($View.Skipped) not needed" })
-    if ($View.Completed) {
-        Write-Host "  Finished in $(Format-Duration ((Get-Date) - $RunStart))  $($Glyph.Dot)  $Tally" -ForegroundColor Green
-    } else {
-        $CodeText = if ($null -ne $ExitCode) { " (exit code $ExitCode)" } else { '' }
-        Write-Host "  Windows Fix-Up stopped before it finished$CodeText  $($Glyph.Dot)  $Tally" -ForegroundColor Red
-    }
-    if ($View.Summary) {
-        Write-Host ''
-        Write-Host '  What Windows Fix-Up found' -ForegroundColor White
-        foreach ($Level in $FindingLook.Keys) {
-            foreach ($Item in @($View.Summary | Where-Object Level -eq $Level)) {
-                Write-Wrapped "    $($FindingLook[$Level].Mark)  " $FindingLook[$Level].Color $Item.Text $FindingLook[$Level].Color
+            Write-Host '  What Windows Fix-Up found' -ForegroundColor White
+            foreach ($Level in $FindingLook.Keys) {
+                foreach ($Item in @($View.Summary | Where-Object Level -eq $Level)) {
+                    Write-Wrapped "    $($FindingLook[$Level].Mark)  " $FindingLook[$Level].Color $Item.Text $FindingLook[$Level].Color
+                }
             }
         }
-    }
-    if ($View.AfterNotes) {
-        Write-Host ''
-        foreach ($Note in $View.AfterNotes) { Write-Wrapped '  ' Yellow $Note Yellow }
-    }
-    if ($View.LogFile) { Write-Host ''; Write-Wrapped '  Log file: ' DarkGray $View.LogFile DarkGray }
-    Write-Host ''
-    if (-not $Unattended) {
-        Write-Host '  Press Enter to close, or L to open the log file.' -ForegroundColor DarkGray
-        while ($true) {
-            $Key = [Console]::ReadKey($true)
-            if ($Key.Key -eq 'L' -and $View.LogFile -and (Test-Path -LiteralPath $View.LogFile)) { Start-Process notepad.exe -ArgumentList "`"$($View.LogFile)`"" }
-            elseif ($Key.Key -in 'Enter', 'Escape') { break }
+        if ($View.AfterNotes) {
+            Write-Host ''
+            foreach ($Note in $View.AfterNotes) { Write-Wrapped '  ' Yellow $Note Yellow }
         }
+        if ($View.LogFile) { Write-Host ''; Write-Wrapped '  Log file: ' DarkGray $View.LogFile DarkGray }
+        Write-Host ''
+        $BackToMenu = $false
+        if (-not $Unattended) {
+            Write-Host '  Press M to go back to the menu, L to open the log file, or Enter to close.' -ForegroundColor DarkGray
+            while ($true) {
+                $Key = [Console]::ReadKey($true)
+                if ($Key.Key -eq 'L' -and $View.LogFile -and (Test-Path -LiteralPath $View.LogFile)) { Start-Process notepad.exe -ArgumentList "`"$($View.LogFile)`"" }
+                elseif ($Key.Key -eq 'M') { $BackToMenu = $true; break }
+                elseif ($Key.Key -in 'Enter', 'Escape') { break }
+            }
+        }
+        if (-not $BackToMenu) { exit $(if ($View.Completed) { 0 } else { 1 }) }
     }
-    exit $(if ($View.Completed) { 0 } else { 1 })
 }
 #endregion
 
@@ -7217,7 +7225,6 @@ Invoke-Task -Description 'Checking and repairing the WMI repository...' -ScriptB
 # Inventory of the computer, every running process and everything that starts automatically, written to the log
 # before anything is changed. Nothing here changes the system. The GUI and the console view show none of it.
 function Write-SystemInventory {
-    $Width = 4096
     function Write-Section([string]$Title) { Write-Host ''; Write-Host "==== $Title ====" }
     function Write-Field([string]$Name, $Value) { Write-Host ('  {0,-24} {1}' -f "${Name}:", $Value) }
     function Invoke-Safely([string]$What, [scriptblock]$Block) {

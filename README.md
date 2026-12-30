@@ -121,7 +121,7 @@ Giving any of these switches runs the repairs in the console instead of opening 
 | `-OnlySteps` | Runs only the steps whose `Invoke-Task` call starts on the given line numbers of the script (for example `-OnlySteps "5530,6273"`), and skips the rest. The GUI's **Choose steps** window uses it; the line numbers change from version to version, so it is meant for the GUI, not for typing by hand. |
 | `-SkipInteractive` | Skips the interactive selection menu. Useful if you want to run with specific parameters (or defaults) without navigating the menu, but still want to see the output. |
 | `-All` | **CAUTION:** Switches on every optional fix in this table (including `-AutoReboot` and `-CleanupNetworking`). It does not switch on `-SkipRestorePoint`, `-ClearBrowserHistory` or `-RebuildRecoveryPartition`. |
-| `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). |
+| `-Cli` | Opens the text menu in the console instead of the GUI (use this when you want the menu but no other switches). When a run is done, press **M** to go back to the menu (the options you chose stay switched on), **L** to open the log file, or **Enter** to close. |
 | `-Details` | Opens only the System details window, to look a computer over without the repair screen. Nothing is changed; closing the window ends Windows Fix-Up. |
 | `-UseWindowsPowerShell` | Runs everything in Windows PowerShell 5.1 even if PowerShell 7 is installed. On its own it opens the GUI in 5.1. |
 
