@@ -18,6 +18,6 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run the checks
         run: ./tools/Test-WindowsFixUp.ps1
