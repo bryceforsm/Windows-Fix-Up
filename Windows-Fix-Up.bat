@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.2'
+$ScriptVersion = '2026.12.31.3'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3246,6 +3246,14 @@ function Test-DuringFixUp([datetime]$When) {
     foreach ($Run in $FixUpRuns) { if ($When -ge $Run.Start -and $When -le $Run.End) { return $true } }
     return $false
 }
+# Of the events a check lists, those from while Windows Fix-Up was running: they stay listed, and this sentence says
+# how many and why (its repairs restart services, re-register apps and work the drive hard). '' when there are none.
+function Get-DuringFixUpText($Events, [string]$Why) {
+    $Own = @($Events | Where-Object { Test-DuringFixUp $_.TimeCreated } | Sort-Object TimeCreated -Descending)
+    if (-not $Own) { return '' }
+    $Count = if ($Own.Count -eq @($Events).Count) { $(if ($Own.Count -eq 1) { 'It' } else { "All $($Own.Count)" }) } else { "$($Own.Count) of them" }
+    " $Count happened while Windows Fix-Up was running ($(if ($Own.Count -gt 1) { 'last ' })on $($Own[0].TimeCreated.ToString('g'))): $Why"
+}
 # The signed-in user. Windows Fix-Up runs as administrator, perhaps as another account, so HKCU, the drive mappings and
 # the profile folder of this process may not be theirs: their SID, their registry hive (loaded while they are signed in)
 # and their profile folder.
@@ -3755,14 +3763,16 @@ Invoke-Check 'Blue screens (30 days)' {
     if ($Ev) {
         $Codes = Get-TopList ($Ev | ForEach-Object { if ($_.Message -match '(0x[0-9a-fA-F]{8})') { $Matches[1] } else { 'unknown' } } | Group-Object)
         $DumpText = if ($Dumps) { " Crash details: $($Dumps.Count) file(s) in $env:windir\Minidump." } else { '' }
-        Add-Item 'Blue screens (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" 'Problem' "Stop codes: $Codes. Search a stop code to see what usually causes it; drivers (graphics, network, storage) and failing memory are the most common.$DumpText"
+        # (Windows logs a blue screen when it starts again, so one during a run that it cut short counts as during it.)
+        $Own = Get-DuringFixUpText $Ev 'its repairs work the drive, memory and processor hard, which can bring out a hardware or driver fault that is there anyway.'
+        Add-Item 'Blue screens (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" 'Problem' "Stop codes: $Codes. Search a stop code to see what usually causes it; drivers (graphics, network, storage) and failing memory are the most common.$DumpText$Own"
     } else {
         Add-Item 'Blue screens (30 days)' 'None' 'OK' $(if ($Dumps) { "Older crash details: $($Dumps.Count) file(s) in $env:windir\Minidump, newest from $($Dumps[0].LastWriteTime.ToString('d'))." } else { '' })
     }
 }
 Invoke-Check 'Unexpected shutdowns (30 days)' {
     $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Since30 }
-    if ($Ev) { Add-Item 'Unexpected shutdowns (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" $(if ($Ev.Count -ge 3) { 'Warning' } else { 'Note' }) 'Windows restarted without shutting down cleanly: a power cut, a freeze, holding the power button, overheating, or a failing power supply or battery.' }
+    if ($Ev) { Add-Item 'Unexpected shutdowns (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" $(if ($Ev.Count -ge 3) { 'Warning' } else { 'Note' }) ('Windows restarted without shutting down cleanly: a power cut, a freeze, holding the power button, overheating, or a failing power supply or battery.' + (Get-DuringFixUpText $Ev 'Windows Fix-Up restarts the computer only the normal way, so this was a freeze, a power cut or the power button, perhaps because a repair seemed stuck.')) }
     else { Add-Item 'Unexpected shutdowns (30 days)' 'None' 'OK' }
 }
 # The device on the PCI Express connection a WHEA event names. The event names the port (often the slot's root port,
@@ -3820,6 +3830,8 @@ Invoke-Check 'Hardware errors (30 days)' {
     if (& $Has 'Other') { $Text += 'Other errors: overheating, overclocking or a faulty device are common causes; update the BIOS and drivers.' }
     $Corrected = $Ev.Count - $Serious
     if (-not $Serious) { $Text = @('The hardware caught and fixed these errors itself, so nothing was lost.') + $Text }
+    $Own = Get-DuringFixUpText $Ev 'its repairs work the drive, memory and processor hard, which can bring out errors that are there anyway.'
+    if ($Own) { $Text += $Own.Trim() }
     # Corrected errors on a PCI Express connection are a note: they are common and harmless now and then. Corrected
     # memory or processor errors, and very many corrected ones, are a warning: something is wearing out or running hot.
     $Level = if ($Serious) { 'Problem' } elseif ((& $Has 'Memory') -or (& $Has 'Processor') -or $Corrected -ge 100) { 'Warning' } else { 'Note' }
@@ -3830,15 +3842,23 @@ Invoke-Check 'Program crashes (7 days)' {
     if ($Ev) {
         $Groups = @($Ev | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
         $Detail = if ($Groups.Name -contains 'explorer.exe') { 'File Explorer keeps crashing: often caused by an add-on from another program (right-click menu or preview extensions) or by damaged system files.' } else { 'A program that crashes again and again may need an update or a reinstall.' }
-        Add-Item 'Program crashes (7 days)' (Get-TopList $Groups) $(if ($Groups[0].Count -ge 3) { 'Warning' } else { 'Note' }) $Detail (Get-PathFields $Groups)
+        # Crashes while Windows Fix-Up ran are marked and do not count towards a warning: its repairs restart services
+        # and re-register apps, which can make a program crash once without anything else being wrong.
+        $Detail += Get-DuringFixUpText $Ev 'its repairs restart services and re-register apps, which can make a program crash once without anything else being wrong.'
+        $Others = @($Ev | Where-Object { -not (Test-DuringFixUp $_.TimeCreated) } | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
+        $Own = @($Ev | Where-Object { Test-DuringFixUp $_.TimeCreated })
+        $Fields = @(Get-PathFields $Groups) + @(if ($Own) { New-Field 'While Windows Fix-Up ran' (Get-TopList ($Own | Group-Object { "$($_.Properties[0].Value)" })) })
+        Add-Item 'Program crashes (7 days)' (Get-TopList $Groups) $(if ($Others -and $Others[0].Count -ge 3) { 'Warning' } else { 'Note' }) $Detail $Fields
     } else { Add-Item 'Program crashes (7 days)' 'None' 'OK' }
     $Hangs = Get-Events @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; StartTime = $Since7 } 1000
     if ($Hangs) {
         $HangGroups = @($Hangs | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
         $HangDetail = "Programs that froze ('Not responding') and were closed, last on $($Hangs[0].TimeCreated.ToString('g')). " +
             $(if ($HangGroups.Count -ge 4) { 'Many different programs freezing points at the computer rather than the programs: a slow or failing drive (see Drives), too little memory, or an overloaded processor (see Busiest programs).' }
-              else { 'One program freezing often: update or reinstall it.' })
-        Add-Item 'Programs not responding (7 days)' (Get-TopList $HangGroups) $(if ($HangGroups[0].Count -ge 3) { 'Warning' } else { 'Note' }) $HangDetail (Get-PathFields $HangGroups)
+              else { 'One program freezing often: update or reinstall it.' }) +
+            (Get-DuringFixUpText $Hangs 'its repairs keep the drive and processor busy, so programs can be slow to answer while it runs.')
+        $HangOthers = @($Hangs | Where-Object { -not (Test-DuringFixUp $_.TimeCreated) } | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending)
+        Add-Item 'Programs not responding (7 days)' (Get-TopList $HangGroups) $(if ($HangOthers -and $HangOthers[0].Count -ge 3) { 'Warning' } else { 'Note' }) $HangDetail (Get-PathFields $HangGroups)
     } else { Add-Item 'Programs not responding (7 days)' 'None' 'OK' }
 }
 Invoke-Check 'Services that crashed (7 days)' {
@@ -3917,7 +3937,11 @@ Start-Section 'Updates and recent changes'
 # on the same day are one line, and the list stops at 40 (each line costs the window time to draw).
 Invoke-Check 'What happened (14 days)' {
     $Rows = New-Object System.Collections.Generic.List[object]
-    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [switch]$DayOnly) { $Rows.Add([PSCustomObject]@{ When = $When; Kind = $Kind; What = $What; DayOnly = [bool]$DayOnly }) }
+    # A failure while Windows Fix-Up was running says so: it may have come from the repairs.
+    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [switch]$DayOnly) {
+        if ($Kind -eq 'Failure' -and (Test-DuringFixUp $When)) { $What += ' (while Windows Fix-Up was running)' }
+        $Rows.Add([PSCustomObject]@{ When = $When; Kind = $Kind; What = $What; DayOnly = [bool]$DayOnly })
+    }
     # Each log read once, for all its kinds of events (opening a log is what takes the time).
     $System = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = $Since14 }
