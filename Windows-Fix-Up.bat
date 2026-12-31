@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.9'
+$ScriptVersion = '2026.12.30.10'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -6400,6 +6400,8 @@ function Show-SystemDetails {
         <DockPanel>
           <TextBox x:Name="DetailsSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find in details" Width="240"
                    VerticalAlignment="Center" ToolTip="Shows only the rows that mention what you type: a name, a value or a section (Esc clears)"/>
+          <!-- Folds the tiles away, or shows them again (kept in glance-folded.txt, see Switch-DetailFold). -->
+          <TextBlock x:Name="GlanceFold" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"><Run x:Name="GlanceFoldGlyph" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" BaselineAlignment="Center"/><Run Text=" "/><Hyperlink x:Name="GlanceFoldLink" Foreground="#0067C0"><Run x:Name="GlanceFoldText"/></Hyperlink></TextBlock>
           <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
         <DockPanel Margin="0,2,0,0">
@@ -6411,11 +6413,15 @@ function Show-SystemDetails {
         <!-- At a glance: processor, memory, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
         <UniformGrid x:Name="GlanceTiles" Rows="1" Margin="-4,10,-4,0"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
-          <!-- A few lines at most until Show all (see Update-AttentionList), so a long list doesn't crowd the window. -->
+          <!-- A few lines at most until Show all (see Update-AttentionList), so a long list doesn't crowd the window. A click on
+               the heading folds the list away to its count (kept in attention-folded.txt, see Switch-DetailFold). -->
           <DockPanel Margin="0,0,0,4">
             <TextBlock x:Name="AttentionMore" DockPanel.Dock="Right" VerticalAlignment="Center" Visibility="Collapsed"><Hyperlink x:Name="AttentionToggle" Foreground="#0067C0"><Run x:Name="AttentionToggleText"/></Hyperlink></TextBlock>
-            <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
-            <TextBlock x:Name="AttentionCount" Foreground="#6B7280" FontSize="12" Margin="10,1,0,0" VerticalAlignment="Center"/>
+            <StackPanel x:Name="AttentionHeader" Orientation="Horizontal" HorizontalAlignment="Left" Background="Transparent" Cursor="Hand" Focusable="True">
+              <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+              <TextBlock x:Name="AttentionCount" Foreground="#6B7280" FontSize="12" Margin="10,1,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="AttentionChevron" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#6B7280" Margin="8,2,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
           </DockPanel>
           <StackPanel x:Name="AttentionList"/>
         </StackPanel>
@@ -6465,7 +6471,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'AttentionCount', 'AttentionMore', 'AttentionToggle', 'AttentionToggleText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'AttentionCount', 'AttentionMore', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'AttentionToggle', 'AttentionToggleText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -6479,6 +6485,12 @@ function Show-SystemDetails {
     $script:Det.DetailsLive.Add_Click({ Update-DetailLiveState })
     $script:Det.DetailsRefresh.Add_Click({ Start-DetailCollection })
     $script:Det.AttentionToggle.Add_Click({ $script:Det.AttentionOpen = -not $script:Det.AttentionOpen; Update-AttentionList })
+    $script:Det.AttentionFolded = Test-Path -LiteralPath $DetailFoldFiles.Attention
+    $script:Det.GlanceFolded = Test-Path -LiteralPath $DetailFoldFiles.Glance
+    $script:Det.AttentionHeader.Add_MouseLeftButtonUp({ Switch-DetailFold 'Attention' })
+    $script:Det.AttentionHeader.Add_KeyDown({ param($Source, $KeyArgs) if ($KeyArgs.Key -in 'Enter', 'Space') { Switch-DetailFold 'Attention'; $KeyArgs.Handled = $true } })
+    $script:Det.GlanceFoldLink.Add_Click({ Switch-DetailFold 'Glance' })
+    Update-GlanceFold
     $script:Det.DetailsConnect.Add_Click({ Show-ConnectDialog })
     $script:Det.DetailsCopy.Add_Click({
         Copy-Text (Get-DetailReport)
@@ -8649,6 +8661,32 @@ function Add-DetailRow($Item) {
     }
 }
 
+# System details' tiles (Glance) and Worth a look (Attention) folded away, or not: each choice is kept for next time.
+$DetailFoldFiles = @{
+    Attention = Join-Path $env:LOCALAPPDATA 'Windows-Fix-Up\attention-folded.txt'
+    Glance    = Join-Path $env:LOCALAPPDATA 'Windows-Fix-Up\glance-folded.txt'
+}
+function Switch-DetailFold([string]$Which) {
+    $Folded = -not $script:Det["$($Which)Folded"]
+    $script:Det["$($Which)Folded"] = $Folded
+    $Path = $DetailFoldFiles[$Which]
+    try {
+        if ($Folded) {
+            New-Item -ItemType Directory -Path (Split-Path $Path) -Force -ErrorAction Stop | Out-Null
+            Set-Content -LiteralPath $Path -Value 'Folded' -Encoding Ascii -ErrorAction Stop
+        } else { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    } catch { } # (then it is only for this window)
+    if ($Which -eq 'Glance') { Update-GlanceFold } else { Update-AttentionList }
+}
+
+function Update-GlanceFold {
+    $Folded = [bool]$script:Det.GlanceFolded
+    $script:Det.GlanceTiles.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
+    $script:Det.GlanceFoldGlyph.Text = if ($Folded) { [string][char]0xE70D } else { [string][char]0xE70E } # down, up
+    $script:Det.GlanceFoldText.Text = if ($Folded) { 'Show tiles' } else { 'Hide tiles' }
+    $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, memory, drive, restart, security and updates tiles' } else { 'Hide the processor, memory, drive, restart, security and updates tiles' }
+}
+
 # Worth a look: how many problems and warnings, and only the first few lines (problems come first) until Show all.
 function Update-AttentionList {
     $Few = 4
@@ -8662,7 +8700,11 @@ function Update-AttentionList {
     $Long = $Lines.Count -gt $Few + 1 # (one more line is shorter than a Show all link)
     $Open = $script:Det.AttentionOpen -or -not $Long
     for ($I = 0; $I -lt $Lines.Count; $I++) { $Lines[$I].Visibility = if ($Open -or $I -lt $Few) { 'Visible' } else { 'Collapsed' } }
-    $script:Det.AttentionMore.Visibility = if ($Long) { 'Visible' } else { 'Collapsed' }
+    $Folded = [bool]$script:Det.AttentionFolded
+    $script:Det.AttentionList.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
+    $script:Det.AttentionChevron.Text = if ($Folded) { [string][char]0xE76C } else { [string][char]0xE70D } # right, down
+    $script:Det.AttentionHeader.ToolTip = if ($Folded) { 'Show the list' } else { 'Hide the list' }
+    $script:Det.AttentionMore.Visibility = if ($Long -and -not $Folded) { 'Visible' } else { 'Collapsed' }
     $script:Det.AttentionToggleText.Text = if ($script:Det.AttentionOpen) { 'Show fewer' } else { "Show all $($Lines.Count)" }
     $script:Det.AttentionPanel.Visibility = if ($Lines.Count) { 'Visible' } else { 'Collapsed' }
 }
