@@ -24,6 +24,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 - **How long the memory test takes.** **Test the memory at the next restart** now estimates how much longer the restart takes from the computer's memory (for example about 1.5 to 3.5 hours with 64 GB, where it used to say 10 to 30 minutes for every computer), also for another computer being repaired, and says that nobody needs to stay with it.
 - **Copy the winget command for program updates.** After **Check for program updates** in System details, the copy icon on a program's line copies the command that updates it (for example `winget upgrade --id Mozilla.Firefox --exact`), and a button under the list copies `winget upgrade --all`, to paste into Terminal or PowerShell. Right-click the row for all the commands at once.
 
+### Fixed
+
+- **Browser extensions after clearing the cache.** **Clear browser cache** no longer deletes the browsers' service worker storage. Chrome's and Edge's newer extensions run from it, and with it gone they half worked until the browser had been restarted. Sites' offline data stays too.
+
 ## 2026.12.30.10 (2026-12-30)
 
 ### New

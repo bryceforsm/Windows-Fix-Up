@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.16'
+$ScriptVersion = '2026.12.31.1'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -12573,7 +12573,10 @@ if ($ClearBrowserCache -or $ClearBrowserHistory) {
 
 if ($ClearBrowserCache) {
     Invoke-Task -Description 'Clearing browser caches...' -ScriptBlock {
-        $Chromium = 'Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Service Worker\CacheStorage', 'Service Worker\ScriptCache'
+        # What the browser's own "Cached images and files" clears, and its graphics caches. Not "Service Worker": extensions
+        # (Manifest V3) run as service workers whose scripts are kept there, and with them gone but still registered, the
+        # extensions half work until the browser has been restarted twice; sites' offline data is kept there too.
+        $Chromium = 'Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache'
         $ChromiumShared = 'ShaderCache', 'GrShaderCache', 'GraphiteDawnCache', 'GPUPersistentCache'
         $Firefox = 'cache2', 'startupCache', 'thumbnails', 'jumpListCache'
         $Total = [double]0; $Done = @{}; $Stuck = @{}
