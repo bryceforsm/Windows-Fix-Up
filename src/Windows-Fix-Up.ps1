@@ -77,15 +77,18 @@
     # Opens only the System details window (no repairs), to look a computer over. Not an optional fix.
     [Alias('Details')]
     [switch]$DetailsOnly,
-    # Opens System details for another computer on the network, over PowerShell remoting (see Start-RemoteDetailCollection).
-    # Implies -Details: nothing is repaired or changed there. Not an optional fix.
+    # Another computer on the network, over PowerShell remoting: alone, the window repairs that computer; with -Details,
+    # System details reads it; with repair switches (or -All), they run there from this console (see Invoke-RemoteFixUp).
+    # Not an optional fix.
     [string]$ComputerName,
+    # The account that signs in to -ComputerName (an administrator there). Without it: the signed-in account, then asks.
+    [pscredential]$Credential,
     [switch]$UseWindowsPowerShell # Always uses Windows PowerShell 5.1, even if PowerShell 7 is installed
 )
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.2'
+$ScriptVersion = '2026.12.30.3'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -386,6 +389,258 @@ function Test-OrgComponent([string]$Name) {
     return $true
 }
 
+# --- Another computer, over PowerShell remoting (WinRM): shared by System details, the window and the command line ---
+# Open-FixUpSession opens a session to another computer ($Open: New-PSSession's parameters, see Get-RemoteConnection).
+# It first looks up the name and knocks on the remoting port, to tell "no such computer" from "remoting is off".
+# Returns Session, or Reason (Name, Port, Trust, Access, Password or Other; see Get-RemoteFailureText) and Message.
+# Kept as text, so that the runspaces that connect can define it too.
+$RemoteOpenFunction = @'
+function Open-FixUpSession($Open) {
+    $Name = $Open.ComputerName
+    if ($Name) {
+        try { [void][System.Net.Dns]::GetHostAddresses($Name) } catch { return @{ Reason = 'Name'; Message = "$($_.Exception.InnerException.Message)" } }
+        $Port = if ($Open.UseSSL) { 5986 } else { 5985 }
+        $Tcp = New-Object System.Net.Sockets.TcpClient
+        try {
+            $Knock = $Tcp.BeginConnect($Name, $Port, $null, $null)
+            if (-not $Knock.AsyncWaitHandle.WaitOne(5000) -or -not $Tcp.Connected) { return @{ Reason = 'Port'; Message = "No answer on port $Port." } }
+        } catch { return @{ Reason = 'Port'; Message = "$($_.Exception.Message)" } } finally { $Tcp.Close() }
+    }
+    try { return @{ Session = (New-PSSession @Open -ErrorAction Stop) } }
+    catch {
+        $E = $_.Exception
+        $Code = 0
+        if ($E.PSObject.Properties['ErrorCode']) { $Code = [long]$E.ErrorCode }
+        $Text = "$($E.Message)".Trim()
+        # By code where it says enough (the messages are in the language of Windows), by the message where not.
+        $Reason = if ($Text -match 'TrustedHosts') { 'Trust' } elseif ($Code -in 1326, 1327, 1330, 1331, 1909) { 'Password' } elseif ($Code -eq 5) { 'Access' } elseif ($Code -eq 53) { 'Port' } else { 'Other' }
+        return @{ Reason = $Reason; Message = $Text }
+    }
+}
+'@
+. ([scriptblock]::Create($RemoteOpenFunction))
+
+# New-PSSession's parameters for a computer (Name, and Credential when another account signs in).
+function Get-RemoteConnection($Target) {
+    $Open = @{ ComputerName = $Target.Name; SessionOption = (New-PSSessionOption -OpenTimeout 20000 -NoMachineProfile) }
+    if ($Target.Credential) { $Open.Credential = $Target.Credential }
+    return $Open
+}
+
+# What went wrong connecting to $Name, and what to do about it (Msg: Reason, Message and, for Lost, Got: how many
+# details came first). Account: whether signing in with another account is the way forward.
+function Get-RemoteFailureText($Msg, [string]$Name) {
+    $Said = if ($Msg.Message) { "`r`n`r`nWindows said: $($Msg.Message)" } else { '' }
+    switch ($Msg.Reason) {
+        'Name' { @{ Title = "Can't find $Name"; Account = $false
+            Text = "No computer called $Name answers on this network. Check the spelling, or use its IP address (on that computer: Settings > Network & internet > Properties)." } }
+        'Port' { @{ Title = "$Name doesn't answer remote requests"; Account = $false
+            Text = "It may be off, asleep or on another network. Or PowerShell remoting is turned off there: it is off on Windows 10 and 11 unless an organization turned it on.`r`n`r`nTo turn it on, on $Name open PowerShell as administrator and run:`r`nEnable-PSRemoting -Force`r`n`r`nIf its network is set to Public (common at home), run this instead. It allows only computers on the same network:`r`nEnable-PSRemoting -SkipNetworkProfileCheck -Force" } }
+        'Trust' { @{ Title = "Windows won't sign in to $Name with your account"; Account = $true
+            Text = "$Name is not in the same domain as this computer, so Windows can't check that it is really $Name.`r`n`r`nSign in with an administrator account of $Name (below), and add $Name to the computers this one trusts: on this computer, open PowerShell as administrator and run:`r`nStart-Service WinRM`r`nSet-Item WSMan:\localhost\Client\TrustedHosts -Value '$Name' -Concatenate -Force" } }
+        'Access' { @{ Title = "$Name refused the account"; Account = $true
+            Text = "Windows Fix-Up needs an administrator of $Name there. Sign in with an administrator account of $Name below." } }
+        'Password' { @{ Title = 'The user name or password is wrong'; Account = $true
+            Text = "For an account of $Name itself (not of a domain), write $Name\name as the user name." } }
+        'Lost' {
+            $After = if ($Msg.Got) { "after $($Msg.Got) details" } else { 'before any details came' }
+            @{ Title = "Lost the connection to $Name"; Account = $false
+                Text = "The connection ended $After. $Name may have restarted, gone to sleep or left the network.$Said" } }
+        default { @{ Title = "Could not connect to $Name"; Account = $false; Text = "$($Msg.Message)" } }
+    }
+}
+
+# The functions the other computer needs to describe itself (see $RemoteProbeScript).
+function Get-RemoteHelperText {
+    (@('Get-PendingRestartReason', 'Get-IntuneEnrollment', 'Test-OrgComponent') | ForEach-Object { "function $_ {$((Get-Item "function:$_").ScriptBlock)}" }) -join "`n"
+}
+
+# Before repairing another computer: connects and reads what the window shows about it and which optional fixes fit
+# it (the organization software it has). Returns Info, or Failed with Reason and Message. Runs in a runspace in the
+# window, in place on the command line.
+$RemoteProbeScript = @'
+param($Open, $OpenFunction, $Helpers)
+. ([scriptblock]::Create($OpenFunction))
+$Try = Open-FixUpSession $Open
+if (-not $Try.Session) { return @{ Failed = $true; Reason = $Try.Reason; Message = $Try.Message } }
+try {
+    $Info = Invoke-Command -Session $Try.Session -ArgumentList $Helpers -ErrorAction Stop -ScriptBlock {
+        param($Helpers)
+        . ([scriptblock]::Create($Helpers))
+        $Os = Get-CimInstance -ClassName Win32_OperatingSystem
+        $Disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
+        @{
+            Computer  = $env:COMPUTERNAME
+            Caption   = "$($Os.Caption)"
+            Build     = "$($Os.BuildNumber)"
+            Drive     = $env:SystemDrive
+            Free      = [double]$Disk.FreeSpace
+            SafeMode  = "$((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState)" -like 'Fail*'
+            Battery   = [bool](Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -eq 1 })
+            Pending   = @(Get-PendingRestartReason)
+            ConfigMgr = Test-OrgComponent 'ConfigMgr'
+            Intune    = Test-OrgComponent 'Intune'
+        }
+    }
+    return @{ Info = $Info }
+} catch { return @{ Failed = $true; Reason = 'Other'; Message = "$($_.Exception.Message)" } }
+finally { try { $Try.Session.Runspace.Dispose() } catch { } }
+'@
+
+# Whether an optional fix is offered for the computer being repaired: not one that would cut off the connection to
+# another computer (NotRemote), and not one for software that computer lacks (OnlyIf). $Remote: the other computer's
+# Info from $RemoteProbeScript, or $null for this one.
+function Test-OptionFits([string]$Name, $Remote = $null) {
+    $Info = $OptionInfo[$Name]
+    if (-not $Info) { return $true }
+    if ($Remote -and $Info.NotRemote) { return $false }
+    if ($Info.OnlyIf) { if ($Remote) { return [bool]$Remote[$Info.OnlyIf] } else { return (Test-OrgComponent $Info.OnlyIf) } }
+    return $true
+}
+
+# Repairs another computer. The script is copied into a new folder of its own in Program Files there (only
+# administrators can write there, so nobody else on that computer can change it before it runs) and started as a
+# scheduled task that runs as SYSTEM: it keeps running if the connection drops or this window closes, and the parts of
+# Windows that refuse remote callers (Windows Update, for one) treat it as local. The task writes everything the
+# script prints to output.txt, which is read here every second and goes into $Queue line by line, as a local run's
+# output would; at the end it writes exit.txt (the exit code) and removes the script copy and itself. The log file is
+# then copied back into $LogDir. Lost connections are opened again for up to 30 minutes.
+# $State (synchronized): Stop (set to stop the run there), and what this sets: Dir (the folder there), Exited, ExitCode,
+# Reason and Message (when it could not connect or the connection stayed lost), LogCopy (the log file here).
+$RemoteFixUpScript = @'
+param($Queue, $State, $Open, $OpenFunction, [string]$ScriptPath, [string]$Arguments, [string]$LogDir)
+. ([scriptblock]::Create($OpenFunction))
+$Name = $Open.ComputerName
+$Say = { param([string]$Text) $Queue.Enqueue("[$(Get-Date -Format 'MM/dd/yyyy|HH:mm:ss')]  $Text") }
+$End = { param([int]$Code) $State.ExitCode = $Code; $State.Exited = $true }
+$Try = Open-FixUpSession $Open
+if (-not $Try.Session) { $State.Reason = $Try.Reason; $State.Message = $Try.Message; & $Say "Could not connect to ${Name}: $($Try.Message)"; & $End -1; return }
+$Session = $Try.Session
+$Id = "$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss')_$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+$Task = "Windows Fix-Up remote run $Id"
+try {
+    $Dir = Invoke-Command -Session $Session -ArgumentList $Id -ErrorAction Stop -ScriptBlock {
+        param($Id)
+        # The folders of earlier runs (their output and log) are kept for 30 days.
+        Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'Windows-Fix-Up\Remote') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        $Dir = Join-Path $env:ProgramFiles "Windows-Fix-Up\Remote\$Id"
+        [void](New-Item -ItemType Directory -Path $Dir -Force -ErrorAction Stop)
+        $Dir
+    }
+    $State.Dir = $Dir
+    Copy-Item -LiteralPath $ScriptPath -Destination "$Dir\Windows-Fix-Up.ps1" -ToSession $Session -ErrorAction Stop
+    Invoke-Command -Session $Session -ArgumentList $Dir, $Task, $Arguments -ErrorAction Stop -ScriptBlock {
+        param($Dir, $Task, $Arguments)
+        $Ps = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $Script = Join-Path $Dir 'Windows-Fix-Up.ps1'
+        # cmd.exe: /v:on reads !ERRORLEVEL! when it gets there; /s /c runs what is between the outer quotes as it is.
+        $Line = "/v:on /s /c `"`"$Ps`" -NoProfile -ExecutionPolicy Bypass -File `"$Script`" -Unattended -SkipInteractive $Arguments > `"$Dir\output.txt`" 2>&1 & > `"$Dir\exit.txt`" echo !ERRORLEVEL! & del /q `"$Script`" & schtasks.exe /delete /tn `"$Task`" /f`""
+        $Action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\cmd.exe') -Argument $Line -WorkingDirectory $Dir
+        $Principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+        $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 12) -MultipleInstances IgnoreNew
+        [void](Register-ScheduledTask -TaskName $Task -Action $Action -Principal $Principal -Settings $Settings -Force -ErrorAction Stop)
+        Start-ScheduledTask -TaskName $Task -ErrorAction Stop
+    }
+} catch {
+    $State.Reason = 'Other'; $State.Message = "$($_.Exception.Message)"
+    & $Say "Could not start Windows Fix-Up on ${Name}: $($_.Exception.Message)"
+    try { $Session.Runspace.Dispose() } catch { }
+    & $End -1
+    return
+}
+& $Say "Started on $Name as SYSTEM, in $Dir. It keeps running there if this window closes."
+
+# What the task printed since $Offset (whole lines; all of it once it has ended), whether it has ended, and how.
+$Read = {
+    param($Dir, $Task, [long]$Offset)
+    $Out = Join-Path $Dir 'output.txt'
+    $ExitFile = Join-Path $Dir 'exit.txt'
+    $Done = Test-Path -LiteralPath $ExitFile
+    $Text = ''; $Next = $Offset
+    if (Test-Path -LiteralPath $Out) {
+        $Stream = New-Object System.IO.FileStream($Out, 'Open', 'Read', 'ReadWrite, Delete')
+        try {
+            if ($Stream.Length -gt $Offset) {
+                [void]$Stream.Seek($Offset, 'Begin')
+                $Bytes = New-Object byte[] ([Math]::Min(1MB, $Stream.Length - $Offset))
+                $Count = $Stream.Read($Bytes, 0, $Bytes.Length)
+                $Upto = if ($Done -and $Offset + $Count -ge $Stream.Length) { $Count } else { [Array]::LastIndexOf($Bytes, [byte]10, $Count - 1) + 1 }
+                if ($Upto -gt 0) {
+                    # Console programs and Windows PowerShell write in the OEM code page.
+                    $Text = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage).GetString($Bytes, 0, $Upto)
+                    $Next = $Offset + $Upto
+                }
+            }
+            $More = $Stream.Length -gt $Next
+        } finally { $Stream.Close() }
+    } else { $More = $false }
+    $Running = "$((Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue).State)" -in 'Running', 'Queued'
+    @{ Text = $Text; Offset = $Next; More = $More; Done = $Done; Code = $(if ($Done) { "$(Get-Content -LiteralPath $ExitFile -TotalCount 1)".Trim() } else { '' }); Running = $Running }
+}
+# Stops the run there: the script and what it started (SFC, DISM...), then the task and the script copy.
+$StopThere = {
+    param($Dir, $Task)
+    foreach ($P in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='cmd.exe' OR Name='powershell.exe'" | Where-Object { "$($_.CommandLine)" -like "*$Dir*" })) {
+        & taskkill.exe /PID $P.ProcessId /T /F 2>&1 | Out-Null
+    }
+    Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $Dir 'Windows-Fix-Up.ps1') -Force -ErrorAction SilentlyContinue
+}
+
+$Offset = [long]0
+$Lost = $null
+$Stopped = $false
+$Idle = 0
+$Code = $null
+while ($true) {
+    try {
+        if ($State.Stop -and -not $Stopped) {
+            & $Say "Stopping Windows Fix-Up on $Name..."
+            Invoke-Command -Session $Session -ScriptBlock $StopThere -ArgumentList $Dir, $Task -ErrorAction Stop
+            $Stopped = $true
+        }
+        $Now = Invoke-Command -Session $Session -ScriptBlock $Read -ArgumentList $Dir, $Task, $Offset -ErrorAction Stop
+        if ($Lost) { & $Say "Connected to $Name again."; $Lost = $null }
+        if ($Now.Text) { foreach ($Line in ($Now.Text -replace "`r", '' -replace "`n$", '' -split "`n")) { $Queue.Enqueue($Line) } }
+        $Offset = [long]$Now.Offset
+        if ($Now.More) { continue }
+        if ($Now.Done) { $Code = 0; [void][int]::TryParse("$($Now.Code)", [ref]$Code); break }
+        if ($Stopped) { $Code = -1; break }
+        # Not running and no exit code: it was ended there (a restart, or someone stopped it). Twice, to be sure.
+        if (-not $Now.Running) { if (++$Idle -ge 3) { & $Say "Windows Fix-Up stopped running on $Name before it finished."; $Code = -1; break } } else { $Idle = 0 }
+    } catch {
+        if (-not $Lost) { $Lost = [Diagnostics.Stopwatch]::StartNew(); & $Say "Lost the connection to $Name. The repairs keep running there; connecting again..." }
+        if ($Lost.Elapsed.TotalMinutes -ge 30) {
+            $State.Reason = 'Lost'; $State.Message = "$($_.Exception.Message)"
+            & $Say "Could not connect to $Name again for 30 minutes. The repairs may still be running there; the log is in $Dir."
+            $Code = -1
+            break
+        }
+        Start-Sleep -Seconds 10
+        $Again = Open-FixUpSession $Open
+        if ($Again.Session) { try { $Session.Runspace.Dispose() } catch { }; $Session = $Again.Session }
+        continue
+    }
+    Start-Sleep -Milliseconds 1000
+}
+# The log file, copied here: the repairs' own log (the transcript), named after the computer.
+if (-not $Lost) {
+    try {
+        $Log = Invoke-Command -Session $Session -ArgumentList $Dir -ErrorAction Stop -ScriptBlock { param($Dir) @(Get-ChildItem -LiteralPath $Dir -Filter 'Windows-Fix-Up_*.log' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName })[-1] }
+        if ($Log) {
+            [void](New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction Stop)
+            $Here = Join-Path $LogDir "$($Name -replace '[^\w.-]', '_')_$(Split-Path $Log -Leaf)"
+            Copy-Item -FromSession $Session -LiteralPath $Log -Destination $Here -ErrorAction Stop
+            $State.LogCopy = $Here
+        }
+    } catch { & $Say "The log could not be copied here: $($_.Exception.Message). It is on $Name in $Dir." }
+}
+try { $Session.Runspace.Dispose() } catch { }
+& $End $Code
+'@
+
 #region ======================= Shared by the GUI and the console view =======================
 # --- Friendly descriptions for the script's switches ---
 $OptionInfo = @{
@@ -408,10 +663,11 @@ $OptionInfo = @{
                                Detail = 'Resets the Windows Update components. Use this when updates fail or get stuck.' }
     UpdateAllWinGet       = @{ Group = 'Updates'; Label = 'Update installed apps'
                                Detail = 'Silently upgrades every app that the Windows Package Manager (winget) can update.' }
-    ResetNetwork          = @{ Group = 'Network'; Label = 'Reset network settings'
+    # NotRemote: not offered for another computer (it would cut off the connection to it).
+    ResetNetwork          = @{ Group = 'Network'; Label = 'Reset network settings'; NotRemote = $true
                                Detail = 'Resets Winsock and TCP/IP, flushes DNS and renews the IP address. Try this for internet problems.'
                                Caution = 'The internet connection drops for a moment.' }
-    CleanupNetworking     = @{ Group = 'Network'; Label = 'Remove and reinstall all network adapters'
+    CleanupNetworking     = @{ Group = 'Network'; Label = 'Remove and reinstall all network adapters'; NotRemote = $true
                                Detail = 'Deep network cleanup (netcfg -d). Windows reinstalls the adapters when it restarts.'
                                Caution = 'Forces a restart. Static IPs, VPN adapters and custom network settings are lost.' }
     DisableHibernation    = @{ Group = 'Power'; Label = 'Turn off hibernation and Fast Startup'
@@ -586,7 +842,7 @@ function Get-PlannedSteps([string[]]$On) {
     return $Planned
 }
 #endregion
-# -ComputerName: System details for another computer. This computer's own name (or localhost) means this one.
+# -ComputerName: another computer. This computer's own name (or localhost) means this one.
 if ($ComputerName -and $ComputerName.Trim() -notin '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) {
     $ComputerName = $ComputerName.Trim()
     # A computer name, a full DNS name or an IP address: it goes on the command line of the copy with administrator rights.
@@ -594,13 +850,11 @@ if ($ComputerName -and $ComputerName.Trim() -notin '.', 'localhost', '127.0.0.1'
         Write-Host "Not a computer name: $ComputerName" -ForegroundColor Red
         exit 1
     }
-    $DetailsOnly = $true
 } else { $ComputerName = '' }
-# No switches (other than -UseWindowsPowerShell, -Details and -ComputerName): open the GUI. Any other switch: run the repairs in the console.
-$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly', 'ComputerName' }).Count -eq 0
-# Repairs run only on this computer: -ComputerName with repair switches would repair this one instead.
-if ($ComputerName -and -not $GuiMode) {
-    Write-Host '-ComputerName opens System details for another computer in a window. It works only alone, or with -Details or -UseWindowsPowerShell: repairs run only on this computer.' -ForegroundColor Red
+# No switches (other than -UseWindowsPowerShell, -Details, -ComputerName and -Credential): open the GUI. Any other switch: run the repairs in the console.
+$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly', 'ComputerName', 'Credential' }).Count -eq 0
+if ($ComputerName -and $Cli) {
+    Write-Host '-ComputerName does not work with -Cli: give the repair switches (or -All) on the command line instead, or leave both out to choose in the window.' -ForegroundColor Red
     exit 1
 }
 
@@ -1435,15 +1689,16 @@ foreach ($Param in $ScriptAst.ParamBlock.Parameters) {
     }
     if ([string]::IsNullOrWhiteSpace($Help)) { continue } # Unattended, All, SkipInteractive have no HelpMessage
     $Info = $OptionInfo[$Name]
-    if ($Info.OnlyIf -and -not (Test-OrgComponent $Info.OnlyIf)) { continue } # (not installed here)
     if (-not $Info) { $Info = @{ Group = 'Other'; Label = $Name; Detail = $Help } }
+    # Available: offered for the computer being repaired (see Update-OptionAvailability); the others are hidden.
     $Options += [PSCustomObject]@{
-        Name    = $Name
-        Help    = $Help
-        Group   = $Info.Group
-        Label   = $Info.Label
-        Detail  = $Info.Detail
-        Caution = $Info.Caution
+        Name      = $Name
+        Help      = $Help
+        Group     = $Info.Group
+        Label     = $Info.Label
+        Detail    = $Info.Detail
+        Caution   = $Info.Caution
+        Available = (Test-OptionFits $Name)
     }
 }
 if (-not $Options) {
@@ -1525,6 +1780,8 @@ if (-not $Options) {
           </Border>
           <DockPanel Margin="0,8,0,0">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+              <Button x:Name="TargetButton" Content="Other computer..." Padding="12,5" MinWidth="0"
+                      ToolTip="Repair another computer on your network, over PowerShell remoting"/>
               <Button x:Name="HistoryButton" Content="Previous runs" Padding="12,5" MinWidth="0" Visibility="Collapsed"
                       ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"/>
               <Button x:Name="PickStepsButton" Content="Choose steps" Padding="12,5" MinWidth="0"
@@ -1823,10 +2080,118 @@ function Update-SystemSummary {
     }
 }
 $Window.Add_ContentRendered({
-    # Background priority: after the first frame is on screen.
-    [void]$Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{ try { Update-SystemSummary } catch { } })
+    # Background priority: after the first frame is on screen. -ComputerName: then that computer is connected to.
+    [void]$Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{
+        try { Update-SystemSummary } catch { }
+        if ($ComputerName) {
+            $First = @{ Name = $ComputerName; Credential = $Credential }
+            $script:ComputerName = '' # (from here on, the computer chosen in the window counts)
+            Start-RemoteProbe $First
+        }
+    })
     Start-UpdateCheck
 })
+
+# --- Another computer: repairs over PowerShell remoting ---
+# "Other computer..." (or -ComputerName) connects to it and reads what the window shows about it ($RemoteProbeScript),
+# in the background. Then the window repairs that computer: the line at the top and its warnings are about it, the
+# optional fixes are those that fit it, and Start runs the repairs there ($RemoteFixUpScript). $script:Remote: Name,
+# Credential and Info (what the probe read), or $null for this computer.
+$script:Remote = $null
+$script:RemoteRun = $null
+function Set-FixUpTarget($Remote) {
+    $script:Remote = $Remote
+    $Ui.WarningsPanel.Visibility = 'Collapsed'
+    $Ui.WarningsText.Text = ''
+    if (-not $Remote) {
+        $Ui.StartButton.Content = 'Start Fix-Up'
+        $Ui.RestartDetail.Text = 'A 60-second countdown that you can cancel.'
+        $Ui.TargetButton.ToolTip = 'Repair another computer on your network, over PowerShell remoting'
+        if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
+        try { Update-SystemSummary } catch { }
+    } else {
+        $Info = $Remote.Info
+        $Name = $Info.Computer
+        $FreeText = if ($Info.Free) { '{0:N1} GB free on {1}' -f ($Info.Free / 1GB), $Info.Drive } else { '' }
+        $Ui.SystemInfo.Text = "$Name (over the network)  |  $("$($Info.Caption)" -replace '^Microsoft\s+', '') (build $($Info.Build))  |  $FreeText"
+        $Ui.SystemInfo.ToolTip = "Repairs run on $Name, which Windows Fix-Up reaches over PowerShell remoting as $(if ($Remote.Credential) { $Remote.Credential.UserName } else { 'you' })."
+        $Ui.StartButton.Content = "Start Fix-Up on $Name"
+        $Ui.RestartDetail.Text = "Restarts $Name after a 60-second countdown that you can cancel here."
+        $Ui.TargetButton.ToolTip = "Repair this computer again, or another one"
+        # Previous runs are this computer's; the logs of the other one's runs are copied to the Remote-logs folder.
+        $Ui.HistoryButton.Visibility = 'Collapsed'
+        $Warnings = @()
+        if ($Info.SafeMode) { $Warnings += "$Name is in Safe Mode. Some repairs may not work until it restarts normally." }
+        if ($Info.Battery) { $Warnings += "$Name is running on battery. Plug it in before starting." }
+        if ([int]$Info.Build -lt 10240) { $Warnings += 'Windows Fix-Up is designed for Windows 10 and newer and will refuse to run on that computer.' }
+        if (@($Info.Pending).Count) { $Warnings += "Windows is waiting to restart $Name to finish installing something ($(@($Info.Pending) -join ', ')). Restart it first, or some repairs may fail." }
+        if ($Info.Free -and $Info.Free -lt 10GB) { $Warnings += "Only $FreeText. Repairs and updates need about 10 GB: switch on 'Clean up junk files'." }
+        if ($Warnings) { $Ui.WarningsText.Text = ($Warnings -join "`n"); $Ui.WarningsPanel.Visibility = 'Visible' }
+    }
+    Update-OptionAvailability
+}
+
+# Connects to $Target (Name, Credential) in the background; the buttons wait meanwhile. Connected: the window repairs it.
+# Not: what went wrong is shown, with the chance to change the name or the account.
+function Start-RemoteProbe($Target) {
+    $Before = $Ui.SystemInfo.Text
+    foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton') { $Ui[$Name].IsEnabled = $false }
+    $Ui.SystemInfo.Text = "Connecting to $($Target.Name)..."
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [PowerShell]::Create()
+    $Shell.Runspace = $Runspace
+    [void]$Shell.AddScript($RemoteProbeScript).AddArgument((Get-RemoteConnection $Target)).AddArgument($RemoteOpenFunction).AddArgument((Get-RemoteHelperText))
+    $script:Probe = @{ Shell = $Shell; Runspace = $Runspace; Handle = $Shell.BeginInvoke(); Target = $Target; Before = $Before }
+    $script:ProbeTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:ProbeTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+    $script:ProbeTimer.Add_Tick({
+        $P = $script:Probe
+        if (-not $P.Handle.IsCompleted) { return }
+        $script:ProbeTimer.Stop()
+        $Result = $null
+        try { $Result = @($P.Shell.EndInvoke($P.Handle))[0] } catch { $Result = @{ Failed = $true; Reason = 'Other'; Message = "$($_.Exception.Message)" } }
+        try { $P.Shell.Dispose(); $P.Runspace.Dispose() } catch { }
+        foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton') { $Ui[$Name].IsEnabled = $true }
+        if ($Result -and $Result.Info) {
+            Set-FixUpTarget @{ Name = $P.Target.Name; Credential = $P.Target.Credential; Info = $Result.Info }
+            return
+        }
+        $Ui.SystemInfo.Text = $P.Before
+        if (-not $Result) { $Result = @{ Reason = 'Other'; Message = 'No answer.' } }
+        $script:ProbeFailure = @{ Why = (Get-RemoteFailureText $Result $P.Target.Name); Target = $P.Target }
+        # Asked again with what went wrong, once this tick is over (the dialog waits for an answer).
+        [void]$Window.Dispatcher.BeginInvoke([action] { Select-FixUpTarget $script:ProbeFailure.Why $script:ProbeFailure.Target })
+    })
+    $script:ProbeTimer.Start()
+}
+
+# "Other computer...": which computer to repair. $Failure and $Tried: why connecting to $Tried failed.
+function Select-FixUpTarget($Failure = $null, $Tried = $null) {
+    $Shown = if ($Tried) { $Tried } else { $script:Remote }
+    $Choice = Read-RemoteTarget -Owner $Window -Target $Shown -Failure $Failure -Local:([bool]$script:Remote) -Heading 'Repair another computer' `
+        -Intro 'Windows Fix-Up can repair another computer on your network, over PowerShell remoting. It runs there as a scheduled task with full rights, so it keeps going if the connection drops, and copies its log back here when it ends. It takes an administrator account of that computer: your own works if both are in the same domain.'
+    if (-not $Choice) { return }
+    if ($Choice.Choice -eq 'Local') { Set-FixUpTarget $null; return }
+    Start-RemoteProbe $Choice.Target
+}
+$Ui.TargetButton.Add_Click({ Select-FixUpTarget })
+
+# Restarts the other computer (in 5 seconds there, with a message to whoever is signed in). Returns whether it worked.
+function Invoke-RemoteRestart {
+    $Name = $script:Remote.Name
+    $Window.Cursor = [System.Windows.Input.Cursors]::Wait
+    try {
+        $Try = Open-FixUpSession (Get-RemoteConnection $script:Remote)
+        if (-not $Try.Session) { throw (Get-RemoteFailureText $Try $Name).Title }
+        try { Invoke-Command -Session $Try.Session -ErrorAction Stop -ScriptBlock { & shutdown.exe /r /t 5 /c 'Restarting to finish Windows Fix-Up...' 2>&1 } | Out-Null }
+        finally { try { $Try.Session.Runspace.Dispose() } catch { } }
+        return $true
+    } catch {
+        Show-Message "Could not restart ${Name}: $($_.Exception.Message)" -Icon Error -Title "Could not restart $Name" | Out-Null
+        return $false
+    } finally { $Window.ClearValue([System.Windows.FrameworkElement]::CursorProperty) }
+}
 
 # --- Update notice ---
 # Once the window is up, GitHub is asked for the latest release (in the background, 15 seconds at most). If it is newer
@@ -1933,7 +2298,19 @@ foreach ($Group in $GroupOrder) {
 }
 
 function Get-SelectedOptions {
-    return @($CheckBoxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag })
+    return @($CheckBoxes | Where-Object { $_.IsChecked -and $_.Tag.Available } | ForEach-Object { $_.Tag })
+}
+
+# Which optional fixes fit the computer being repaired (this one, or $script:Remote): the others are switched off and
+# hidden, with their group headings when none of a group's fixes is left.
+function Update-OptionAvailability {
+    $Info = if ($script:Remote) { $script:Remote.Info } else { $null }
+    foreach ($Cb in $CheckBoxes) {
+        $Cb.Tag.Available = Test-OptionFits $Cb.Tag.Name $Info
+        if (-not $Cb.Tag.Available) { $Cb.IsChecked = $false }
+    }
+    Update-OptionFilter
+    Update-RestartState
 }
 
 # Search: true when every word typed is somewhere in the text (any order, any case). "-ResetNetwork" finds the switch.
@@ -1956,7 +2333,7 @@ function Update-OptionFilter {
     foreach ($Child in @($Ui.OptionsPanel.Children)) {
         if ($Child -is [System.Windows.Controls.CheckBox]) {
             $Opt = $Child.Tag
-            $Match = Test-SearchMatch "$($Opt.Label) $($Opt.Detail) $($Opt.Caution) $($Opt.Name) $($Opt.Group)" $Query
+            $Match = $Opt.Available -and (Test-SearchMatch "$($Opt.Label) $($Opt.Detail) $($Opt.Caution) $($Opt.Name) $($Opt.Group)" $Query)
             $Child.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
             if ($Match) { $Shown++; $HeaderUsed = $true }
         } elseif ($Child -ne $OptionNoMatch) {
@@ -1974,7 +2351,7 @@ $Ui.OptionSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and
 
 function Update-RestartState {
     $Selected = @(Get-SelectedOptions)
-    $Ui.SelectedCount.Text = "$($Selected.Count) of $($CheckBoxes.Count) on"
+    $Ui.SelectedCount.Text = "$($Selected.Count) of $(@($CheckBoxes | Where-Object { $_.Tag.Available }).Count) on"
     $ForcesRestart = @($Selected | Where-Object { $_.Name -eq 'CleanupNetworking' }).Count -gt 0
     if ($ForcesRestart) {
         $Ui.RestartCheck.IsChecked = $true
@@ -1987,11 +2364,11 @@ function Update-RestartState {
 }
 
 $Ui.RecommendedButton.Add_Click({
-    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $RecommendedOptions -contains $Cb.Tag.Name }
+    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $Cb.Tag.Available -and $RecommendedOptions -contains $Cb.Tag.Name }
     Update-RestartState
 })
 $Ui.SelectAllButton.Add_Click({
-    foreach ($Cb in $CheckBoxes) { if (-not $OptionInfo[$Cb.Tag.Name].NotInAll) { $Cb.IsChecked = $true } }
+    foreach ($Cb in $CheckBoxes) { if ($Cb.Tag.Available -and -not $OptionInfo[$Cb.Tag.Name].NotInAll) { $Cb.IsChecked = $true } }
     Update-RestartState
 })
 $Ui.ClearButton.Add_Click({
@@ -2162,6 +2539,7 @@ function Convert-OutputLine([string]$Line) {
 }
 
 function Find-LogFile {
+    if ($script:RemoteRun) { return $script:RemoteRun.State.LogCopy } # (copied here when the run there ends)
     if ($script:LogFile -and (Test-Path -LiteralPath $script:LogFile)) { return $script:LogFile }
     $Candidate = Get-ChildItem -LiteralPath $ScriptRoot -Filter 'Windows-Fix-Up_*.log' -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -ge $script:StartTime.AddSeconds(-10) } |
@@ -2171,6 +2549,7 @@ function Find-LogFile {
 }
 
 function Stop-FixUpProcess {
+    if ($script:RemoteRun) { $script:RemoteRun.State.Stop = $true; return } # (stopped there by $RemoteFixUpScript)
     if ($script:Proc -and -not $script:Proc.HasExited) {
         # Kill the whole tree so SFC/DISM/etc. started by the script stop too.
         & taskkill.exe /PID $script:Proc.Id /T /F 2>&1 | Out-Null
@@ -2189,7 +2568,8 @@ function Start-FixUp([object[]]$Picked) {
         $Summary += ($Planned | ForEach-Object { "  - $($_.Text)" }) -join "`n"
         $Cautions = @($Selected | Where-Object { $_.Caution } | ForEach-Object { "  - $($_.Caution)" })
         if ($Cautions) { $Summary += "`n`nPlease note:`n" + ($Cautions -join "`n") }
-        $Answer = Show-Message "$Summary`n`nSome steps take a long time (SFC and DISM can take an hour). Save your work first." -Buttons YesNo -Icon Question -Title 'Run the chosen steps?' -YesText 'Run' -NoText 'Not now'
+        $Where = if ($script:Remote) { " on $($script:Remote.Name)" } else { '' }
+        $Answer = Show-Message "$Summary`n`nSome steps take a long time (SFC and DISM can take an hour). Save your work first." -Buttons YesNo -Icon Question -Title "Run the chosen steps$($Where)?" -YesText 'Run' -NoText 'Not now'
         if ($Answer -ne 'Yes') { return }
         $Switches += 'OnlySteps'
         $OnlyValue = ($Planned | ForEach-Object { $_.Line }) -join ','
@@ -2208,7 +2588,9 @@ function Start-FixUp([object[]]$Picked) {
         if ($NoRestorePoint) { $Cautions += "  - $RestorePointCaution" }
         $CautionText = if ($Cautions) { "`n`nPlease note:`n" + ($Cautions -join "`n") } else { '' }
         $StepCountText = if ($Planned.Count) { "That is $($Planned.Count) steps, which " } else { 'This ' }
-        $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. Save your work and close other programs first." -Buttons YesNo -Icon Question -Title 'Start the repairs?' -YesText 'Start' -NoText 'Not now'
+        $Where = if ($script:Remote) { " on $($script:Remote.Name)" } else { '' }
+        $Save = if ($script:Remote) { "Whoever uses $($script:Remote.Name) should save their work and close other programs first." } else { 'Save your work and close other programs first.' }
+        $Answer = Show-Message "$Summary$CautionText`n`n$($StepCountText)can take several hours. $Save" -Buttons YesNo -Icon Question -Title "Start the repairs$($Where)?" -YesText 'Start' -NoText 'Not now'
         if ($Answer -ne 'Yes') { return }
         $WantRestart = [bool]$Ui.RestartCheck.IsChecked
         $script:PickedRun = $false
@@ -2226,6 +2608,20 @@ function Start-FixUp([object[]]$Picked) {
     $ArgList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$MainScript`"", '-Unattended', '-SkipInteractive')
     $ArgList += $Switches | ForEach-Object { if ($_ -eq 'OnlySteps') { "-OnlySteps $OnlyValue" } else { "-$_" } }
 
+    if ($script:Remote) {
+        # On the other computer: $RemoteFixUpScript copies this file there and runs it, and its output comes into the
+        # queue as a local run's would. Its runspace is the reader that the poll waits for.
+        $State = [hashtable]::Synchronized(@{ Stop = $false; Exited = $false; ExitCode = $null })
+        $Runspace = [runspacefactory]::CreateRunspace()
+        $Runspace.Open()
+        $Shell = [PowerShell]::Create()
+        $Shell.Runspace = $Runspace
+        [void]$Shell.AddScript($RemoteFixUpScript).AddArgument($script:Queue).AddArgument($State).AddArgument((Get-RemoteConnection $script:Remote)).AddArgument($RemoteOpenFunction).AddArgument($MainScript).AddArgument((@($ArgList | Select-Object -Skip 7) -join ' ')).AddArgument((Join-Path $ScriptRoot 'Remote-logs'))
+        $script:RemoteRun = @{ State = $State; Name = $script:Remote.Name }
+        $script:Proc = $null
+        $script:Readers = @([PSCustomObject]@{ Shell = $Shell; Runspace = $Runspace; Handle = $Shell.BeginInvoke() })
+        $Started = "Started $($script:StartTime.ToString('g')) on $($script:Remote.Name)"
+    } else {
     # Run the fix-up script in the same PowerShell as this window (7 if installed, otherwise 5.1).
     $Psi = New-Object System.Diagnostics.ProcessStartInfo
     $Psi.FileName = $CurrentExe
@@ -2250,6 +2646,8 @@ function Start-FixUp([object[]]$Picked) {
         return
     }
     $script:Readers = @((Start-Reader $script:Proc.StandardOutput $script:Queue), (Start-Reader $script:Proc.StandardError $script:Queue))
+    $Started = "Started $($script:StartTime.ToString('g'))"
+    }
 
     [void][FixUpGui.Native]::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED)
 
@@ -2260,8 +2658,8 @@ function Start-FixUp([object[]]$Picked) {
     $Ui.StopButton.Visibility = 'Visible'
     $Ui.OpenLogButton.Visibility = 'Visible'
     $Ui.RunDetailsButton.Visibility = 'Visible'
-    $Ui.LogBox.AppendText("Started $($script:StartTime.ToString('g')) with: $($ArgList[5..($ArgList.Count - 1)] -join ' ')`r`n`r`n")
-    $Window.Title = 'Windows Fix-Up - Running'
+    $Ui.LogBox.AppendText("$Started with: $($ArgList[5..($ArgList.Count - 1)] -join ' ')`r`n`r`n")
+    $Window.Title = if ($script:Remote) { "Windows Fix-Up - Running on $($script:Remote.Name)" } else { 'Windows Fix-Up - Running' }
     $PollTimer.Start()
 }
 
@@ -2322,6 +2720,11 @@ function Complete-FixUp {
     }
 
     Show-Summary
+    $Run = $script:RemoteRun
+    $ExitCode = if ($Run) { $Run.State.ExitCode } else { $script:Proc.ExitCode }
+    $On = if ($Run) { " on $($Run.Name)" } else { '' }
+    $Machine = if ($Run) { $Run.Name } else { 'the computer' }
+    if ($Run -and $Run.State.LogCopy) { $script:LogFile = $Run.State.LogCopy }
     if ($script:SawCompleted) {
         $NeedsAttention = @($script:SummaryItems | Where-Object { $_.Level -eq 'Problem' -or $_.Level -eq 'Warning' }).Count
         if ($NeedsAttention) {
@@ -2332,19 +2735,32 @@ function Complete-FixUp {
             $script:FinishedTitle = 'Windows Fix-Up finished.'
         }
         $Ui.StatusTitle.Text = $script:FinishedTitle
-        $Ui.StatusDetail.Text = if (@($script:SummaryItems | Where-Object { $_.Text -match 'CHKDSK' }).Count) { 'Restart the computer to finish the repairs (the disk check runs during the restart).' } elseif ($script:PickedRun) { 'The chosen steps are done.' } else { 'Restart the computer to finish the repairs.' }
+        $Ui.StatusDetail.Text = if (@($script:SummaryItems | Where-Object { $_.Text -match 'CHKDSK' }).Count) { "Restart $Machine to finish the repairs (the disk check runs during the restart)." } elseif ($script:PickedRun) { "The chosen steps are done$On." } else { "Restart $Machine to finish the repairs." }
+        if ($Run) { $Ui.StatusDetail.Text += $(if ($Run.State.LogCopy) { " Its log is copied here: $($Run.State.LogCopy)" } else { " Its log is on $($Run.Name), in $($Run.State.Dir)." }) }
         $Ui.RestartNowButton.Visibility = 'Visible'
-        $Window.Title = 'Windows Fix-Up - Finished'
+        $Window.Title = "Windows Fix-Up - Finished$On"
         if ($script:WantRestart) { Start-RestartCountdown }
     } elseif ($script:UserStopped) {
         Set-StatusLook -Glyph ([char]0xE71A) -Color '#6B7280' -Background '#F1F2F4'
         $Ui.StatusTitle.Text = 'Stopped.'
-        $Ui.StatusDetail.Text = 'Windows Fix-Up was stopped before it finished. You can run it again at any time.'
+        $Ui.StatusDetail.Text = "Windows Fix-Up was stopped$On before it finished. You can run it again at any time."
         $Window.Title = 'Windows Fix-Up - Stopped'
+    } elseif ($Run -and $Run.State.Reason) {
+        # Could not start there, or the connection stayed lost.
+        Set-StatusLook -Glyph ([char]0xE783) -Color '#B42318' -Background '#FEE4E2' -Card '#FFF8F7'
+        $Why = Get-RemoteFailureText @{ Reason = $Run.State.Reason; Message = $Run.State.Message } $Run.Name
+        if ($Run.State.Reason -eq 'Lost') {
+            $Ui.StatusTitle.Text = "Lost the connection to $($Run.Name)."
+            $Ui.StatusDetail.Text = "The repairs may still be running there. When they end, their log is on $($Run.Name), in $($Run.State.Dir)."
+        } else {
+            $Ui.StatusTitle.Text = "Could not start Windows Fix-Up on $($Run.Name)."
+            $Ui.StatusDetail.Text = "$($Why.Title). $($Run.State.Message)"
+        }
+        $Window.Title = 'Windows Fix-Up - Ended'
     } else {
         Set-StatusLook -Glyph ([char]0xE783) -Color '#B42318' -Background '#FEE4E2' -Card '#FFF8F7'
-        $Ui.StatusTitle.Text = 'Windows Fix-Up ended unexpectedly.'
-        $Ui.StatusDetail.Text = "Exit code $($script:Proc.ExitCode). Check the log below or open the log file for details."
+        $Ui.StatusTitle.Text = "Windows Fix-Up ended unexpectedly$On."
+        $Ui.StatusDetail.Text = "Exit code $ExitCode. Check the log below or open the log file for details."
         $Window.Title = 'Windows Fix-Up - Ended'
     }
 }
@@ -2353,6 +2769,7 @@ function Complete-FixUp {
 function Reset-RunView {
     Stop-RestartCountdown
     $script:Proc = $null
+    $script:RemoteRun = $null
     $script:Readers = @()
     $Line = $null; while ($script:Queue.TryDequeue([ref]$Line)) { }
     foreach ($Name in 'SawCompleted', 'UserStopped', 'LastLineBlank', 'Finished', 'InInventory', 'PickedRun') { Set-Variable -Scope Script -Name $Name -Value $false }
@@ -2366,7 +2783,7 @@ function Reset-RunView {
     $Ui.RunHint.Visibility = 'Visible'
     foreach ($Name in 'RunView', 'StopButton', 'OpenLogButton', 'RunDetailsButton', 'BackButton', 'CloseButton', 'RestartNowButton') { $Ui[$Name].Visibility = 'Collapsed' }
     foreach ($Name in 'SetupView', 'SetupButtons', 'StartButton') { $Ui[$Name].Visibility = 'Visible' }
-    if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
+    if (-not $script:Remote -and (Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
     $Window.Title = 'Windows Fix-Up'
     Update-WindowDensity
 }
@@ -2386,6 +2803,15 @@ function Stop-RestartCountdown {
 
 function Invoke-Restart {
     $RestartTimer.Stop()
+    if ($script:RemoteRun) {
+        # The other computer restarts; this window stays.
+        $Ui.CancelRestartButton.Visibility = 'Collapsed'
+        if (Invoke-RemoteRestart) {
+            $Ui.StatusTitle.Text = "$($script:RemoteRun.Name) is restarting."
+            $Ui.RestartNowButton.Visibility = 'Collapsed'
+        } else { $Ui.StatusTitle.Text = $script:FinishedTitle }
+        return
+    }
     & shutdown.exe /r /t 5 /c 'Restarting to finish Windows Fix-Up...'
     $Window.Close()
 }
@@ -2411,7 +2837,8 @@ $PollTimer.Add_Tick({
     $Ui.ElapsedText.Text = 'Elapsed {0:hh\:mm\:ss}' -f ((Get-Date) - $script:StartTime)
 
     $ReadersDone = @($script:Readers | Where-Object { -not $_.Handle.IsCompleted }).Count -eq 0
-    if ($script:Proc.HasExited -and $ReadersDone -and $script:Queue.IsEmpty) {
+    $Exited = if ($script:RemoteRun) { $script:RemoteRun.State.Exited } else { $script:Proc.HasExited }
+    if ($Exited -and $ReadersDone -and $script:Queue.IsEmpty) {
         Complete-FixUp
     }
 })
@@ -2429,7 +2856,8 @@ $RestartTimer.Add_Tick({
 
 $Ui.StartButton.Add_Click({ Start-FixUp })
 $Ui.StopButton.Add_Click({
-    $Answer = Show-Message 'The current step will be interrupted. It is safe to run Windows Fix-Up again later.' -Buttons YesNo -Icon Warning -Title 'Stop Windows Fix-Up now?' -YesText 'Stop' -NoText 'Keep running'
+    $On = if ($script:RemoteRun) { " on $($script:RemoteRun.Name)" } else { '' }
+    $Answer = Show-Message "The current step$On will be interrupted. It is safe to run Windows Fix-Up again later." -Buttons YesNo -Icon Warning -Title "Stop Windows Fix-Up$On now?" -YesText 'Stop' -NoText 'Keep running'
     if ($Answer -eq 'Yes') {
         $script:UserStopped = $true
         $Ui.StatusTitle.Text = 'Stopping...'
@@ -2440,6 +2868,8 @@ $Ui.OpenLogButton.Add_Click({
     $Path = Find-LogFile
     if ($Path) {
         Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$Path`""
+    } elseif ($script:RemoteRun) {
+        Show-Message "The log is on $($script:RemoteRun.Name), in $(if ($script:RemoteRun.State.Dir) { $script:RemoteRun.State.Dir } else { 'a folder of Program Files\Windows-Fix-Up\Remote' }). It is copied here, to $(Join-Path $ScriptRoot 'Remote-logs'), when the repairs end." -Title 'The log is on the other computer' | Out-Null
     } else {
         Show-Message "Logs are saved in:`n$ScriptRoot" -Title 'No log file yet' | Out-Null
     }
@@ -5263,7 +5693,7 @@ function Get-StepCatalog {
     $Catalog = @($Base | ForEach-Object { [PSCustomObject]@{ Step = $_; Option = $null } })
     $Seen = @{}
     foreach ($Step in $Base) { $Seen[$Step.Line] = $true }
-    foreach ($Opt in $Options) {
+    foreach ($Opt in @($Options | Where-Object { $_.Available })) {
         foreach ($Step in @(Get-PlannedSteps @($Opt.Name, 'Unattended', 'SkipInteractive'))) {
             if ($Seen.ContainsKey($Step.Line)) { continue }
             $Seen[$Step.Line] = $true
@@ -5740,7 +6170,7 @@ function Show-SystemDetails {
     # Target: the other computer the details are read from ($null: this one), with Name and maybe Credential.
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
-        Target = $(if ($ComputerName) { @{ Name = $ComputerName } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
+        Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
     foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
@@ -5833,35 +6263,17 @@ try {
 }
 '@
 
-# $RemoteDetailScript runs in a runspace on this computer. It first looks up the name and knocks on the remoting port,
-# to tell "no such computer" from "remoting is off", then opens a session ($Open: New-PSSession's parameters) and runs
-# the wrapper in it. Ends with Done, or with Failed (Reason: Name, Port, Trust, Access, Password, Lost or Other; Got:
+# $RemoteDetailScript runs in a runspace on this computer. It opens a session (Open-FixUpSession, from $OpenFunction)
+# and runs the wrapper in it. Ends with Done, or with Failed (Reason: Name, Port, Trust, Access, Password, Lost or Other; Got:
 # how many items came before; see Get-RemoteFailureText).
 $RemoteDetailScript = @'
-param($Queue, $Collector, $Wrapper, $Open)
+param($Queue, $Collector, $Wrapper, $Open, $OpenFunction)
+. ([scriptblock]::Create($OpenFunction))
 $Got = 0
 $Fail = { param([string]$Reason, [string]$Message) $Queue.Enqueue(@{ Kind = 'Failed'; Reason = $Reason; Message = $Message.Trim(); Got = $Got }) }
-$Name = $Open.ComputerName
-if ($Name) {
-    try { [void][System.Net.Dns]::GetHostAddresses($Name) } catch { & $Fail 'Name' $_.Exception.InnerException.Message; return }
-    $Port = if ($Open.UseSSL) { 5986 } else { 5985 }
-    $Tcp = New-Object System.Net.Sockets.TcpClient
-    try {
-        $Knock = $Tcp.BeginConnect($Name, $Port, $null, $null)
-        if (-not $Knock.AsyncWaitHandle.WaitOne(5000) -or -not $Tcp.Connected) { & $Fail 'Port' "No answer on port $Port."; return }
-    } catch { & $Fail 'Port' $_.Exception.Message; return } finally { $Tcp.Close() }
-}
-try { $Session = New-PSSession @Open -ErrorAction Stop }
-catch {
-    $E = $_.Exception
-    $Code = 0
-    if ($E.PSObject.Properties['ErrorCode']) { $Code = [long]$E.ErrorCode }
-    $Text = "$($E.Message)"
-    # By code where it says enough (the messages are in the language of Windows), by the message where not.
-    $Reason = if ($Text -match 'TrustedHosts') { 'Trust' } elseif ($Code -in 1326, 1327, 1330, 1331, 1909) { 'Password' } elseif ($Code -eq 5) { 'Access' } elseif ($Code -eq 53) { 'Port' } else { 'Other' }
-    & $Fail $Reason $Text
-    return
-}
+$Try = Open-FixUpSession $Open
+if (-not $Try.Session) { & $Fail $Try.Reason $Try.Message; return }
+$Session = $Try.Session
 try {
     $Finished = $false
     Invoke-Command -Session $Session -ScriptBlock ([scriptblock]::Create($Wrapper)) -ArgumentList $Collector -ErrorAction SilentlyContinue -ErrorVariable Errors | ForEach-Object {
@@ -5877,36 +6289,6 @@ try {
     try { $Session.Runspace.Dispose() } catch { }
 }
 '@
-
-# What Windows Fix-Up connects to: New-PSSession's parameters for the computer in $script:Det.Target.
-function Get-RemoteConnection($Target) {
-    $Open = @{ ComputerName = $Target.Name; SessionOption = (New-PSSessionOption -OpenTimeout 20000 -NoMachineProfile) }
-    if ($Target.Credential) { $Open.Credential = $Target.Credential }
-    return $Open
-}
-
-# What went wrong connecting to $Name, and what to do about it, for a Failed message. Account: whether to sign in with
-# another account is the way forward.
-function Get-RemoteFailureText($Msg, [string]$Name) {
-    $Said = if ($Msg.Message) { "`r`n`r`nWindows said: $($Msg.Message)" } else { '' }
-    switch ($Msg.Reason) {
-        'Name' { @{ Title = "Can't find $Name"; Account = $false
-            Text = "No computer called $Name answers on this network. Check the spelling, or use its IP address (on that computer: Settings > Network & internet > Properties)." } }
-        'Port' { @{ Title = "$Name doesn't answer remote requests"; Account = $false
-            Text = "It may be off, asleep or on another network. Or PowerShell remoting is turned off there: it is off on Windows 10 and 11 unless an organization turned it on.`r`n`r`nTo turn it on, on $Name open PowerShell as administrator and run:`r`nEnable-PSRemoting -Force`r`n`r`nIf its network is set to Public (common at home), run this instead. It allows only computers on the same network:`r`nEnable-PSRemoting -SkipNetworkProfileCheck -Force" } }
-        'Trust' { @{ Title = "Windows won't sign in to $Name with your account"; Account = $true
-            Text = "$Name is not in the same domain as this computer, so Windows can't check that it is really $Name.`r`n`r`nSign in with an administrator account of $Name (below), and add $Name to the computers this one trusts: on this computer, open PowerShell as administrator and run:`r`nStart-Service WinRM`r`nSet-Item WSMan:\localhost\Client\TrustedHosts -Value '$Name' -Concatenate -Force" } }
-        'Access' { @{ Title = "$Name refused the account"; Account = $true
-            Text = "Reading System details there takes an administrator of $Name. Sign in with an administrator account of $Name below." } }
-        'Password' { @{ Title = 'The user name or password is wrong'; Account = $true
-            Text = "For an account of $Name itself (not of a domain), write $Name\name as the user name." } }
-        'Lost' {
-            $After = if ($Msg.Got) { "after $($Msg.Got) details" } else { 'before any details came' }
-            @{ Title = "Lost the connection to $Name"; Account = $false
-                Text = "The connection ended $After. $Name may have restarted, gone to sleep or left the network.$Said" } }
-        default { @{ Title = "Could not connect to $Name"; Account = $false; Text = "$($Msg.Message)" } }
-    }
-}
 
 # The other computer could not be read, or stopped answering: what came before stays, and the person is asked again.
 function Complete-RemoteFailure($Msg) {
@@ -5928,10 +6310,20 @@ function Complete-RemoteFailure($Msg) {
     [void]$script:Det.Window.Dispatcher.BeginInvoke([action] { Show-ConnectDialog $script:Det.Failure })
 }
 
-# "Other computer...": the computer to read and, when its own account is needed, a user name and password. Connect
-# starts the collection there; "This computer" goes back to this one. $Failure: why the last try failed (see
-# Get-RemoteFailureText), shown above the buttons.
+# System details' "Other computer...": Connect starts the collection there; "This computer" goes back to this one.
+# $Failure: why the last try failed (see Get-RemoteFailureText).
 function Show-ConnectDialog($Failure = $null) {
+    $Choice = Read-RemoteTarget -Owner $script:Det.Window -Target $script:Det.Target -Failure $Failure -Local:([bool]$script:Det.Target) -Heading 'Look at another computer' `
+        -Intro 'System details can read another computer on your network, over PowerShell remoting. Nothing is changed or left there. It takes an administrator account of that computer: your own works if both are in the same domain.'
+    if (-not $Choice) { return }
+    $script:Det.Target = $Choice.Target # ($null: this computer)
+    Start-DetailCollection
+}
+
+# Asks for another computer: its name and, when its own account is needed, a user name and password. $Target: the one
+# to show (Name, Credential); $Failure: why the last try failed (see Get-RemoteFailureText), shown above the buttons;
+# -Local: offers "This computer". Returns $null (Cancel), Choice Local, or Choice Go with Target (Name, Credential).
+function Read-RemoteTarget($Owner, $Target, $Failure, [switch]$Local, [string]$Heading, [string]$Intro) {
     [xml]$ConnectXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -5940,9 +6332,8 @@ function Show-ConnectDialog($Failure = $null) {
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="20,16,20,16">
     <StackPanel>
-      <TextBlock Text="Look at another computer" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold"/>
-      <TextBlock Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"
-                 Text="System details can read another computer on your network, over PowerShell remoting. Nothing is changed or left there. It takes an administrator account of that computer: your own works if both are in the same domain."/>
+      <TextBlock x:Name="ConnectHeading" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold"/>
+      <TextBlock x:Name="ConnectIntro" Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"/>
       <TextBlock Text="Computer name or IP address" Margin="0,14,0,4"/>
       <TextBox x:Name="ConnectName" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
       <CheckBox x:Name="ConnectOther" Content="Sign in with another account" Margin="0,12,0,0"/>
@@ -5966,7 +6357,7 @@ function Show-ConnectDialog($Failure = $null) {
       </Border>
       <DockPanel Margin="0,16,0,0" LastChildFill="False">
         <Button x:Name="ConnectLocal" DockPanel.Dock="Left" Content="This computer" Visibility="Collapsed" Margin="0"
-                ToolTip="Show the details of the computer Windows Fix-Up is running on again"/>
+                ToolTip="Go back to the computer Windows Fix-Up is running on"/>
         <Button x:Name="ConnectGo" DockPanel.Dock="Right" Content="Connect" Style="{StaticResource Primary}" FontSize="13" Padding="18,6" MinWidth="96" Margin="8,0,0,0" IsDefault="True"/>
         <Button x:Name="ConnectCancel" DockPanel.Dock="Right" Content="Cancel" IsCancel="True" Margin="0"/>
       </DockPanel>
@@ -5975,14 +6366,15 @@ function Show-ConnectDialog($Failure = $null) {
 </Window>
 '@
     $Dialog = New-ThemedWindow $ConnectXaml
-    $Dialog.Owner = $script:Det.Window
-    $Dialog.Icon = $script:Det.Window.Icon
+    $Dialog.Owner = $Owner
+    $Dialog.Icon = $Owner.Icon
     $C = @{ Dialog = $Dialog; Choice = $null }
-    foreach ($Name in 'ConnectName', 'ConnectOther', 'ConnectAccount', 'ConnectUser', 'ConnectPassword', 'ConnectProblem', 'ConnectProblemTitle', 'ConnectProblemBody', 'ConnectLocal', 'ConnectGo') { $C[$Name] = $Dialog.FindName($Name) }
-    $Target = $script:Det.Target
+    foreach ($Name in 'ConnectHeading', 'ConnectIntro', 'ConnectName', 'ConnectOther', 'ConnectAccount', 'ConnectUser', 'ConnectPassword', 'ConnectProblem', 'ConnectProblemTitle', 'ConnectProblemBody', 'ConnectLocal', 'ConnectGo') { $C[$Name] = $Dialog.FindName($Name) }
+    $C.ConnectHeading.Text = $Heading
+    $C.ConnectIntro.Text = $Intro
+    if ($Local) { $C.ConnectLocal.Visibility = 'Visible' }
     if ($Target) {
         $C.ConnectName.Text = $Target.Name
-        $C.ConnectLocal.Visibility = 'Visible'
         if ($Target.Credential) { $C.ConnectOther.IsChecked = $true; $C.ConnectUser.Text = $Target.Credential.UserName }
     }
     $C.Problem = {
@@ -6054,10 +6446,10 @@ function Show-ConnectDialog($Failure = $null) {
     }.GetNewClosure())
     [void]$Dialog.ShowDialog()
 
-    if ($C.Choice -eq 'Local') { $script:Det.Target = $null; Start-DetailCollection; return }
-    if ($C.Choice -ne 'Go') { return }
+    if ($C.Choice -eq 'Local') { return @{ Choice = 'Local'; Target = $null } }
+    if ($C.Choice -ne 'Go') { return $null }
     $Name = $C.ConnectName.Text.Trim()
-    if ($Name -in '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) { $script:Det.Target = $null; Start-DetailCollection; return }
+    if ($Name -in '.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) { return @{ Choice = 'Local'; Target = $null } }
     $New = @{ Name = $Name }
     if ($C.ConnectOther.IsChecked) {
         $User = $C.ConnectUser.Text.Trim()
@@ -6065,8 +6457,7 @@ function Show-ConnectDialog($Failure = $null) {
         if ($User -notmatch '[\\@]' -and $Name -notmatch '^[\d.]+$|:') { $User = "$($Name.Split('.')[0])\$User" }
         $New.Credential = New-Object System.Management.Automation.PSCredential ($User, $C.ConnectPassword.SecurePassword)
     }
-    $script:Det.Target = $New
-    Start-DetailCollection
+    return @{ Choice = 'Go'; Target = $New }
 }
 
 # Live updates: once the details are collected, these checks run again every few seconds (the collector runs only them,
@@ -6406,7 +6797,7 @@ function Start-DetailCollection {
         $Runspace.Open()
         $Shell = [powershell]::Create()
         $Shell.Runspace = $Runspace
-        [void]$Shell.AddScript($RemoteDetailScript).AddArgument($script:Det.Queue).AddArgument((Get-DetailCollector)).AddArgument($RemoteDetailWrapper).AddArgument((Get-RemoteConnection $Target))
+        [void]$Shell.AddScript($RemoteDetailScript).AddArgument($script:Det.Queue).AddArgument((Get-DetailCollector)).AddArgument($RemoteDetailWrapper).AddArgument((Get-RemoteConnection $Target)).AddArgument($RemoteOpenFunction)
         [void]$Shell.BeginInvoke()
         $script:Det.Shells = @($Shell)
         $script:Det.Workers = 0 # (until the Hello: there it runs a few side by side)
@@ -8071,6 +8462,13 @@ $Ui.RunDetailsButton.Add_Click({ Show-SystemDetails })
 
 $Window.Add_Closing({
     param($Source, $E)
+    if ($script:RemoteRun -and -not $script:Finished -and -not $script:RemoteRun.State.Exited) {
+        # It runs on there by itself: closing only stops watching it.
+        $Run = $script:RemoteRun
+        $Where = if ($Run.State.Dir) { ", in $($Run.State.Dir)" } else { '' }
+        $Answer = Show-Message "The repairs keep running on $($Run.Name) after this window closes, and its log stays there$Where. To stop them, choose Keep watching, then Stop." -Buttons YesNo -Icon Warning -Title "Windows Fix-Up is still running on $($Run.Name)" -YesText 'Close' -NoText 'Keep watching'
+        if ($Answer -ne 'Yes') { $E.Cancel = $true; return }
+    }
     if ($script:Proc -and -not $script:Finished -and -not $script:Proc.HasExited) {
         $Answer = Show-Message 'Closing the window stops the current step. It is safe to run Windows Fix-Up again later.' -Buttons YesNo -Icon Warning -Title 'Windows Fix-Up is still running' -YesText 'Stop and close' -NoText 'Keep running'
         if ($Answer -ne 'Yes') { $E.Cancel = $true; return }
@@ -8094,6 +8492,102 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
     Write-Host "Please update your PowerShell version to proceed." -ForegroundColor Red
     Start-Sleep -Seconds 10
     exit 1
+}
+
+# -ComputerName with repair switches (or -All): they run on that computer instead (see $RemoteFixUpScript), and this
+# console shows what it prints. Nothing runs here, so this needs no administrator rights here.
+if ($ComputerName) {
+    $RemoteName = $ComputerName
+    $Target = @{ Name = $RemoteName; Credential = $Credential }
+    $Asks = -not $Unattended -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
+    Write-Host "Connecting to $RemoteName..."
+    for ($Try = 1; ; $Try++) {
+        $Probe = & ([scriptblock]::Create($RemoteProbeScript)) (Get-RemoteConnection $Target) $RemoteOpenFunction (Get-RemoteHelperText)
+        if ($Probe.Info) { break }
+        $Why = Get-RemoteFailureText $Probe $RemoteName
+        Write-Host $Why.Title -ForegroundColor Red
+        Write-Host $Why.Text
+        if (-not ($Why.Account -and $Asks -and $Try -le 3)) { exit 1 }
+        $Target.Credential = Get-Credential -Message "An administrator account of $RemoteName (for an account of that computer itself: $RemoteName\name)"
+        if (-not $Target.Credential) { exit 1 }
+    }
+    $Info = $Probe.Info
+
+    # What runs there: the optional fixes asked for (-All: all those that fit that computer), and the run's settings.
+    $Pass = @()
+    $Named = @()
+    foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
+        $Help = ($MyInvocation.MyCommand.Parameters[$Key].Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] }).HelpMessage
+        if ([string]::IsNullOrWhiteSpace($Help)) { continue }
+        $Wanted = $PSBoundParameters.ContainsKey($Key) -and [bool]$PSBoundParameters[$Key]
+        if (-not $Wanted -and -not ($All -and -not $OptionInfo[$Key].NotInAll)) { continue }
+        if (-not (Test-OptionFits $Key $Info)) {
+            if ($Wanted -and $OptionInfo[$Key].NotRemote) {
+                Write-Host "-$Key can't run on another computer: it would cut off the connection to it. Run it on $RemoteName itself." -ForegroundColor Red
+                exit 1
+            }
+            if ($Wanted) { Write-Host "Left out -${Key}: $RemoteName doesn't have $($OptionInfo[$Key].OnlyIf)." -ForegroundColor Yellow }
+            continue
+        }
+        $Pass += "-$Key"
+        $Named += $(if ($OptionInfo[$Key]) { $OptionInfo[$Key].Label } else { $Help })
+    }
+    if ($SkipRestorePoint) { $Pass += '-SkipRestorePoint' }
+    if ($OnlySteps) {
+        $Lines = @($OnlySteps -split '[,; ]+' | Where-Object { $_ -match '^\d+$' })
+        if ($Lines) { $Pass += "-OnlySteps $($Lines -join ',')" }
+    }
+
+    Write-Host "Connected to $($Info.Computer): $($Info.Caption) (build $($Info.Build)), $('{0:N1}' -f ($Info.Free / 1GB)) GB free on $($Info.Drive)."
+    if (@($Info.Pending).Count) { Write-Host "Windows is waiting to restart $RemoteName ($(@($Info.Pending) -join ', ')). Some repairs may fail until it restarts." -ForegroundColor Yellow }
+    if ($Info.Battery) { Write-Host "$RemoteName is running on battery." -ForegroundColor Yellow }
+    if ($Named) { Write-Host "Optional fixes: $($Named -join ', ')" } else { Write-Host 'Standard repairs only (no optional fixes).' }
+    if ($Asks) {
+        $Answer = Read-Host "Start the repairs on $($RemoteName)? They can take several hours. [Y/N]"
+        if ($Answer -notmatch '^(y|yes)$') { exit 0 }
+    }
+
+    $RemoteQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $State = [hashtable]::Synchronized(@{ Stop = $false; Exited = $false; ExitCode = $null })
+    $Runspace = [runspacefactory]::CreateRunspace()
+    $Runspace.Open()
+    $Shell = [PowerShell]::Create()
+    $Shell.Runspace = $Runspace
+    [void]$Shell.AddScript($RemoteFixUpScript).AddArgument($RemoteQueue).AddArgument($State).AddArgument((Get-RemoteConnection $Target)).AddArgument($RemoteOpenFunction).AddArgument($PSCommandPath).AddArgument(($Pass -join ' ')).AddArgument((Join-Path $PSScriptRoot 'Remote-logs'))
+    $Handle = $Shell.BeginInvoke()
+    # Ctrl+C asks to stop the repairs there (and waits until they have); without a console, it ends only this.
+    $Keys = $Asks
+    if ($Keys) { try { [Console]::TreatControlCAsInput = $true; Write-Host 'Press Ctrl+C to stop the repairs there.' -ForegroundColor DarkGray } catch { $Keys = $false } }
+    try {
+        $Line = $null
+        while ($true) {
+            while ($RemoteQueue.TryDequeue([ref]$Line)) { Write-Host $Line }
+            if ($Handle.IsCompleted -and $RemoteQueue.IsEmpty) { break }
+            if ($Keys -and -not $State.Stop) {
+                while ([Console]::KeyAvailable) {
+                    $Key = [Console]::ReadKey($true)
+                    if ($Key.Key -eq 'C' -and ($Key.Modifiers -band [ConsoleModifiers]::Control)) {
+                        if ((Read-Host "Stop the repairs on $($RemoteName)? [Y/N]") -match '^(y|yes)$') { $State.Stop = $true }
+                    }
+                }
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    } finally {
+        if ($Keys) { try { [Console]::TreatControlCAsInput = $false } catch { } }
+        try { $Shell.Dispose(); $Runspace.Dispose() } catch { }
+    }
+    if ($State.LogCopy) { Write-Host "The log is copied here: $($State.LogCopy)" }
+    $Code = if ($null -ne $State.ExitCode) { [int]$State.ExitCode } else { 1 }
+    if ($Code -eq 0 -and $Asks -and -not $State.Stop -and (Read-Host "Restart $RemoteName now, to finish the repairs? [Y/N]") -match '^(y|yes)$') {
+        $Again = Open-FixUpSession (Get-RemoteConnection $Target)
+        if ($Again.Session) {
+            try { Invoke-Command -Session $Again.Session -ScriptBlock { & shutdown.exe /r /t 5 /c 'Restarting to finish Windows Fix-Up...' 2>&1 } | Out-Null; Write-Host "$RemoteName is restarting." }
+            catch { Write-Host "Could not restart ${RemoteName}: $($_.Exception.Message)" -ForegroundColor Red }
+            finally { try { $Again.Session.Runspace.Dispose() } catch { } }
+        } else { Write-Host "Could not restart ${RemoteName}: $((Get-RemoteFailureText $Again $RemoteName).Title)" -ForegroundColor Red }
+    }
+    exit $Code
 }
 
 # -UseWindowsPowerShell: run this whole fix-up in Windows PowerShell 5.1 instead of PowerShell 7.
@@ -8299,7 +8793,7 @@ foreach ($Key in $MyInvocation.MyCommand.Parameters.Keys) {
     $Help = ($MyInvocation.MyCommand.Parameters[$Key].Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] }).HelpMessage
     if ([string]::IsNullOrWhiteSpace($Help)) { continue }
     $Info = $OptionInfo[$Key]
-    if ($Info.OnlyIf -and -not (Test-OrgComponent $Info.OnlyIf)) { continue } # (not installed here: not in the menu or -All)
+    if (-not (Test-OptionFits $Key)) { continue } # (not installed here: not in the menu or -All)
     if (-not $Info) { $Info = @{ Group = 'Other'; Label = $Help } }
     $MenuOptions += [PSCustomObject]@{
         Name = $Key; Order = $MenuOptions.Count; Group = $Info.Group; Label = $Info.Label; Caution = $Info.Caution; NotInAll = [bool]$Info.NotInAll
