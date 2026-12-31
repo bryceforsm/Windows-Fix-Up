@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.12'
+$ScriptVersion = '2026.12.30.13'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5823,7 +5823,8 @@ Invoke-Check 'User profiles' {
     $Table = (@("User`tAccount type`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
     $Detail = 'Every profile stored on this computer, also of people who signed in only once (cached profiles); oldest first. "Last used" comes from Windows'' sign-in records, not the date Windows shows, which backups and updates move. Hover a line for its folder. Old profiles take up space: Windows Profile Cleanup (in Additional on the Windows Fix-Up GitHub page) shows their sizes and removes the ones you choose.'
     Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table
-}Invoke-Check 'Local groups' {
+}
+Invoke-Check 'Local groups' {
     $Computer = [ADSI]"WinNT://$env:COMPUTERNAME,computer"
     $Children = @($Computer.Children)
     # A member's name: local accounts without the computer's name in front, built-in ones without NT AUTHORITY\ or BUILTIN\.
