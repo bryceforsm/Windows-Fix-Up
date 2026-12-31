@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.4'
+$ScriptVersion = '2026.12.30.5'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -6276,12 +6276,12 @@ function Show-SystemDetails {
       <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <Button x:Name="DetailsConnect" Content="Other computer..."
-                ToolTip="Read System details from another computer on the network, over PowerShell remoting"/>
-        <Button x:Name="DetailsRefresh" Content="Refresh" IsEnabled="False"/>
-        <Button x:Name="DetailsCopy" Content="Copy report" IsEnabled="False"/>
-        <Button x:Name="DetailsSave" Content="Save report..." IsEnabled="False"/>
-        <Button x:Name="DetailsClose" Content="Close" IsCancel="True"/>
+        <Button x:Name="DetailsConnect"
+                ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsCopy" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy report" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
     </DockPanel>
   </Grid>
