@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.13'
+$ScriptVersion = '2026.12.30.14'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3129,6 +3129,17 @@ function Get-PathFields($Groups, [int]$First = 6) {
 }
 # The file of a running process, or '' where Windows does not tell (protected and system processes).
 function Get-ProcessPath($Process) { try { "$($Process.Path)" } catch { '' } }
+# The members of a local group, found by its SID (its name depends on the language): Name (the account, or the SID when
+# the account no longer exists) and Sid.
+function Get-GroupMembers([string]$GroupSid) {
+    $G = Get-CimInstance Win32_Group -Filter "LocalAccount=True AND SID='$GroupSid'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $G) { return @() }
+    @(@(([ADSI]"WinNT://$env:COMPUTERNAME/$($G.Name),group").psbase.Invoke('Members')) | ForEach-Object {
+        try { $Sid = New-Object Security.Principal.SecurityIdentifier ([byte[]]$_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null), 0) } catch { return }
+        $Name = try { $Sid.Translate([Security.Principal.NTAccount]).Value } catch { $Sid.Value }
+        [PSCustomObject]@{ Name = $Name; Sid = $Sid.Value }
+    })
+}
 $Since30 = (Get-Date).AddDays(-30); $Since14 = (Get-Date).AddDays(-14); $Since7 = (Get-Date).AddDays(-7)
 # Windows Fix-Up's own runs (written by Save-RunTime). A run without an end (stopped, or still running) counts for 4 hours.
 $FixUpRuns = @(Get-Content -LiteralPath (Join-Path $env:ProgramData 'Windows-Fix-Up\Fix-Up-runs.txt') -ErrorAction SilentlyContinue | ForEach-Object {
@@ -3233,6 +3244,69 @@ Invoke-Check 'Windows' {
         Add-Item 'Pending restart' $Value $(if ($P.Stuck) { 'Problem' } else { 'Warning' }) $P.Advice
     }
     if (-not $Pending) { Add-Item 'Pending restart' 'None' 'OK' }
+}
+# How long this version of Windows gets security updates, from Microsoft's release information: each version of Home
+# and Pro (also Pro Education and Pro for Workstations) gets 24 months, of Enterprise and Education 36, and the LTSC
+# editions have their own dates. Add each new version here when Microsoft publishes it.
+Invoke-Check 'Windows support' {
+    $Os = Get-CimInstance Win32_OperatingSystem -Property Caption, ProductType
+    if ($Os.ProductType -ne 1) { return } # Windows Server has a lifecycle of its own
+    $Cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $Build = [int]$Cv.CurrentBuild
+    $Edition = "$($Cv.EditionID)"
+    $Version = if ($Cv.DisplayVersion) { "$($Cv.DisplayVersion)" } else { "$($Cv.ReleaseId)" }
+    $Iot = $Edition -like 'IoT*'
+    $Long = $Edition -match '^(Enterprise|Education|IoTEnterprise|ServerRdsh)' # 36 months (ServerRdsh: Enterprise multi-session)
+    $Name = ''; $End = $null
+    if ($Edition -match '^(IoT)?EnterpriseSN?$') {
+        # Long-Term Servicing Channel: by build. Dates: Enterprise, IoT Enterprise.
+        $Ltsc = @{
+            14393 = @('Windows 10 Enterprise LTSB 2016', '2026-10-13', '2026-10-13')
+            17763 = @('Windows 10 Enterprise LTSC 2019', '2029-01-09', '2029-01-09')
+            19044 = @('Windows 10 Enterprise LTSC 2021', '2027-01-12', '2032-01-13')
+            26100 = @('Windows 11 Enterprise LTSC 2024', '2029-10-09', '2034-10-10')
+        }
+        $D = $Ltsc[$Build]
+        if ($D) { $Name = if ($Iot) { $D[0] -replace 'Enterprise', 'IoT Enterprise' } else { $D[0] }; $End = [datetime]$D[$(if ($Iot) { 2 } else { 1 })] }
+    } elseif ($Build -ge 22000) {
+        # Windows 11. Dates: Home and Pro, Enterprise and Education.
+        $Win11 = @{
+            '21H2' = @('2023-10-10', '2024-10-08'); '22H2' = @('2024-10-08', '2025-10-14'); '23H2' = @('2025-11-11', '2026-11-10')
+            '24H2' = @('2026-10-13', '2027-10-12'); '25H2' = @('2027-10-12', '2028-10-10'); '26H2' = @('2028-10-10', '2029-10-09')
+        }
+        $D = $Win11[$Version]
+        $Name = "Windows 11 $Version"
+        if ($D) { $End = [datetime]$D[$(if ($Long) { 1 } else { 0 })] }
+    } else {
+        # Windows 10: version 22H2 was the last; every version ended by 2025-10-14.
+        $Win10 = @{ '21H2' = @('2023-06-13', '2024-06-11'); '22H2' = @('2025-10-14', '2025-10-14') }
+        $D = $Win10[$Version]
+        $Name = "Windows 10 $Version"
+        $End = if ($D) { [datetime]$D[$(if ($Long) { 1 } else { 0 })] } else { [datetime]'2023-05-09' } # (older versions: ended by then)
+    }
+    $Edition = $Os.Caption -replace '^Microsoft\s+Windows\s+\d+\s*', ''
+    if (-not $End) {
+        Add-Item 'Windows support' "Not known for $Name" 'Info' 'This version of Windows is newer than this version of Windows Fix-Up knows. Settings > Windows Update shows whether updates arrive.'
+        return
+    }
+    $Fields = @((New-Field 'Version' $(if ($Name -match 'LTS[BC]') { $Name } else { "$Name $Edition".Trim() })), (New-Field 'Security updates until' $End.ToString('yyyy-MM-dd')))
+    $Left = ($End - (Get-Date)).TotalDays
+    if ($Left -lt 0) {
+        # Windows 10 22H2 can still get updates through Extended Security Updates (ESU): an ESU license is then active.
+        $Esu = $null
+        if ($Build -lt 22000) { $Esu = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "Name LIKE '%ESU%' AND LicenseStatus=1" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($Esu) {
+            Add-Item 'Windows support' "Extended Security Updates ($Name)" 'Note' "Windows 10 itself stopped getting security updates on $($End.ToString('yyyy-MM-dd')); this computer gets them through Extended Security Updates (ESU) for a while longer. Plan the move to Windows 11 or a new computer." ($Fields + @(New-Field 'ESU license' "$($Esu.Name)"))
+        } elseif ($Build -ge 22000) {
+            Add-Item 'Windows support' "Ended $($End.ToString('yyyy-MM-dd')) ($Name)" 'Warning' "This version of Windows no longer gets security updates. Install the newer version: Settings > Windows Update offers it (Check for updates, then Download and install). If it does not, Microsoft's Windows 11 Installation Assistant installs it, keeping files and programs." $Fields
+        } else {
+            Add-Item 'Windows support' "Ended $($End.ToString('yyyy-MM-dd')) ($Name)" 'Warning' 'Windows 10 no longer gets security updates, so new security holes stay open. Upgrade to Windows 11 if the computer can (see Windows 11 compatibility), or enroll in Extended Security Updates (Settings > Windows Update) for a while longer.' $Fields
+        }
+    } elseif ($Left -le 120) {
+        Add-Item 'Windows support' "Ends $($End.ToString('yyyy-MM-dd')) ($Name)" 'Note' "Security updates for this version end in $([int][Math]::Ceiling($Left)) days. Before then, install the newer version from Settings > Windows Update." $Fields
+    } else {
+        Add-Item 'Windows support' "Until $($End.ToString('yyyy-MM-dd')) ($Name)" 'OK' '' $Fields
+    }
 }
 Invoke-Check 'Activation' {
     $Lic = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" | Select-Object -First 1
@@ -4086,6 +4160,32 @@ Invoke-Check 'Program updates' {
     Add-Item 'Program updates' 'Not checked yet' 'Info' 'Asks winget which installed programs have a newer version (it looks online).' -Action @{ Kind = 'Winget'; Path = "$($Winget.Source)" }
 }
 # ---------------------------------------------------------------------------
+# Every installed program (for all users and the signed-in user), as Settings > Apps lists the desktop programs: not
+# Windows' own components and updates. Store apps are not included.
+Invoke-Check 'Installed programs' {
+    $Keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') +
+        @(if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' })
+    $Seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $Apps = @(foreach ($K in $Keys) {
+        foreach ($Sub in @(Get-ChildItem -LiteralPath $K -ErrorAction SilentlyContinue)) {
+            $I = Get-ItemProperty -LiteralPath $Sub.PSPath -ErrorAction SilentlyContinue
+            if (-not $I -or -not "$($I.DisplayName)".Trim() -or $I.SystemComponent -eq 1 -or $I.ParentKeyName -or "$($I.ReleaseType)" -match 'Update|Hotfix') { continue }
+            $Name = "$($I.DisplayName)".Trim()
+            if (-not $Seen.Add("$Name|$($I.DisplayVersion)")) { continue }
+            $Date = if ("$($I.InstallDate)" -match '^(\d{4})(\d{2})(\d{2})$') { try { Get-Date -Year $Matches[1] -Month $Matches[2] -Day $Matches[3] } catch { $null } } else { $null }
+            [PSCustomObject]@{ Name = $Name; Version = "$($I.DisplayVersion)".Trim(); Publisher = "$($I.Publisher)".Trim(); Date = $Date
+                               Size = $(if ($I.EstimatedSize -gt 0) { [double]$I.EstimatedSize * 1KB } else { 0 }); Folder = "$($I.InstallLocation)".Trim('"', ' ') }
+        }
+    })
+    if (-not $Apps) { return }
+    $Apps = @($Apps | Sort-Object Name)
+    $Fields = @(foreach ($A in $Apps) {
+        $Parts = @($A.Version, $A.Publisher, $(if ($A.Date) { "installed $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
+        New-Field $A.Name ($Parts -join ', ') $(if ($A.Folder) { "Folder: $($A.Folder)" } else { '' })
+    })
+    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)" })) -join "`n"
+    Add-Item 'Installed programs' "$($Apps.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Right-click to copy them as a table for Excel.' $Fields -Table $Table
+}
 Start-Section 'Processor and memory'
 Invoke-Check 'Processor' {
     $Cpu = @(Get-CimInstance Win32_Processor -Property Name, LoadPercentage, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, SocketDesignation, VirtualizationFirmwareEnabled)
@@ -5071,6 +5171,40 @@ Invoke-Check 'Hosts file' {
 # TCP connections to and from other computers when the details are collected, by program. A connection is incoming
 # when its local port is one this computer listens on. Host names come from Windows' DNS cache (the names programs
 # looked up), then from reverse lookups that get three seconds in all.
+# Folders this computer shares on the network, and who may open them. Windows' own hidden shares (C$, ADMIN$, IPC$,
+# print$) are left out. Shared with Everyone, Guests or anonymous users to change: anyone on the network can.
+Invoke-Check 'Shared folders' {
+    if (-not (Get-Command Get-SmbShare -ErrorAction SilentlyContinue)) { return }
+    $Shares = @(Get-SmbShare -ErrorAction Stop | Where-Object { -not $_.Special -and "$($_.ShareType)" -eq 'FileSystemDirectory' -and $_.Name -notin 'print$', 'prnproxy$' } | Sort-Object Name)
+    if (-not $Shares) { Add-Item 'Shared folders' 'None' 'OK'; return }
+    $Anyone = @(foreach ($Sid in 'S-1-1-0', 'S-1-5-32-546', 'S-1-5-7') { try { (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch { } })
+    $Open = New-Object System.Collections.Generic.List[string]
+    $Fields = @(foreach ($S in $Shares) {
+        $Access = @(Get-SmbShareAccess -Name $S.Name -ErrorAction SilentlyContinue)
+        $Who = @($Access | ForEach-Object { "$($_.AccountName -replace '^(NT AUTHORITY|BUILTIN)\\', ''): $($_.AccessRight)$(if ("$($_.AccessControlType)" -eq 'Deny') { ' (denied)' })" })
+        if (@($Access | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and "$($_.AccessRight)" -in 'Full', 'Change' -and ($Anyone -contains $_.AccountName -or $_.AccountName -in 'Everyone', 'Guests', 'ANONYMOUS LOGON') }).Count) { $Open.Add($S.Name) }
+        New-Field $S.Name "$($S.Path)$(if ($Who) { "; $($Who -join ', ')" })" "$(if ($S.Description) { $S.Description })"
+    })
+    $Value = "$($Shares.Count) shared folder$(if ($Shares.Count -ne 1) { 's' })"
+    if ($Open.Count) {
+        Add-Item 'Shared folders' "$Value, $($Open.Count) open to anyone to change" 'Warning' "Anyone on the same network can open and change: $($Open -join ', '). On a home network that can be on purpose; on public Wi-Fi or at work it is risky. To limit it: right-click the folder > Properties > Sharing > Advanced Sharing > Permissions." $Fields
+    } else {
+        Add-Item 'Shared folders' $Value 'Note' 'Other computers on the network can open these folders, as allowed for each (Full, Change or Read). Stop sharing one: right-click the folder > Properties > Sharing > Advanced Sharing.' $Fields
+    }
+}
+# SMB version 1, the oldest way of sharing files: it has no protection against the attacks WannaCry and others used, and
+# Windows leaves it off. Some old NAS drives, and printers that scan to a folder, still need it.
+Invoke-Check 'Old file sharing (SMBv1)' {
+    $Server = try { [bool](Get-SmbServerConfiguration -ErrorAction Stop).EnableSMB1Protocol } catch { $false }
+    $Driver = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10' -ErrorAction SilentlyContinue
+    $Client = [bool]($Driver -and $Driver.Start -ne 4)
+    $On = @(if ($Server) { 'sharing (server)' }; if ($Client) { 'connecting (client)' })
+    if ($On) {
+        Add-Item 'Old file sharing (SMBv1)' "On for $($On -join ' and ')" 'Warning' 'SMB version 1 is outdated and unsafe: worms like WannaCry spread through it. Turn it off unless an old NAS drive or a printer that scans to a folder needs it: Control Panel > Programs > Turn Windows features on or off > clear "SMB 1.0/CIFS File Sharing Support", then restart.'
+    } else {
+        Add-Item 'Old file sharing (SMBv1)' 'Off' 'OK'
+    }
+}
 Start-Section 'Network connections'
 Invoke-Check 'Connections' {
     $All = @(Get-NetTCPConnection -ErrorAction Stop)
@@ -5197,11 +5331,30 @@ Invoke-Check 'Antivirus' {
         else { Add-Item 'Antivirus' "$($On[0].Name) (out of date)" 'Warning' 'Its definitions are out of date: open it and update.' }
     } elseif ($Products) { Add-Item 'Antivirus' "Off: $(($Products | ForEach-Object Name) -join ', ')" 'Problem' 'No antivirus is protecting this computer. Turn on Microsoft Defender in Windows Security > Virus & threat protection.' }
 }
+# Microsoft Defender: real-time protection, how old its definitions are, when it last scanned (it scans by itself
+# during the computer's maintenance time, so a scan weeks ago means that does not happen) and tamper protection.
 Invoke-Check 'Microsoft Defender' {
     $Mp = Get-MpComputerStatus
     if ($Mp -and $Mp.RealTimeProtectionEnabled) {
         $Age = [int]$Mp.AntivirusSignatureAge
-        Add-Item 'Microsoft Defender' "Real-time protection on; definitions $Age day(s) old" $(if ($Age -gt 7) { 'Warning' } else { 'OK' }) $(if ($Age -gt 7) { 'Defender is not getting new definitions, which often means Windows Update is not working.' } else { '' })
+        $Never = [uint32]::MaxValue
+        $ScanText = { param($End, $Days) if ($End -and [uint32]$Days -ne $Never) { "$($End.ToString('g')) ($(Format-Age $End))" } else { 'never' } }
+        $Fields = @(
+            New-Field 'Last quick scan' (& $ScanText $Mp.QuickScanEndTime $Mp.QuickScanAge)
+            New-Field 'Last full scan' (& $ScanText $Mp.FullScanEndTime $Mp.FullScanAge)
+            New-Field 'Definitions' "$($Mp.AntivirusSignatureVersion)$(if ($Mp.AntivirusSignatureLastUpdated) { ", updated $($Mp.AntivirusSignatureLastUpdated.ToString('g'))" })"
+            New-Field 'Engine' "$($Mp.AMEngineVersion)"
+            New-Field 'Tamper protection' $(if ($null -eq $Mp.IsTamperProtected) { '' } elseif ($Mp.IsTamperProtected) { 'On' } else { 'Off' })
+        )
+        $Quick = [uint32]$Mp.QuickScanAge
+        if ($Age -gt 7) {
+            Add-Item 'Microsoft Defender' "Real-time protection on; definitions $Age day(s) old" 'Warning' 'Defender is not getting new definitions, which often means Windows Update is not working.' $Fields
+        } elseif ($Quick -gt 14 -and [uint32]$Mp.FullScanAge -gt 14) {
+            $When = if ($Quick -eq $Never) { 'has never scanned' } else { "last scanned $Quick days ago" }
+            Add-Item 'Microsoft Defender' "Real-time protection on; $When" 'Note' 'Defender checks files as they are opened, but its regular scan has not run. It runs during the computer''s maintenance time, so a computer that is always off or asleep then never gets it. Run a quick scan: Windows Security > Virus & threat protection > Quick scan.' $Fields
+        } else {
+            Add-Item 'Microsoft Defender' "Real-time protection on; definitions $Age day(s) old" 'OK' $(if ($Mp.IsTamperProtected -eq $false) { 'Tamper protection is off, so other programs can change Defender''s settings. Turn it on in Windows Security > Virus & threat protection > Manage settings, unless your IT manages Defender.' } else { '' }) $Fields
+        }
     } elseif ($Mp) { Add-Item 'Microsoft Defender' 'Real-time protection off' 'Info' 'Normal when another antivirus is active.' }
 }
 # What Microsoft Defender found in the last 30 days and what became of it. Only Defender's own findings: another
@@ -5225,6 +5378,59 @@ Invoke-Check 'Threats found (30 days)' {
     if ($Open) { Add-Item 'Threats found (30 days)' "$($Found.Count), $($Open.Count) not dealt with" 'Warning' 'Open Windows Security > Virus & threat protection > Protection history and choose what to do with each (remove it, unless you know it is safe), then run a full scan.' $Fields }
     else { Add-Item 'Threats found (30 days)' "$($Found.Count), all dealt with" 'Note' 'Defender removed or quarantined these. If the same one keeps coming back, something on the computer brings it back: run a full scan, or Microsoft Defender Offline scan.' $Fields }
 }
+# Failed sign-ins in the last 7 days, from the security log (event 4625; 4740: an account was locked out), per account.
+# A few are typos. Many for one account, or for names that do not exist, mean someone or something is guessing; an old
+# password saved in a mapped drive, app or phone can also fail over and over.
+Invoke-Check 'Failed sign-ins (7 days)' {
+    # Without administrator rights a filtered query answers "no events" instead of "access denied": try the log itself first.
+    try { [void](Get-WinEvent -LogName Security -MaxEvents 1 -ErrorAction Stop) } catch {
+        if ("$($_.FullyQualifiedErrorId)" -like '*UnauthorizedAccess*') { Add-Item 'Failed sign-ins (7 days)' 'Could not read the security log' 'Info' 'Reading it needs administrator rights.'; return }
+    }
+    try { $Ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625, 4740; StartTime = $Since7 } -MaxEvents 5000 -ErrorAction Stop) }
+    catch {
+        if ("$($_.FullyQualifiedErrorId)" -like 'NoMatchingEventsFound*') { $Ev = @() }
+        else { Add-Item 'Failed sign-ins (7 days)' 'Could not read the security log' 'Info' 'Reading it needs administrator rights.'; return }
+    }
+    $Reasons = @{ 'C000006A' = 'wrong password'; 'C0000064' = 'no such account'; 'C0000234' = 'account locked'; 'C0000072' = 'account turned off'
+                  'C000006F' = 'outside allowed hours'; 'C0000070' = 'not allowed on this computer'; 'C0000071' = 'password expired'
+                  'C0000193' = 'account expired'; 'C0000224' = 'password must be changed'; 'C000015B' = 'this way of signing in not allowed'; 'C000006D' = 'wrong user name or password' }
+    $Types = @{ 2 = 'at the screen'; 3 = 'over the network'; 4 = 'scheduled task'; 5 = 'service'; 7 = 'unlocking'; 8 = 'over the network'; 9 = 'run as'; 10 = 'Remote Desktop'; 11 = 'at the screen' }
+    $Fails = @(foreach ($E in @($Ev | Where-Object Id -eq 4625)) {
+        $P = $E.Properties
+        $User = "$($P[5].Value)"; $Domain = "$($P[6].Value)"
+        $Raw = try { [int64]$P[9].Value } catch { [int64]0 }; if (-not $Raw) { $Raw = try { [int64]$P[7].Value } catch { [int64]0 } }
+        $Code = '{0:X8}' -f ($Raw -band 0xFFFFFFFFL)
+        $Ip = "$($P[19].Value)"; $Station = "$($P[13].Value)"
+        $From = if ($Ip -and $Ip -notin '-', '127.0.0.1', '::1') { $Ip } elseif ($Station -and $Station -ne '-' -and $Station -ne $env:COMPUTERNAME) { $Station } else { '' }
+        [PSCustomObject]@{
+            Account = if ($Domain -and $Domain -ne '-') { "$Domain\$User" } else { $User }; Time = $E.TimeCreated; From = $From
+            Reason = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" }); Type = $Types[[int]$P[10].Value]
+        }
+    })
+    $Locked = @($Ev | Where-Object Id -eq 4740 | ForEach-Object { "$($_.Properties[0].Value)" } | Select-Object -Unique)
+    if (-not $Fails -and -not $Locked) { Add-Item 'Failed sign-ins (7 days)' 'None' 'OK'; return }
+    $Groups = @($Fails | Group-Object Account | Sort-Object Count -Descending)
+    $Fields = @(foreach ($G in $Groups | Select-Object -First 12) {
+        $Last = ($G.Group | Sort-Object Time -Descending)[0].Time
+        $Why = @($G.Group | Group-Object Reason | Sort-Object Count -Descending | ForEach-Object Name) -join ', '
+        $How = @($G.Group | Where-Object Type | Group-Object Type | Sort-Object Count -Descending | ForEach-Object Name) -join ', '
+        $From = @($G.Group | Where-Object From | Group-Object From | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', '
+        New-Field $(if ($G.Name) { $G.Name } else { '(no name)' }) "$($G.Count) time$(if ($G.Count -ne 1) { 's' }), last $($Last.ToString('g')); $Why$(if ($How) { "; $How" })$(if ($From) { "; from $From" })"
+    })
+    if ($Groups.Count -gt 12) { $Fields += New-Field 'Other accounts' "$($Groups.Count - 12) more, $(@($Groups | Select-Object -Skip 12 | Measure-Object Count -Sum).Sum) attempts" }
+    foreach ($L in $Locked) { $Fields += New-Field "Locked out: $L" 'too many wrong passwords' }
+    $Unknown = @($Fails | Where-Object Reason -eq 'no such account' | ForEach-Object Account | Select-Object -Unique).Count
+    $Most = if ($Groups) { $Groups[0].Count } else { 0 }
+    $Remote = @($Fails | Where-Object { $_.From -or $_.Type -eq 'Remote Desktop' }).Count
+    $Table = (@("Time`tAccount`tReason`tHow`tFrom") + @($Fails | Sort-Object Time -Descending | ForEach-Object { "$($_.Time.ToString('yyyy-MM-dd HH:mm:ss'))`t$($_.Account)`t$($_.Reason)`t$($_.Type)`t$($_.From)" })) -join "`n"
+    $Value = "$($Fails.Count) failed sign-in$(if ($Fails.Count -ne 1) { 's' })$(if ($Locked) { ", $($Locked.Count) account(s) locked out" })"
+    if ($Most -ge 20 -or $Unknown -ge 5 -or $Locked) {
+        $Why = if ($Unknown -ge 5) { "Sign-ins were tried with $Unknown account names that do not exist, which is what password-guessing tools do." } elseif ($Remote) { 'Many came from other computers or Remote Desktop.' } else { 'Many failed for the same account.' }
+        Add-Item 'Failed sign-ins (7 days)' $Value 'Warning' "$Why If that was not you or your IT: make sure Remote Desktop and shared folders are not open to the internet, and use long passwords. An old password saved in a mapped drive, an app or a phone also fails over and over: update it there." $Fields -Table $Table
+    } else {
+        Add-Item 'Failed sign-ins (7 days)' $Value 'Note' 'A few failed sign-ins are normal: a mistyped password or PIN. Right-click for every attempt as a table.' $Fields -Table $Table
+    }
+}
 Invoke-Check 'Firewall' {
     $Off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object Name)
     $Other = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName FirewallProduct | ForEach-Object displayName)
@@ -5236,6 +5442,36 @@ Invoke-Check 'User Account Control' {
     $Lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
     if ($Lua -eq 0) { Add-Item 'User Account Control' 'Off' 'Warning' 'With User Account Control off, Store apps and some settings stop working, and any program gets full control of Windows. Turn it back on in Control Panel > User Accounts.' }
     else { Add-Item 'User Account Control' 'On' 'OK' }
+}
+# SmartScreen: Windows warns before running a downloaded program or opening a site that is known to be bad or rarely
+# seen. "Debloat" tools often turn it off. Also Smart App Control (Windows 11) and Defender's blocking of potentially
+# unwanted apps (bundled adware, toolbars, coin miners).
+Invoke-Check 'SmartScreen' {
+    $Pol = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -ErrorAction SilentlyContinue
+    $Explorer = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' -ErrorAction SilentlyContinue).SmartScreenEnabled)"
+    $AppsOff = $false
+    $Apps = if ($null -ne $Pol.EnableSmartScreen) {
+        if ($Pol.EnableSmartScreen -eq 0) { $AppsOff = $true; 'Off (set by a policy)' } elseif ("$($Pol.ShellSmartScreenLevel)" -eq 'Block') { 'On, blocks (set by a policy)' } else { 'On, warns (set by a policy)' }
+    } elseif ($Explorer -eq 'Off') { $AppsOff = $true; 'Off' } else { 'On' }
+    $Hive = if ($UserHive) { $UserHive } else { 'HKCU:' }
+    $Web = (Get-ItemProperty "$Hive\Software\Microsoft\Windows\CurrentVersion\AppHost" -ErrorAction SilentlyContinue).EnableWebContentEvaluation
+    $EdgePol = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -ErrorAction SilentlyContinue).SmartScreenEnabled
+    $Sac = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+    $Pua = try { (Get-MpPreference -ErrorAction Stop).PUAProtection } catch { $null }
+    $Fields = @(
+        New-Field 'Apps and files' $Apps
+        New-Field 'Microsoft Store apps' $(if ($Web -eq 0) { 'Off' } else { 'On' })
+        New-Field 'Microsoft Edge' $(if ($EdgePol -eq 0) { 'Off (set by a policy)' } elseif ($EdgePol -eq 1) { 'On (set by a policy)' } else { 'As set in Edge (on unless turned off there)' })
+        New-Field 'Smart App Control' $(switch ($Sac) { 0 { 'Off' } 1 { 'On' } 2 { 'Evaluating (it decides by itself whether to turn on)' } default { '' } })
+        New-Field 'Block potentially unwanted apps' $(switch ($Pua) { 0 { 'Off' } 1 { 'On' } 2 { 'Audit only (logs, does not block)' } default { '' } })
+    )
+    if ($AppsOff) {
+        Add-Item 'SmartScreen' 'Off for apps and files' 'Warning' 'Windows no longer warns before running a downloaded program that is known to be malicious or rarely seen. Turn it back on: Windows Security > App & browser control > Reputation-based protection > Check apps and files.' $Fields
+    } elseif ($Web -eq 0 -or $EdgePol -eq 0 -or $Pua -eq 0) {
+        Add-Item 'SmartScreen' 'On, with some parts off' 'Note' 'Some of the protection is off (see below). Windows Security > App & browser control > Reputation-based protection turns the parts back on.' $Fields
+    } else {
+        Add-Item 'SmartScreen' 'On' 'OK' '' $Fields
+    }
 }
 # Windows Hello: what this computer can use to sign in (face camera, fingerprint reader, PIN, security key), who has
 # set up face or fingerprint, and the settings and policies around it. A PIN itself is stored where only Windows can
@@ -5372,6 +5608,43 @@ Invoke-Check 'Remote access programs' {
         $(if ($Managed) { ' This computer is managed by an organization, which often uses such a program.' })
     $Level = if (@($Found | Where-Object Running).Count -and -not $Managed) { 'Warning' } else { 'Note' }
     Add-Item 'Remote access programs' $Names $Level $Detail $Fields
+}
+# Remote Desktop, Windows' own: whether others can connect to this computer, whether they must sign in before a session
+# starts (Network Level Authentication: without it, the sign-in screen is open to anyone who reaches the computer), who
+# may connect, and who connected in the last 30 days (the session manager's log, event 21).
+Invoke-Check 'Remote Desktop' {
+    $Edition = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID)"
+    if ($Edition -match '^Core') { Add-Item 'Remote Desktop' 'Not available on Windows Home' 'Info' 'Others cannot connect to this computer with Remote Desktop; it can still connect to other computers.'; return }
+    $Ts = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+    $Pol = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -ErrorAction SilentlyContinue
+    $Deny = (Get-ItemProperty $Ts -ErrorAction SilentlyContinue).fDenyTSConnections
+    $ByPolicy = $null -ne $Pol.fDenyTSConnections
+    $On = if ($ByPolicy) { $Pol.fDenyTSConnections -eq 0 } else { $Deny -eq 0 }
+    $Rdp = Get-ItemProperty "$Ts\WinStations\RDP-Tcp" -ErrorAction SilentlyContinue
+    $Nla = if ($null -ne $Pol.UserAuthentication) { $Pol.UserAuthentication -eq 1 } else { $Rdp.UserAuthentication -ne 0 }
+    $Port = [int]$Rdp.PortNumber
+    $Allowed = @(@(Get-GroupMembers 'S-1-5-32-544') + @(Get-GroupMembers 'S-1-5-32-555') | ForEach-Object { $_.Name -replace '^BUILTIN\\', '' } | Select-Object -Unique)
+    $Firewall = @(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -Direction Inbound -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq 'True' }).Count -gt 0
+    $Sessions = @(Get-Events @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21; StartTime = $Since30 } 1000 |
+        Where-Object { "$($_.Properties[2].Value)" -and "$($_.Properties[2].Value)" -ne 'LOCAL' })
+    $Fields = @(
+        New-Field 'Sign-in first (NLA)' $(if ($Nla) { 'Required' } else { 'Not required' })
+        New-Field 'Port' $(if ($Port -and $Port -ne 3389) { "$Port (not the usual 3389)" } elseif ($Port) { "$Port" })
+        New-Field 'Firewall' $(if ($Firewall) { 'Lets Remote Desktop in' } else { 'Remote Desktop rules off' })
+        New-Field 'Who may connect' ($Allowed -join ', ')
+        foreach ($G in @($Sessions | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending | Select-Object -First 6)) {
+            $Last = ($G.Group | Sort-Object TimeCreated -Descending)[0]
+            New-Field "Connected: $($G.Name)" "$($G.Count) time$(if ($G.Count -ne 1) { 's' }), last $($Last.TimeCreated.ToString('g')) from $($Last.Properties[2].Value)"
+        }
+    )
+    $Set = if ($ByPolicy) { ' (set by a policy)' } else { '' }
+    if (-not $On) {
+        Add-Item 'Remote Desktop' "Off$Set" 'OK' '' $(if ($Sessions) { $Fields } else { @() })
+    } elseif (-not $Nla) {
+        Add-Item 'Remote Desktop' "On, without sign-in first$Set" 'Warning' 'Others can connect to this computer with Remote Desktop, and its sign-in screen opens to anyone who reaches it. Require Network Level Authentication: Settings > System > Remote Desktop > Advanced settings. If nobody needs it, turn Remote Desktop off there.' $Fields
+    } else {
+        Add-Item 'Remote Desktop' "On$Set" 'Note' 'The accounts below can connect to this computer with Remote Desktop. That is fine when it is used on purpose; it should never be reachable from the internet directly (only through a VPN). If nobody needs it, turn it off in Settings > System > Remote Desktop.' $Fields
+    }
 }
 # Scheduled tasks that look like adware or malware coming back: hidden or encoded PowerShell, script hosts running
 # scripts from outside Windows and Program Files, a DLL run from a user folder, or an unsigned program in a user or
@@ -5879,6 +6152,38 @@ Invoke-Check 'Local groups' {
         Add-Item "Group $($G.Name)" "$($G.Members.Count) member$(if ($G.Members.Count -ne 1) { 's' })" 'Info' $Detail -Fields @($G.Members | ForEach-Object { New-Field '' $_ })
     }
     if ($Empty.Count) { Add-Item 'Groups with no members' ($Empty -join ', ') 'Info' }
+}
+# Local accounts' passwords: when each was last changed, whether it ever expires, and accounts that need none. An
+# administrator's password unchanged for years, or not needed at all, is worth changing. Accounts that sign in with a
+# Microsoft account have their password changed online. Whether a password is empty cannot be read.
+Invoke-Check 'Local account passwords' {
+    if (-not (Get-Command Get-LocalUser -ErrorAction SilentlyContinue)) { return }
+    $Users = @(Get-LocalUser -ErrorAction Stop | Where-Object Enabled)
+    if (-not $Users) { return }
+    $AdminSids = @(Get-GroupMembers 'S-1-5-32-544' | ForEach-Object Sid)
+    $Stale = New-Object System.Collections.Generic.List[string]
+    $Fields = @(foreach ($U in $Users | Sort-Object Name) {
+        $Admin = $AdminSids -contains "$($U.SID)"
+        $Parts = @(if ($Admin) { 'administrator' } else { 'standard user' })
+        if ("$($U.PrincipalSource)" -eq 'MicrosoftAccount') {
+            $Parts += 'signs in with a Microsoft account (its password is changed at account.microsoft.com)'
+        } else {
+            if ($U.PasswordLastSet) {
+                $Parts += "password changed $($U.PasswordLastSet.ToString('yyyy-MM-dd')) ($(Format-Age $U.PasswordLastSet))"
+                if ($Admin -and $U.PasswordLastSet -lt (Get-Date).AddYears(-3)) { $Stale.Add($U.Name) }
+            } else { $Parts += 'password never set' }
+            if (-not $U.PasswordRequired) { $Parts += 'no password required'; if ($Admin) { $Stale.Add($U.Name) } }
+            $Parts += if ($U.PasswordExpires) { "expires $($U.PasswordExpires.ToString('yyyy-MM-dd'))" } else { 'never expires' }
+        }
+        if ($U.LastLogon) { $Parts += "last signed in $($U.LastLogon.ToString('yyyy-MM-dd'))" }
+        New-Field $U.Name ($Parts -join ', ')
+    })
+    $Stale = @($Stale | Select-Object -Unique)
+    if ($Stale) {
+        Add-Item 'Local account passwords' "$($Users.Count) account$(if ($Users.Count -ne 1) { 's' }), $($Stale.Count) administrator password(s) to change" 'Note' "Administrator accounts can change everything on the computer, so their passwords matter most: $($Stale -join ', ') has a password unchanged for over 3 years, or needs none. Change it with Ctrl+Alt+Del > Change a password while signed in to it, or Computer Management > Local Users and Groups." $Fields
+    } else {
+        Add-Item 'Local account passwords' "$($Users.Count) account$(if ($Users.Count -ne 1) { 's' })" 'Info' '' $Fields
+    }
 }
 
 $Queue.Enqueue(@{ Kind = 'Done' })

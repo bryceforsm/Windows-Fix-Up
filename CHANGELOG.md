@@ -8,6 +8,15 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### New
 
+- **More in System details.**
+  - **Windows support:** until when this version of Windows gets security updates, with a warning when they have ended (for example Windows 11 24H2 Home and Pro, since October 2026) or end soon.
+  - **Failed sign-ins (7 days):** wrong passwords and unknown account names per account, how and from where, with a warning when it looks like password guessing or an account was locked out.
+  - **Local account passwords:** when each account's password was last changed and whether it expires, flagging administrator passwords unchanged for over 3 years or not needed at all.
+  - **Shared folders and SMBv1:** the folders this computer shares and who may change them, and whether the old, unsafe SMBv1 file sharing is on.
+  - **Remote Desktop:** whether others can connect, whether they must sign in first, who may connect and who did in the last 30 days.
+  - **SmartScreen:** whether Windows still warns about unknown downloads, plus Smart App Control and blocking of potentially unwanted apps.
+  - **Installed programs:** every desktop program with its version, publisher, install date and size, copyable as a table.
+  - **Microsoft Defender** now shows its last quick and full scans and tamper protection, and notes when it hasn't scanned for over two weeks.
 - **User profiles in System details.** **Accounts and groups** now lists every user profile stored on the computer, also the cached profiles of people who signed in only once, oldest first, with when each was really last used, its account type, and notes such as "in use now", "account not found" or "temporary profile". It also lists orphaned folders in C:\Users that no profile uses. The dates come from Windows' sign-in records, found the way Windows Profile Cleanup finds them, so backups and updates don't make old profiles look recently used. Right-click the row to copy it as a table.
 
 ### Improved
