@@ -70,14 +70,20 @@ if not defined PS_EXE set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\p
 :: No arguments: open the GUI without a console window (it asks for admin rights itself).
 :: "conhost --headless" (Windows 10 1809 and later) starts PowerShell with no window at all. Started directly,
 :: its window would flash, and Windows Terminal (the default on Windows 11) ignores -WindowStyle Hidden.
+:: Windows PowerShell 5.1 (on every Windows 10 and 11; it shows a window sooner than 7) first runs only the script's
+:: "Quick start" region, so the window asking for permission shows before the whole script is read and scanned.
+:: That region then starts the whole script in PS_EXE, with administrator rights.
+set "FIXUP_WINPS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%FIXUP_WINPS%" set "FIXUP_WINPS=%PS_EXE%"
 if not "%~1"=="" goto :console
+set "FIXUP_QUICK=$f=$env:FIXUP_PS1; $t=[IO.File]::ReadAllText($f); $n=[string][char]10; $a=$t.IndexOf($n+'#region Quick start'); $b=$t.IndexOf($n+'#endregion Quick start'); if ($a -lt 0 -or $b -lt $a) { & $f } else { . ([scriptblock]::Create($t.Substring($a, $b-$a))); Start-FixUpQuick $f }"
 set "FIXUP_BUILD=0"
 for /f "tokens=3" %%B in ('reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentBuildNumber 2^>nul ^| find "CurrentBuildNumber"') do set "FIXUP_BUILD=%%B"
 if %FIXUP_BUILD% GEQ 17763 if exist "%SystemRoot%\System32\conhost.exe" (
-    start "" "%SystemRoot%\System32\conhost.exe" --headless "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%FIXUP_PS1%"
+    start "" "%SystemRoot%\System32\conhost.exe" --headless "%FIXUP_WINPS%" -NoProfile -ExecutionPolicy Bypass -STA -Command "%FIXUP_QUICK%"
     exit /b 0
 )
-start "" "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%FIXUP_PS1%"
+start "" "%FIXUP_WINPS%" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "%FIXUP_QUICK%"
 exit /b 0
 
 :console
@@ -101,6 +107,12 @@ if ($Script -match '[^\x00-\x7F]') {
 $Errors = $null
 [void][System.Management.Automation.Language.Parser]::ParseInput($Script, [ref]$null, [ref]$Errors)
 if ($Errors) { throw "src\Windows-Fix-Up.ps1 has syntax errors:`n" + (($Errors | ForEach-Object { "  line $($_.Extent.StartLineNumber): $($_.Message)" }) -join "`n") }
+# The launcher runs the "Quick start" region on its own (FIXUP_QUICK): its markers must each be there once, at the
+# start of a line, and the region must parse by itself.
+$Begin = [regex]::Matches($Script, '(?m)^#region Quick start'); $End = [regex]::Matches($Script, '(?m)^#endregion Quick start')
+if ($Begin.Count -ne 1 -or $End.Count -ne 1 -or $End[0].Index -lt $Begin[0].Index) { throw 'src\Windows-Fix-Up.ps1 needs one "#region Quick start" line and one "#endregion Quick start" line after it (the launcher runs the region between them).' }
+[void][System.Management.Automation.Language.Parser]::ParseInput($Script.Substring($Begin[0].Index, $End[0].Index - $Begin[0].Index), [ref]$null, [ref]$Errors)
+if ($Errors) { throw 'The "Quick start" region of src\Windows-Fix-Up.ps1 does not parse on its own.' }
 
 # cmd needs CRLF line endings, and a UTF-8 BOM would break the first line, so write ASCII with CRLF.
 $Output = (($Launcher + $Script.TrimEnd()) -replace "`r?`n", "`r`n") + "`r`n"

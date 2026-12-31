@@ -37,14 +37,20 @@ if not defined PS_EXE set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\p
 :: No arguments: open the GUI without a console window (it asks for admin rights itself).
 :: "conhost --headless" (Windows 10 1809 and later) starts PowerShell with no window at all. Started directly,
 :: its window would flash, and Windows Terminal (the default on Windows 11) ignores -WindowStyle Hidden.
+:: Windows PowerShell 5.1 (on every Windows 10 and 11; it shows a window sooner than 7) first runs only the script's
+:: "Quick start" region, so the window asking for permission shows before the whole script is read and scanned.
+:: That region then starts the whole script in PS_EXE, with administrator rights.
+set "FIXUP_WINPS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%FIXUP_WINPS%" set "FIXUP_WINPS=%PS_EXE%"
 if not "%~1"=="" goto :console
+set "FIXUP_QUICK=$f=$env:FIXUP_PS1; $t=[IO.File]::ReadAllText($f); $n=[string][char]10; $a=$t.IndexOf($n+'#region Quick start'); $b=$t.IndexOf($n+'#endregion Quick start'); if ($a -lt 0 -or $b -lt $a) { & $f } else { . ([scriptblock]::Create($t.Substring($a, $b-$a))); Start-FixUpQuick $f }"
 set "FIXUP_BUILD=0"
 for /f "tokens=3" %%B in ('reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentBuildNumber 2^>nul ^| find "CurrentBuildNumber"') do set "FIXUP_BUILD=%%B"
 if %FIXUP_BUILD% GEQ 17763 if exist "%SystemRoot%\System32\conhost.exe" (
-    start "" "%SystemRoot%\System32\conhost.exe" --headless "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%FIXUP_PS1%"
+    start "" "%SystemRoot%\System32\conhost.exe" --headless "%FIXUP_WINPS%" -NoProfile -ExecutionPolicy Bypass -STA -Command "%FIXUP_QUICK%"
     exit /b 0
 )
-start "" "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%FIXUP_PS1%"
+start "" "%FIXUP_WINPS%" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "%FIXUP_QUICK%"
 exit /b 0
 
 :console
@@ -142,7 +148,237 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.7'
+$ScriptVersion = '2026.12.30.8'
+
+#region Quick start
+# Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
+# tools\Build-WindowsFixUp.ps1), so that the window asking for permission shows before PowerShell reads, checks and
+# Windows Defender scans the rest of this file: about a second sooner, several on a cold start. The code here may use
+# only what is defined in this region. The rest of the file uses it too, when it has to ask for permission itself.
+
+# The .bat's start, in Windows PowerShell 5.1 (it shows a window sooner than PowerShell 7). Without administrator
+# rights: the permission window, then this file again with them, in the PowerShell the .bat chose ($env:PS_EXE: 7 if
+# it is installed). With them: this file right away, in that PowerShell. $Script: this file.
+function Start-FixUpQuick([string]$Script) {
+    $Current = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $Exe = if ($env:PS_EXE -and (Test-Path -LiteralPath $env:PS_EXE)) { $env:PS_EXE } else { $Current }
+    $Admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $Admin) {
+        try { Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop } catch { $Admin = $true } # (the full file handles that)
+    }
+    if ($Admin) {
+        if ($Exe -eq $Current) { & $Script; return }
+        Start-Process -FilePath $Exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$Script`"" -WindowStyle Hidden
+        return
+    }
+    Request-Elevation {
+        $Arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$Script`"")
+        if ($script:DetailsOnly) { $Arguments += '-Details' }
+        Start-Process -FilePath $Exe -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop
+    }
+}
+
+# The icon for the title bar and taskbar (instead of PowerShell's): a glyph on a rounded gradient square, drawn
+# here so no image file is needed. The glyph is centered by its outline, so it sits exactly in the middle.
+function New-AppIcon {
+    param(
+        [string]$Glyph = [string][char]0xE90F,
+        [string]$FontName = 'Segoe MDL2 Assets',
+        [string[]]$Colors = @('#0B3A82', '#0067C0', '#1A9BE8')
+    )
+    try {
+        $Size = 64
+        $Background = New-Object System.Windows.Media.LinearGradientBrush
+        $Background.StartPoint = New-Object System.Windows.Point 0, 0
+        $Background.EndPoint = New-Object System.Windows.Point 1, 1
+        for ($i = 0; $i -lt $Colors.Count; $i++) {
+            $Background.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($Colors[$i])), ($i / [Math]::Max(1, $Colors.Count - 1))))
+        }
+        $Text = New-Object System.Windows.Media.FormattedText ($Glyph, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
+            (New-Object System.Windows.Media.Typeface $FontName), 38, [System.Windows.Media.Brushes]::White, 1.0)
+        $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
+        $Bounds = $Shape.Bounds
+        $Shape.Transform = New-Object System.Windows.Media.TranslateTransform ((($Size - $Bounds.Width) / 2) - $Bounds.X), ((($Size - $Bounds.Height) / 2) - $Bounds.Y)
+        $Visual = New-Object System.Windows.Media.DrawingVisual
+        $Context = $Visual.RenderOpen()
+        $Context.DrawRoundedRectangle($Background, $null, (New-Object System.Windows.Rect 0, 0, $Size, $Size), 14, 14)
+        $Context.DrawGeometry([System.Windows.Media.Brushes]::White, $null, $Shape)
+        $Context.Close()
+        $Bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+        $Bitmap.Render($Visual)
+        $Bitmap.Freeze()
+        return $Bitmap
+    } catch {
+        return $null # Keep the default icon rather than fail
+    }
+}
+
+# --- Asking for administrator rights, explained ---
+# A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
+# Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
+# window says that too. If the prompt is declined it offers to ask again instead of quietly closing.
+# $Relaunch starts the elevated copy (throws if the prompt is declined).
+function Request-Elevation([scriptblock]$Relaunch) {
+    $PermissionXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up" Width="500" SizeToContent="Height" WindowStartupLocation="CenterScreen"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" Topmost="True"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#FFFFFF"/>
+      <Setter Property="Foreground" Value="#1F2328"/>
+      <Setter Property="BorderBrush" Value="#C9CED6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border Margin="18" CornerRadius="10" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
+    </Border.Effect>
+    <DockPanel>
+      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#ACCENT" VerticalAlignment="Top" Margin="0,2,16,0">
+        <!-- The font draws the shield 0.75 px left of the middle of its box; the margin centers it. -->
+        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="White"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1.5,0,0,0"/>
+      </Border>
+      <StackPanel>
+        <TextBlock x:Name="PermTitle" FontFamily="Bahnschrift, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
+        <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
+                   Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
+        <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
+                   Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
+        <!-- Only System details: the same permission prompt, then the details window instead of the repairs. -->
+        <TextBlock x:Name="PermDetailsLine" Margin="0,10,0,0" Foreground="#3D444D" TextWrapping="Wrap">
+          <Run Text="Only want to look? "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">Open System details instead</Hyperlink><Run Text=". It only reads, and changes nothing."/>
+        </TextBlock>
+        <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
+        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+          <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
+          <Button x:Name="PermRetry" Content="Continue" Padding="16,6" MinWidth="96" IsDefault="True"
+                  Background="#ACCENT" Foreground="White" BorderBrush="#ACCENT"/>
+        </StackPanel>
+      </StackPanel>
+    </DockPanel>
+  </Border>
+</Window>
+'@
+    # Light or dark like the other windows: the choice in theme.txt (the header's theme button), else Windows' app mode.
+    $Dark = $false
+    try {
+        $Saved = "$(Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'Windows-Fix-Up\theme.txt') -TotalCount 1 -ErrorAction Stop)".Trim()
+        $Dark = $Saved -eq 'Dark'
+        if ($Saved -notin 'Light', 'Dark') { throw 'System' }
+    } catch { $Dark = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).AppsUseLightTheme -eq 0 }
+    # The light colors written above, and their dark ones (the same as the rest of Windows Fix-Up's dark theme).
+    # (The accent last: its light value is also a color of its own, which would change it again.)
+    $Colors = [ordered]@{ FFFFFF = @('FFFFFF', '26292E'); D0D7DE = @('D0D7DE', '42474E'); C9CED6 = @('C9CED6', '4A4F57'); '1F2328' = @('1F2328', 'E6E8EB')
+        '3D444D' = @('3D444D', 'C5CAD1'); '0067C0' = @('0067C0', '5AAEF0'); E5E7EB = @('E5E7EB', '3A3E45'); ACCENT = @('0067C0', '2A7BC6') }
+    foreach ($Key in $Colors.Keys) { $PermissionXaml = $PermissionXaml.Replace("`"#$Key`"", "`"#$($Colors[$Key][[int]$Dark])`"") }
+    $Perm = [Windows.Markup.XamlReader]::Parse($PermissionXaml)
+    $Perm.Icon = New-AppIcon
+    $El = @{}
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    if ($DetailsOnly) { $El.PermDetailsLine.Visibility = 'Collapsed' } # Already on the way to System details
+    $State = @{ Choice = $null; Frame = $null }
+    $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
+    $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $El.PermClose.Add_Click({ $State.Choice = 'Close'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $El.PermDetails.Add_Click({ $State.Choice = 'Details'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $Perm.Add_Closed({ if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $Perm.Show()
+    [void]$Perm.Activate()
+    [void]$El.PermRetry.Focus()
+
+    while ($true) {
+        # Wait for Continue / Ask again (Escape, Cancel or closing the window ends here).
+        $State.Choice = $null
+        $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
+        [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
+        $State.Frame = $null
+        if ($State.Choice -notin 'Go', 'Details') { break }
+        # Start-Relaunch passes -Details on when this is set; from then on, Ask again asks for System details too.
+        if ($State.Choice -eq 'Details') {
+            $script:DetailsOnly = $true
+            $El.PermTitle.Text = 'Open System details'
+            $El.PermBody.Text = 'System details reads how this computer is set up and what may be wrong. Some of it, such as BitLocker and restore points, only an administrator can read.'
+        }
+
+        $El.PermButtons.Visibility = 'Collapsed'
+        $El.PermDetailsLine.Visibility = 'Collapsed'
+        $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
+        $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
+        try {
+            $Started = & $Relaunch
+            Wait-ForMainWindow $Started $Perm $El
+            break
+        } catch {
+            $Inner = $_.Exception
+            while ($Inner.InnerException) { $Inner = $Inner.InnerException }
+            $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
+            $El.PermIcon.Text = [string][char]0xE7BA # Warning
+            $El.PermIcon.Margin = New-Object System.Windows.Thickness 1.5, 1, 0, 0 # drawn 0.75 px left and 0.5 px high
+            $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
+            if ($Declined) {
+                $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
+                $El.PermBody.Text = if ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
+                $El.PermHint.Text = 'Click Ask again and choose Yes on the Windows prompt. If you don''t know the administrator password, ask the person who set up this computer.'
+            } else {
+                $El.PermTitle.Text = 'Windows Fix-Up could not ask for permission'
+                $El.PermBody.Text = $Inner.Message
+                $El.PermHint.Text = 'Click Ask again to try once more.'
+            }
+            $El.PermRetry.Content = 'Ask again'
+            $El.PermClose.Content = 'Close'
+            $El.PermButtons.Visibility = 'Visible'
+            if (-not $DetailsOnly) { $El.PermDetailsLine.Visibility = 'Visible' }
+            [void]$Perm.Activate()
+            [void]$El.PermRetry.Focus()
+        }
+    }
+    try { $Perm.Close() } catch { }
+}
+
+# After Yes on the permission prompt the elevated copy takes a few seconds to load, with nothing on screen. The small
+# window says so until the main window shows (a window titled "Windows Fix-Up" from that process), the process ends,
+# or a minute has passed.
+function Wait-ForMainWindow($Process, $Perm, $El) {
+    $El.PermTitle.Text = 'Starting Windows Fix-Up...'
+    $El.PermBody.Text = 'This takes a few seconds.'
+    $El.PermHint.Visibility = 'Collapsed'
+    $El.PermProgress.Visibility = 'Visible'
+    if (-not $Process) { return }
+    $Wait = @{ Frame = New-Object System.Windows.Threading.DispatcherFrame; Process = $Process; Until = (Get-Date).AddSeconds(60) }
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(150)
+    $Timer.Add_Tick({
+        $Done = (Get-Date) -gt $Wait.Until
+        try {
+            $Wait.Process.Refresh()
+            if ($Wait.Process.HasExited -or "$($Wait.Process.MainWindowTitle)" -like 'Windows Fix-Up*') { $Done = $true }
+        } catch { $Done = $true }
+        if ($Done) { $Wait.Frame.Continue = $false }
+    }.GetNewClosure())
+    $Timer.Start()
+    [System.Windows.Threading.Dispatcher]::PushFrame($Wait.Frame)
+    $Timer.Stop()
+}
+#endregion Quick start
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -1519,173 +1755,6 @@ function Show-Message {
     }
 }
 
-
-# The icon for the title bar and taskbar (instead of PowerShell's): a glyph on a rounded gradient square, drawn
-# here so no image file is needed. The glyph is centered by its outline, so it sits exactly in the middle.
-function New-AppIcon {
-    param(
-        [string]$Glyph = [string][char]0xE90F,
-        [string]$FontName = 'Segoe MDL2 Assets',
-        [string[]]$Colors = @('#0B3A82', '#0067C0', '#1A9BE8')
-    )
-    try {
-        $Size = 64
-        $Background = New-Object System.Windows.Media.LinearGradientBrush
-        $Background.StartPoint = New-Object System.Windows.Point 0, 0
-        $Background.EndPoint = New-Object System.Windows.Point 1, 1
-        for ($i = 0; $i -lt $Colors.Count; $i++) {
-            $Background.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($Colors[$i])), ($i / [Math]::Max(1, $Colors.Count - 1))))
-        }
-        $Text = New-Object System.Windows.Media.FormattedText ($Glyph, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
-            (New-Object System.Windows.Media.Typeface $FontName), 38, [System.Windows.Media.Brushes]::White, 1.0)
-        $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
-        $Bounds = $Shape.Bounds
-        $Shape.Transform = New-Object System.Windows.Media.TranslateTransform ((($Size - $Bounds.Width) / 2) - $Bounds.X), ((($Size - $Bounds.Height) / 2) - $Bounds.Y)
-        $Visual = New-Object System.Windows.Media.DrawingVisual
-        $Context = $Visual.RenderOpen()
-        $Context.DrawRoundedRectangle($Background, $null, (New-Object System.Windows.Rect 0, 0, $Size, $Size), 14, 14)
-        $Context.DrawGeometry([System.Windows.Media.Brushes]::White, $null, $Shape)
-        $Context.Close()
-        $Bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
-        $Bitmap.Render($Visual)
-        $Bitmap.Freeze()
-        return $Bitmap
-    } catch {
-        return $null # Keep the default icon rather than fail
-    }
-}
-
-# --- Asking for administrator rights, explained ---
-# A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
-# Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
-# window says that too. If the prompt is declined it offers to ask again instead of quietly closing.
-# $Relaunch starts the elevated copy (throws if the prompt is declined).
-function Request-Elevation([scriptblock]$Relaunch) {
-    [xml]$PermissionXaml = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up" Width="500" SizeToContent="Height" WindowStartupLocation="CenterScreen"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" Topmost="True"
-        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13">
-  <Border Margin="18" CornerRadius="10" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
-    <Border.Effect>
-      <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
-    </Border.Effect>
-    <DockPanel>
-      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="{DynamicResource ThemeAccentFill}" VerticalAlignment="Top" Margin="0,2,16,0">
-        <!-- The font draws the shield 0.75 px left of the middle of its box; the margin centers it. -->
-        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="White"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1.5,0,0,0"/>
-      </Border>
-      <StackPanel>
-        <TextBlock x:Name="PermTitle" FontFamily="{StaticResource HeadingFont}" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
-        <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
-                   Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
-        <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
-                   Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
-        <!-- Only System details: the same permission prompt, then the details window instead of the repairs. -->
-        <TextBlock x:Name="PermDetailsLine" Margin="0,10,0,0" Foreground="#3D444D" TextWrapping="Wrap">
-          <Run Text="Only want to look? "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">Open System details instead</Hyperlink><Run Text=". It only reads, and changes nothing."/>
-        </TextBlock>
-        <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
-        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-          <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
-          <Button x:Name="PermRetry" Content="Continue" Padding="16,6" MinWidth="96" IsDefault="True"
-                  Background="{DynamicResource ThemeAccentFill}" Foreground="White" BorderBrush="{DynamicResource ThemeAccentFill}"/>
-        </StackPanel>
-      </StackPanel>
-    </DockPanel>
-  </Border>
-</Window>
-'@
-    $Perm = New-ThemedWindow $PermissionXaml
-    $Perm.Icon = New-AppIcon
-    $El = @{}
-    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
-    if ($DetailsOnly) { $El.PermDetailsLine.Visibility = 'Collapsed' } # Already on the way to System details
-    $State = @{ Choice = $null; Frame = $null }
-    $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
-    $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
-    $El.PermClose.Add_Click({ $State.Choice = 'Close'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
-    $El.PermDetails.Add_Click({ $State.Choice = 'Details'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
-    $Perm.Add_Closed({ if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
-    $Perm.Show()
-    [void]$Perm.Activate()
-    [void]$El.PermRetry.Focus()
-
-    while ($true) {
-        # Wait for Continue / Ask again (Escape, Cancel or closing the window ends here).
-        $State.Choice = $null
-        $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
-        [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
-        $State.Frame = $null
-        if ($State.Choice -notin 'Go', 'Details') { break }
-        # Start-Relaunch passes -Details on when this is set; from then on, Ask again asks for System details too.
-        if ($State.Choice -eq 'Details') {
-            $script:DetailsOnly = $true
-            $El.PermTitle.Text = 'Open System details'
-            $El.PermBody.Text = 'System details reads how this computer is set up and what may be wrong. Some of it, such as BitLocker and restore points, only an administrator can read.'
-        }
-
-        $El.PermButtons.Visibility = 'Collapsed'
-        $El.PermDetailsLine.Visibility = 'Collapsed'
-        $El.PermHint.Text = 'Click Yes on the Windows prompt to continue.'
-        $Perm.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ContextIdle)
-        try {
-            $Started = & $Relaunch
-            Wait-ForMainWindow $Started $Perm $El
-            break
-        } catch {
-            $Inner = $_.Exception
-            while ($Inner.InnerException) { $Inner = $Inner.InnerException }
-            $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
-            $El.PermIcon.Text = [string][char]0xE7BA # Warning
-            $El.PermIcon.Margin = New-Object System.Windows.Thickness 1.5, 1, 0, 0 # drawn 0.75 px left and 0.5 px high
-            $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString('#B54708'))
-            if ($Declined) {
-                $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
-                $El.PermBody.Text = if ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
-                $El.PermHint.Text = 'Click Ask again and choose Yes on the Windows prompt. If you don''t know the administrator password, ask the person who set up this computer.'
-            } else {
-                $El.PermTitle.Text = 'Windows Fix-Up could not ask for permission'
-                $El.PermBody.Text = $Inner.Message
-                $El.PermHint.Text = 'Click Ask again to try once more.'
-            }
-            $El.PermRetry.Content = 'Ask again'
-            $El.PermClose.Content = 'Close'
-            $El.PermButtons.Visibility = 'Visible'
-            if (-not $DetailsOnly) { $El.PermDetailsLine.Visibility = 'Visible' }
-            [void]$Perm.Activate()
-            [void]$El.PermRetry.Focus()
-        }
-    }
-    try { $Perm.Close() } catch { }
-}
-
-# After Yes on the permission prompt the elevated copy takes a few seconds to load, with nothing on screen. The small
-# window says so until the main window shows (a window titled "Windows Fix-Up" from that process), the process ends,
-# or a minute has passed.
-function Wait-ForMainWindow($Process, $Perm, $El) {
-    $El.PermTitle.Text = 'Starting Windows Fix-Up...'
-    $El.PermBody.Text = 'This takes a few seconds.'
-    $El.PermHint.Visibility = 'Collapsed'
-    $El.PermProgress.Visibility = 'Visible'
-    if (-not $Process) { return }
-    $Wait = @{ Frame = New-Object System.Windows.Threading.DispatcherFrame; Process = $Process; Until = (Get-Date).AddSeconds(60) }
-    $Timer = New-Object System.Windows.Threading.DispatcherTimer
-    $Timer.Interval = [TimeSpan]::FromMilliseconds(150)
-    $Timer.Add_Tick({
-        $Done = (Get-Date) -gt $Wait.Until
-        try {
-            $Wait.Process.Refresh()
-            if ($Wait.Process.HasExited -or "$($Wait.Process.MainWindowTitle)" -like 'Windows Fix-Up*') { $Done = $true }
-        } catch { $Done = $true }
-        if ($Done) { $Wait.Frame.Continue = $false }
-    }.GetNewClosure())
-    $Timer.Start()
-    [System.Windows.Threading.Dispatcher]::PushFrame($Wait.Frame)
-    $Timer.Stop()
-}
 
 # --- Elevation: relaunch as admin (STA is required for WPF) ---
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
