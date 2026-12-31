@@ -21,6 +21,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Hardware errors in System details say where they come from.** **Hardware errors (30 days)** now groups the errors by the part that reported them (memory, processor or a PCI Express connection), names the card or drive on a PCI Express connection (for example a capture card), and gives advice that fits: a memory test only for memory errors. Corrected errors on a PCI Express connection, which the hardware fixed itself, are a note instead of a warning unless there are very many.
 - **How long the memory test takes.** **Test the memory at the next restart** now estimates how much longer the restart takes from the computer's memory (for example about 1.5 to 3.5 hours with 64 GB, where it used to say 10 to 30 minutes for every computer), also for another computer being repaired, and says that nobody needs to stay with it.
 - **Copy the winget command for program updates.** After **Check for program updates** in System details, the copy icon on a program's line copies the command that updates it (for example `winget upgrade --id Mozilla.Firefox --exact`), and a button under the list copies `winget upgrade --all`, to paste into Terminal or PowerShell. Right-click the row for all the commands at once.
 

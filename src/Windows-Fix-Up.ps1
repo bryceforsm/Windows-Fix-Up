@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.1'
+$ScriptVersion = '2026.12.31.2'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3705,12 +3705,65 @@ Invoke-Check 'Unexpected shutdowns (30 days)' {
     if ($Ev) { Add-Item 'Unexpected shutdowns (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" $(if ($Ev.Count -ge 3) { 'Warning' } else { 'Note' }) 'Windows restarted without shutting down cleanly: a power cut, a freeze, holding the power button, overheating, or a failing power supply or battery.' }
     else { Add-Item 'Unexpected shutdowns (30 days)' 'None' 'OK' }
 }
+# The device on the PCI Express connection a WHEA event names. The event names the port (often the slot's root port,
+# by its hardware ID and bus, device and function): the device is the one plugged into it, or the port itself when
+# nothing is. Returns @{ Device; Port }, or $null when Windows does not list it.
+function Get-PciErrorDevice([hashtable]$Data) {
+    try {
+        $Where = 'PCI bus {0}, device {1}, function {2}' -f [Convert]::ToInt32($Data.Bus, 16), [Convert]::ToInt32($Data.Device, 16), [Convert]::ToInt32($Data.Function, 16)
+        $Port = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.InstanceId -like "$($Data.PrimaryDeviceName)*" } |
+            Where-Object { "$((Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_LocationInfo -ErrorAction SilentlyContinue).Data)" -eq $Where })[0]
+        if (-not $Port) { return $null }
+        $Below = @(foreach ($Id in @((Get-PnpDeviceProperty -InstanceId $Port.InstanceId -KeyName DEVPKEY_Device_Children -ErrorAction SilentlyContinue).Data)) {
+            if ($Id) { "$((Get-PnpDevice -InstanceId $Id -ErrorAction SilentlyContinue).FriendlyName)" } }) | Where-Object { $_ }
+        return @{ Device = $(if ($Below) { $Below -join ', ' } else { "$($Port.FriendlyName)" }); Port = "$($Port.FriendlyName)" }
+    } catch { return $null }
+}
 Invoke-Check 'Hardware errors (30 days)' {
+    # Reported by the processor, the memory or a PCI Express connection (an expansion card, an NVMe drive, the chipset).
+    # Most are corrected: the hardware caught and fixed the error, and nothing was lost. What to do depends on which
+    # part reported it, so they are grouped by it; a memory test only helps with the memory's.
     $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $Since30 }
-    if ($Ev) {
-        $Serious = @($Ev | Where-Object { $_.Level -in 1, 2 }).Count
-        Add-Item 'Hardware errors (30 days)' "$($Ev.Count)$(if ($Serious) { ", $Serious serious" })" $(if ($Serious) { 'Problem' } else { 'Warning' }) "Reported by the processor, memory or an expansion card; last on $($Ev[0].TimeCreated.ToString('g')). Common causes: failing memory, overheating, overclocking or a faulty device. Run Windows Memory Diagnostic and make sure the fans and vents are clean."
-    } else { Add-Item 'Hardware errors (30 days)' 'None' 'OK' }
+    if (-not $Ev) { Add-Item 'Hardware errors (30 days)' 'None' 'OK'; return }
+    $Devices = @{}; $Groups = [ordered]@{}
+    foreach ($E in $Ev) {
+        $Data = @{}
+        try { foreach ($D in @(([xml]$E.ToXml()).Event.EventData.Data)) { $Data["$($D.Name)"] = "$($D.'#text')" } } catch { }
+        $Kind = if ($E.Id -in 16, 17) { 'PCI Express' } elseif ($E.Id -in 18, 19, 20) { 'Processor' } elseif ($E.Id -in 46, 47, 48) { 'Memory' } else { 'Other' }
+        $Dev = $null
+        if ($Kind -eq 'PCI Express' -and $Data.PrimaryDeviceName) {
+            $Key = "$($Data.PrimaryDeviceName)|$($Data.Bus)|$($Data.Device)|$($Data.Function)"
+            if (-not $Devices.ContainsKey($Key)) { $Devices[$Key] = Get-PciErrorDevice $Data }
+            $Dev = $Devices[$Key]
+        }
+        $Label = switch ($Kind) { 'PCI Express' { "PCI Express: $(if ($Dev) { $Dev.Device } else { 'a card or drive' })" } 'Other' { 'Other hardware' } default { $Kind } }
+        if (-not $Groups.Contains($Label)) { $Groups[$Label] = @{ Kind = $Kind; Dev = $Dev; Corrected = 0; Serious = 0; Last = $E.TimeCreated } }
+        if ($E.Level -in 1, 2) { $Groups[$Label].Serious++ } else { $Groups[$Label].Corrected++ }
+    }
+    $All = @($Groups.Values)
+    $Serious = ($All | Measure-Object Serious -Sum).Sum
+    $Fields = @(foreach ($L in $Groups.Keys) {
+        $G = $Groups[$L]
+        $Count = @(if ($G.Serious) { "$($G.Serious) serious" }; if ($G.Corrected) { "$($G.Corrected) corrected" }) -join ', '
+        New-Field $L "$Count, last $($G.Last.ToString('g'))" $(if ($G.Dev) { "Reported by $($G.Dev.Port), the connection it is on." })
+    })
+    $Has = { param($K) @($All | Where-Object { $_.Kind -eq $K }) }
+    $Text = @()
+    if ($Serious) { $Text += 'Serious errors could not be corrected: Windows stops with a blue screen (WHEA_UNCORRECTABLE_ERROR) when they happen.' }
+    if (& $Has 'Memory') { $Text += 'Memory errors: switch on "Test the memory at the next restart"; a memory module that keeps reporting errors needs replacing.' }
+    if (& $Has 'Processor') { $Text += 'Processor errors: usually heat or overclocking. Make sure the fans and vents are clean, undo any overclocking, and update the BIOS.' }
+    $Pci = @(& $Has 'PCI Express')
+    if ($Pci) {
+        $Names = @($Pci | Where-Object { $_.Dev } | ForEach-Object { $_.Dev.Device } | Select-Object -Unique)
+        $Text += "PCI Express errors come from the connection to $(if ($Names) { $Names -join ' and ' } else { 'an expansion card or drive' }), usually its power saving or how it sits in its slot. Turn off PCI Express power saving (Control Panel > Power Options > Change plan settings > Change advanced power settings > PCI Express > Link State Power Management: Off), reseat it or try another slot, and update its driver and firmware. A memory test does not help with these."
+    }
+    if (& $Has 'Other') { $Text += 'Other errors: overheating, overclocking or a faulty device are common causes; update the BIOS and drivers.' }
+    $Corrected = $Ev.Count - $Serious
+    if (-not $Serious) { $Text = @('The hardware caught and fixed these errors itself, so nothing was lost.') + $Text }
+    # Corrected errors on a PCI Express connection are a note: they are common and harmless now and then. Corrected
+    # memory or processor errors, and very many corrected ones, are a warning: something is wearing out or running hot.
+    $Level = if ($Serious) { 'Problem' } elseif ((& $Has 'Memory') -or (& $Has 'Processor') -or $Corrected -ge 100) { 'Warning' } else { 'Note' }
+    Add-Item 'Hardware errors (30 days)' "$(if ($Serious) { "$($Ev.Count), $Serious serious" } else { "$($Ev.Count) corrected" })" $Level ($Text -join ' ') -Fields $Fields
 }
 Invoke-Check 'Program crashes (7 days)' {
     $Ev = Get-Events @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $Since7 } 1000
