@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.15'
+$ScriptVersion = '2026.12.30.16'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -759,6 +759,7 @@ try {
         . ([scriptblock]::Create($Helpers))
         $Os = Get-CimInstance -ClassName Win32_OperatingSystem
         $Disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
+        $Cs = Get-CimInstance -ClassName Win32_ComputerSystem
         @{
             Computer  = $env:COMPUTERNAME
             Caption   = "$($Os.Caption)"
@@ -766,7 +767,8 @@ try {
             Drive     = $env:SystemDrive
             Free      = [double]$Disk.FreeSpace
             Size      = [double]$Disk.Size
-            SafeMode  = "$((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState)" -like 'Fail*'
+            SafeMode  = "$($Cs.BootupState)" -like 'Fail*'
+            Memory    = [double]$Cs.TotalPhysicalMemory
             Battery   = [bool](Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -eq 1 })
             Pending   = @(Get-PendingRestartReason)
             ConfigMgr = Test-OrgComponent 'ConfigMgr'
@@ -933,6 +935,29 @@ try { $Session.Runspace.Dispose() } catch { }
 '@
 
 #region ======================= Shared by the GUI and the console view =======================
+# --- How long the memory test takes ---
+# Windows Memory Diagnostic's standard test (two passes) takes roughly 1.5 to 3.5 minutes per GB of memory: about 10 to
+# 30 minutes with 8 GB, 1.5 to 3.5 hours with 64 GB. Get-InstalledMemory: this computer's memory in bytes (free to ask
+# in PowerShell 7; Windows PowerShell asks WMI), 0 when unknown.
+function Get-InstalledMemory {
+    try { $Bytes = [double][GC]::GetGCMemoryInfo().TotalAvailableMemoryBytes; if ($Bytes -gt 0) { return $Bytes } } catch { }
+    try { return [double](Get-CimInstance -ClassName Win32_ComputerSystem -Property TotalPhysicalMemory -ErrorAction Stop).TotalPhysicalMemory } catch { return [double]0 }
+}
+function Get-MemoryTestTime([double]$Bytes) {
+    if ($Bytes -le 0) { return '' }
+    $Gb = [Math]::Max(1, [Math]::Round($Bytes / 1GB))
+    $Low = $Gb * 1.5; $High = $Gb * 3.5
+    if ($High -lt 90) { return 'about {0} to {1} minutes' -f [Math]::Max(5, [Math]::Round($Low / 5) * 5), [Math]::Max(10, [Math]::Round($High / 5) * 5) }
+    $Hours = { param($Minutes) $H = [Math]::Max(0.5, [Math]::Round($Minutes / 30) / 2); if ($H -eq [Math]::Floor($H)) { '{0:0}' -f $H } else { '{0:0.0}' -f $H } }
+    return "about $(& $Hours $Low) to $(& $Hours $High) hours"
+}
+# The option's caution: for this computer, or for another one ($Bytes from its probe).
+function Get-MemoryTestCaution([double]$Bytes) {
+    $Time = Get-MemoryTestTime $Bytes
+    if (-not $Time) { return 'The next restart takes longer while the memory is tested (the more memory, the longer). Let it finish.' }
+    return "The next restart takes $Time longer: the computer has $([Math]::Round($Bytes / 1GB)) GB of memory to test. Let it finish; nobody needs to be there."
+}
+
 # --- Friendly descriptions for the script's switches ---
 $OptionInfo = @{
     RunDiskCleanup        = @{ Group = 'Cleanup and performance'; Label = 'Clean up junk files'
@@ -991,7 +1016,7 @@ $OptionInfo = @{
                                Caution = 'Adds 5 to 15 minutes.' }
     ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
                                Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
-                               Caution = 'The next restart takes 10 to 30 minutes longer. Let it finish.' }
+                               Caution = (Get-MemoryTestCaution (Get-InstalledMemory)) }
     # Not part of "Select all" or -All (NotInAll): it changes the disk's partitions.
     RebuildRecoveryPartition = @{ Group = 'Advanced'; Label = 'Rebuild the recovery partition'; NotInAll = $true
                                Detail = 'If the recovery partition was deleted, creates a new one at the very end of the disk and puts the Windows Recovery Environment on it ("Reset this PC" and startup repair need it). The space comes from free space at the end of the disk, or from the end of the last partition there; never from the middle of the disk. If its files are gone too, they are taken from Windows installation media for this version (a USB drive, DVD, or an ISO file in Downloads).'
@@ -2524,7 +2549,9 @@ foreach ($Group in $GroupOrder) {
             $CautionGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
             $CautionGlyph.BaselineAlignment = 'Center'
             [void]$CautionBlock.Inlines.Add($CautionGlyph)
-            [void]$CautionBlock.Inlines.Add((New-Object System.Windows.Documents.Run "  $($Opt.Caution)"))
+            $CautionRun = New-Object System.Windows.Documents.Run "  $($Opt.Caution)"
+            [void]$CautionBlock.Inlines.Add($CautionRun)
+            if ($Opt.Name -eq 'ScheduleMemoryTest') { $script:MemoryCautionRun = $CautionRun } # (see Update-OptionAvailability)
             [void]$Text.Children.Add($CautionBlock)
         }
 
@@ -2548,6 +2575,11 @@ function Get-SelectedOptions {
 # hidden, with their group headings when none of a group's fixes is left.
 function Update-OptionAvailability {
     $Info = if ($script:Remote) { $script:Remote.Info } else { $null }
+    # The memory test's length depends on the memory of the computer being repaired: in the option and in the summary
+    # shown before starting.
+    $MemoryCaution = Get-MemoryTestCaution $(if ($Info) { [double]$Info.Memory } else { Get-InstalledMemory })
+    foreach ($Cb in @($CheckBoxes | Where-Object { $_.Tag.Name -eq 'ScheduleMemoryTest' })) { $Cb.Tag.Caution = $MemoryCaution }
+    if ($script:MemoryCautionRun) { $script:MemoryCautionRun.Text = "  $MemoryCaution" }
     foreach ($Cb in $CheckBoxes) {
         $Cb.Tag.Available = Test-OptionFits $Cb.Tag.Name $Info
         if (-not $Cb.Tag.Available) { $Cb.IsChecked = $false }
@@ -12303,7 +12335,10 @@ if ($ScheduleMemoryTest) {
         # The same as mdsched.exe's "check for problems the next time I start my computer": boot into it once.
         & bcdedit.exe /bootsequence '{memdiag}' 2>&1 | Out-Host
         if ($LASTEXITCODE -eq 0) {
-            Add-Finding Note 'A memory test will run at the next restart (it takes 10 to 30 minutes; let it finish). The result appears after signing in, and in System details under "Crashes and stability".'
+            $Bytes = Get-InstalledMemory
+            $Time = Get-MemoryTestTime $Bytes
+            $Long = if ($Time) { "With $([Math]::Round($Bytes / 1GB)) GB of memory it takes $Time" } else { 'It takes longer the more memory the computer has' }
+            Add-Finding Note "A memory test will run at the next restart. $Long; let it finish. Nobody needs to be there: it restarts into Windows by itself (pressing Esc while it runs cancels it). The result appears after signing in, and in System details under ""Crashes and stability""."
         } else {
             Add-Finding Warning "Could not schedule the memory test (exit code $LASTEXITCODE). Run it yourself: search the Start menu for Windows Memory Diagnostic."
         }
