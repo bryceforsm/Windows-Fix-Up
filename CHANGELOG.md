@@ -6,6 +6,8 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+## 2026.12.30.10 (2026-12-30)
+
 ### New
 
 - **Repair another computer.** **Other computer...** on the first page, or `-ComputerName PC-0142`, connects to another computer on the network over PowerShell remoting. The window then shows that computer, its warnings and the optional fixes that fit it, and **Start Fix-Up** runs the repairs there, with the same steps, progress and log as a run on this computer. They run there with full rights and keep going if the connection drops or the window closes. **Stop** stops them there, the log is copied back here when they end, and **Restart now** restarts that computer, not this one. From the command line, `-ComputerName PC-0142` with repair switches (or `-All`) runs them there and shows the output in the console.
