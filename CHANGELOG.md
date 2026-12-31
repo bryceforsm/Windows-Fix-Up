@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+## 2026.12.31.3 (2026-12-31)
+
+System details now looks much more closely at security and accounts: how long Windows keeps getting security updates, failed sign-ins, Remote Desktop, shared folders, passwords and every user profile on the computer. It also explains hardware errors and crashes better, telling apart those that come from a card or from a Windows Fix-Up run. Clearing the browser cache no longer leaves extensions half working or makes the browser say it crashed.
+
 ### New
 
 - **More in System details.**
@@ -21,15 +25,15 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
-- **Crashes during a Windows Fix-Up run are marked.** In System details, program crashes, programs not responding, blue screens, unexpected shutdowns and hardware errors that happened while Windows Fix-Up was running say so, and so do the failures in **What happened (14 days)**. They stay listed, but a program that crashed only during a run no longer turns the item into a warning: the repairs restart services and re-register apps, which can make a program crash once.
 - **Hardware errors in System details say where they come from.** **Hardware errors (30 days)** now groups the errors by the part that reported them (memory, processor or a PCI Express connection), names the card or drive on a PCI Express connection (for example a capture card), and gives advice that fits: a memory test only for memory errors. Corrected errors on a PCI Express connection, which the hardware fixed itself, are a note instead of a warning unless there are very many.
+- **Crashes during a Windows Fix-Up run are marked.** In System details, program crashes, programs not responding, blue screens, unexpected shutdowns and hardware errors that happened while Windows Fix-Up was running say so, and so do the failures in **What happened (14 days)**. They stay listed, but a program that crashed only during a run no longer turns the item into a warning: the repairs restart services and re-register apps, which can make a program crash once.
 - **How long the memory test takes.** **Test the memory at the next restart** now estimates how much longer the restart takes from the computer's memory (for example about 1.5 to 3.5 hours with 64 GB, where it used to say 10 to 30 minutes for every computer), also for another computer being repaired, and says that nobody needs to stay with it.
 - **Copy the winget command for program updates.** After **Check for program updates** in System details, the copy icon on a program's line copies the command that updates it (for example `winget upgrade --id Mozilla.Firefox --exact`), and a button under the list copies `winget upgrade --all`, to paste into Terminal or PowerShell. Right-click the row for all the commands at once.
 
 ### Fixed
 
-- **Browser extensions after clearing the cache.** **Clear browser cache** no longer deletes the browsers' service worker storage. Chrome's and Edge's newer extensions run from it, and with it gone they half worked until the browser had been restarted. Sites' offline data stays too.
 - **"The browser crashed" after clearing the cache or history.** Browsers are now closed the way Windows closes them for a restart, so they save all their windows and tabs and no longer say they crashed or didn't shut down correctly. They used to be closed one window at a time and stopped after a few seconds if they were still busy.
+- **Browser extensions after clearing the cache.** **Clear browser cache** no longer deletes the browsers' service worker storage. Chrome's and Edge's newer extensions run from it, and with it gone they half worked until the browser had been restarted. Sites' offline data stays too.
 
 ## 2026.12.30.10 (2026-12-30)
 
