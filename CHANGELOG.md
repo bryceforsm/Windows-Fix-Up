@@ -27,6 +27,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 ### Fixed
 
 - **Browser extensions after clearing the cache.** **Clear browser cache** no longer deletes the browsers' service worker storage. Chrome's and Edge's newer extensions run from it, and with it gone they half worked until the browser had been restarted. Sites' offline data stays too.
+- **"The browser crashed" after clearing the cache or history.** Browsers are now closed the way Windows closes them for a restart, so they save all their windows and tabs and no longer say they crashed or didn't shut down correctly. They used to be closed one window at a time and stopped after a few seconds if they were still busy.
 
 ## 2026.12.30.10 (2026-12-30)
 

@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.1'
+$ScriptVersion = '2026.12.31.2'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -963,7 +963,7 @@ $OptionInfo = @{
                                Caution = 'Changes the disk''s partitions, which a restore point cannot undo: back up first. The last partition on the disk gets about 1 GB smaller.' }
     ClearBrowserCache     = @{ Group = 'Browsers'; Label = 'Clear browser cache'
                                Detail = 'Clears the saved copies of websites in Edge, Chrome, Firefox, Brave, Opera and Vivaldi, for every account on this computer. Fixes pages that load wrong or look broken, and frees space. Sign-ins, history, bookmarks and passwords stay.'
-                               Caution = 'Open browsers are closed (they offer to restore your tabs). Websites load a little slower the first time.' }
+                               Caution = 'Open browsers are closed, the way Windows closes them for a restart. Your tabs are kept: if they don''t come back when you reopen the browser, press Ctrl+Shift+T or find them in its History. Websites load a little slower the first time.' }
     # Not part of "Select all" or -All (NotInAll): it erases things people may want to keep.
     ClearBrowserHistory   = @{ Group = 'Browsers'; Label = 'Clear browser history and autofill'; NotInAll = $true
                                Detail = 'Deletes browsing and download history, form entries and saved addresses in the same browsers, for every account on this computer. Bookmarks, passwords, payment cards and sign-ins stay.'
@@ -12484,6 +12484,53 @@ function Invoke-BrowserSql([string]$Path, [string[]]$Statements) {
     } finally { [void][FixUp.Sqlite]::Close($Db) }
 }
 
+# Closes browsers the way Windows closes programs before it restarts for an update: Restart Manager asks each
+# browser to end its session, so it saves all its windows and tabs and records a clean exit (no "didn't shut down
+# correctly" or crash message next time). Only the browser's own process is asked; its tab and helper processes
+# end with it. A browser that does not answer in time gets its windows closed, and what is left after that is stopped,
+# such as one running in the background with no window (Edge's startup boost), which has no tabs open to lose.
+function Close-Browser([System.Diagnostics.Process[]]$Process, [int]$Seconds = 20) {
+    $Process = @($Process | Where-Object { -not $_.HasExited })
+    if (-not $Process) { return }
+    $Ids = @($Process | ForEach-Object { $_.Id })
+    $Parents = @{}
+    foreach ($C in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) { $Parents[[int]$C.ProcessId] = [int]$C.ParentProcessId }
+    $Main = @($Process | Where-Object { $Ids -notcontains $Parents[$_.Id] -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+    if (-not ('FixUp.RestartManager' -as [type])) {
+        Add-Type -Namespace FixUp -Name RestartManager -UsingNamespace System.Text -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct UniqueProcess { public int ProcessId; public long StartTime; }
+[DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] public static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+[DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] public static extern int RmRegisterResources(uint session, uint files, string[] fileNames, uint apps, UniqueProcess[] processes, uint services, string[] serviceNames);
+[DllImport("rstrtmgr.dll")] public static extern int RmShutdown(uint session, uint flags, IntPtr status);
+[DllImport("rstrtmgr.dll")] public static extern int RmEndSession(uint session);
+'@
+    }
+    $Apps = @(foreach ($P in $Main) { try { $U = New-Object FixUp.RestartManager+UniqueProcess; $U.ProcessId = $P.Id; $U.StartTime = $P.StartTime.ToFileTime(); $U } catch { } })
+    if ($Apps) {
+        $Session = [uint32]0
+        if ([FixUp.RestartManager]::RmStartSession([ref]$Session, 0, (New-Object System.Text.StringBuilder 64)) -eq 0) {
+            try {
+                if ([FixUp.RestartManager]::RmRegisterResources($Session, 0, $null, [uint32]$Apps.Count, [FixUp.RestartManager+UniqueProcess[]]$Apps, 0, $null) -eq 0) {
+                    [void][FixUp.RestartManager]::RmShutdown($Session, 0, [IntPtr]::Zero)
+                }
+            } finally { [void][FixUp.RestartManager]::RmEndSession($Session) }
+        }
+    }
+    # Restart Manager gives up on a browser that takes long to answer, which may still be saving: wait for it.
+    $Until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $Until -and @($Main | Where-Object { -not $_.HasExited })) { Start-Sleep -Milliseconds 500 }
+    foreach ($Round in 1..5) {
+        $Windows = @($Process | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Refresh(); $_ } | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+        if (-not $Windows) { break }
+        foreach ($P in $Windows) { try { [void]$P.CloseMainWindow() } catch { } }
+        Start-Sleep -Seconds 3
+    }
+    $Left = @($Process | Where-Object { -not $_.HasExited })
+    if ($Left) { Start-Sleep -Seconds 2; $Left = @($Left | Where-Object { -not $_.HasExited }); $Left | Stop-Process -Force -ErrorAction SilentlyContinue }
+    # The browsers that had to be stopped.
+    @($Left | Select-Object -ExpandProperty ProcessName -Unique)
+}
+
 function Format-BrowserSize([double]$Bytes) {
     if ($Bytes -ge 1GB) { return '{0:N1} GB' -f ($Bytes / 1GB) }
     if ($Bytes -ge 1MB) { return '{0:N0} MB' -f ($Bytes / 1MB) }
@@ -12491,23 +12538,18 @@ function Format-BrowserSize([double]$Bytes) {
 }
 
 if ($ClearBrowserCache -or $ClearBrowserHistory) {
-    # Browsers lock their files while they run. Those open on this desktop are asked to close (they offer to restore
-    # the tabs next time), then the rest, such as Edge's background startup boost, are stopped. Browsers open in
-    # another account that is signed in are left alone, and that account's browser is skipped.
+    # Browsers lock their files while they run. Those open on this desktop are closed the way Windows closes them for
+    # an update restart (see Close-Browser), so they keep all their windows and tabs to restore next time. Browsers
+    # open in another account that is signed in are left alone, and that account's browser is skipped.
     Invoke-Task -Description 'Closing web browsers...' -ScriptBlock {
         $Names = 'msedge', 'chrome', 'brave', 'vivaldi', 'opera', 'firefox', 'chromium'
         $Session = (Get-Process -Id $PID).SessionId
         $Open = @(Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Session })
         if (-not $Open) { Write-HostTimestamp 'No browsers are open.'; return }
         Write-HostTimestamp "Closing: $(($Open | Select-Object -ExpandProperty ProcessName -Unique) -join ', ')."
-        foreach ($Round in 1..3) {
-            $Windows = @(Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
-            if (-not $Windows) { break }
-            foreach ($P in $Windows) { try { [void]$P.CloseMainWindow() } catch { } }
-            Start-Sleep -Seconds 3
-        }
-        Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Session } | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 2
+        $Stopped = @(Close-Browser -Process $Open)
+        if ($Stopped) { Write-HostTimestamp "Stopped what did not close by itself (such as a browser running in the background): $($Stopped -join ', ')." }
+        Start-Sleep -Seconds 1
     }
 }
 
