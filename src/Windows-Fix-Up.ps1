@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.14'
+$ScriptVersion = '2026.12.30.15'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5624,13 +5624,11 @@ Invoke-Check 'Remote Desktop' {
     $Nla = if ($null -ne $Pol.UserAuthentication) { $Pol.UserAuthentication -eq 1 } else { $Rdp.UserAuthentication -ne 0 }
     $Port = [int]$Rdp.PortNumber
     $Allowed = @(@(Get-GroupMembers 'S-1-5-32-544') + @(Get-GroupMembers 'S-1-5-32-555') | ForEach-Object { $_.Name -replace '^BUILTIN\\', '' } | Select-Object -Unique)
-    $Firewall = @(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -Direction Inbound -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq 'True' }).Count -gt 0
     $Sessions = @(Get-Events @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21; StartTime = $Since30 } 1000 |
         Where-Object { "$($_.Properties[2].Value)" -and "$($_.Properties[2].Value)" -ne 'LOCAL' })
     $Fields = @(
         New-Field 'Sign-in first (NLA)' $(if ($Nla) { 'Required' } else { 'Not required' })
         New-Field 'Port' $(if ($Port -and $Port -ne 3389) { "$Port (not the usual 3389)" } elseif ($Port) { "$Port" })
-        New-Field 'Firewall' $(if ($Firewall) { 'Lets Remote Desktop in' } else { 'Remote Desktop rules off' })
         New-Field 'Who may connect' ($Allowed -join ', ')
         foreach ($G in @($Sessions | Group-Object { "$($_.Properties[0].Value)" } | Sort-Object Count -Descending | Select-Object -First 6)) {
             $Last = ($G.Group | Sort-Object TimeCreated -Descending)[0]
