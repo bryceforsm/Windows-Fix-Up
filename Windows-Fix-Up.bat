@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.11'
+$ScriptVersion = '2026.12.30.12'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5755,7 +5755,135 @@ Invoke-Check 'Profile' {
         Add-Item 'Profile' 'Loaded normally' 'OK' $(if ($Backup) { 'A backup entry (.bak) is left from an earlier profile problem; while sign-in works normally it can stay.' } else { '' }) $Fields
     }
 }
-Invoke-Check 'Local groups' {
+# Every user profile stored on this computer, also those of people who signed in once (cached profiles), and when each
+# was really last used. Found as Windows Profile Cleanup finds them (Additional\Windows-Profile-Cleanup, Get-ProfileList
+# and Get-OrphanedFolder): keep the two alike. Not Win32_UserProfile's LastUseTime, which backups, antivirus scans and
+# updates move; the newest of Windows' sign-in and sign-out record, the User Profile Service's sign-in history and a
+# local account's last sign-in; failing those, an estimate. Also the orphaned folders in the profiles folder (no
+# profile points to them). Sizes and removal are left to Windows Profile Cleanup.
+Invoke-Check 'User profiles' {
+    $ListPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    $Now = Get-Date
+    # Registry DWORD pairs (High, Low) to a date; DWORDs come back signed, so the bits are reinterpreted.
+    $FromParts = {
+        param($High, $Low)
+        if ($null -eq $High -or $null -eq $Low) { return $null }
+        $H = [uint64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$High), 0)
+        $L = [uint64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$Low), 0)
+        $FileTime = [int64](($H -shl 32) -bor $L)
+        if ($FileTime -le 0) { return $null }
+        try { [DateTime]::FromFileTime($FileTime) } catch { $null }
+    }
+    $LocalAccounts = @{}
+    Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True' -ErrorAction SilentlyContinue | ForEach-Object { $LocalAccounts[$_.SID] = $_.Name }
+    $MachineSid = $LocalAccounts.Keys | Where-Object { $_ -like 'S-1-5-21-*' } | Select-Object -First 1 | ForEach-Object { $_ -replace '-\d+$', '' }
+    $Cim = @{}
+    Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue | ForEach-Object { $Cim[$_.SID] = $_ }
+    # Sign-ins (1) and sign-outs (3) the User Profile Service logged, newest per user.
+    $Logged = @{}
+    Get-Events @{ LogName = 'Microsoft-Windows-User Profile Service/Operational'; Id = 1, 3 } 5000 |
+        ForEach-Object { $Who = "$($_.UserId)"; if ($Who -and -not $Logged.ContainsKey($Who)) { $Logged[$Who] = $_.TimeCreated } }
+    $ListKey = Get-Item -LiteralPath $ListPath -ErrorAction Stop
+    $Found = New-Object System.Collections.Generic.List[object]
+    foreach ($Key in @(Get-ChildItem -LiteralPath $ListPath -ErrorAction Stop)) {
+        $Sid = $Key.PSChildName
+        # People only: local and domain accounts (S-1-5-21) and Microsoft Entra accounts (S-1-12-1); not system
+        # accounts or the "SID.bak" leftovers of broken profiles.
+        if ($Sid -notmatch '^S-1-(5-21|12-1)-[\d-]+$') { continue }
+        $Info = $Cim[$Sid]
+        $Folder = [Environment]::ExpandEnvironmentVariables("$($Key.GetValue('ProfileImagePath'))")
+        $FolderExists = [bool]($Folder -and (Test-Path -LiteralPath $Folder))
+        $Leaf = if ($Folder) { Split-Path $Folder -Leaf } else { $Sid }
+        $Account = try { (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch { $null }
+        $Type = if ($Sid -like 'S-1-12-1-*') { 'Microsoft Entra' } elseif ($MachineSid -and $Sid -like "$MachineSid-*") { 'Local' } else { 'Domain' }
+        $Notes = @()
+        if (-not $Account) { $Notes += if ($Type -eq 'Local') { 'account deleted' } else { 'account not found' } }
+        $Evidence = @()
+        foreach ($Pair in @(@('LocalProfileLoadTime', 'Windows sign-in record'), @('LocalProfileUnloadTime', 'Windows sign-out record'), @('ProfileLoadTime', 'Windows sign-in record'))) {
+            $When = & $FromParts $Key.GetValue("$($Pair[0])High") $Key.GetValue("$($Pair[0])Low")
+            if ($When) { $Evidence += [PSCustomObject]@{ Time = $When; Source = $Pair[1] } }
+        }
+        if ($Logged.ContainsKey($Sid)) { $Evidence += [PSCustomObject]@{ Time = $Logged[$Sid]; Source = 'Windows sign-in history (event log)' } }
+        if ($Type -eq 'Local' -and $LocalAccounts.ContainsKey($Sid)) {
+            try {
+                $LastLogin = ([ADSI]"WinNT://$env:COMPUTERNAME/$($LocalAccounts[$Sid]),user").Properties['LastLogin'].Value
+                if ($LastLogin -is [datetime]) { $Evidence += [PSCustomObject]@{ Time = $LastLogin; Source = 'local account sign-in' } }
+            } catch { }
+        }
+        $Best = $Evidence | Where-Object { $_.Time -le $Now.AddDays(1) } | Sort-Object Time -Descending | Select-Object -First 1
+        $HiveTime = $null
+        if (-not $Best -and $FolderExists) {
+            # Estimates: when the user last opened a file (updates don't write there), else their settings files.
+            $Recent = Join-Path $Folder 'AppData\Roaming\Microsoft\Windows\Recent'
+            $Opened = @(Get-Item -LiteralPath $Recent -Force -ErrorAction SilentlyContinue) +
+                @(Get-ChildItem -LiteralPath $Recent -Force -ErrorAction SilentlyContinue) +
+                @(Get-ChildItem -LiteralPath (Join-Path $Recent 'AutomaticDestinations') -Force -ErrorAction SilentlyContinue) |
+                Where-Object { $_ -and $_.LastWriteTime -le $Now.AddDays(1) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($Opened) { $Best = [PSCustomObject]@{ Time = $Opened.LastWriteTime; Source = 'estimate: last file opened' } }
+            else {
+                $HiveTime = @('NTUSER.DAT', 'AppData\Local\Microsoft\Windows\UsrClass.dat') |
+                    ForEach-Object { Get-Item -LiteralPath (Join-Path $Folder $_) -Force -ErrorAction SilentlyContinue } |
+                    Where-Object { $_ } | ForEach-Object LastWriteTime | Sort-Object -Descending | Select-Object -First 1
+                if ($HiveTime) { $Best = [PSCustomObject]@{ Time = $HiveTime; Source = 'estimate: user settings last saved' } }
+            }
+        }
+        $Loaded = [bool](($Info -and $Info.Loaded) -or (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid"))
+        if ($Loaded) { $Notes += 'in use now' }
+        if ($Info) {
+            if ($Info.Status -band 1) { $Notes += 'temporary profile' }
+            if ($Info.Status -band 8) { $Notes += 'corrupt' }
+            if ($Info.RoamingConfigured) { $Notes += 'roaming' }
+        }
+        if (-not $FolderExists) { $Notes += 'folder missing' }
+        $Found.Add([PSCustomObject]@{
+            UserName = if ($Account) { $Account } else { "(unknown) $Leaf" }; Type = $Type; Folder = $Folder; Sid = $Sid
+            LastUsed = if ($Best) { $Best.Time } else { $null }; Source = if ($Best) { $Best.Source } else { 'unknown' }
+            Notes = $Notes; HiveTime = $HiveTime; Orphan = $false
+        })
+    }
+    # Settings files that changed within minutes of each other in 3 or more profiles were changed by Windows (usually
+    # an update), not by the users: that date says nothing.
+    $Hives = @($Found | Where-Object HiveTime | Sort-Object HiveTime)
+    foreach ($H in $Hives) {
+        $Near = @($Hives | Where-Object { [Math]::Abs(($_.HiveTime - $H.HiveTime).TotalMinutes) -le 30 })
+        if ($Near.Count -ge 3) { foreach ($P in $Near) { if ($P.LastUsed) { $P.Notes = @("date unknown: all profiles' settings changed together on $($P.HiveTime.ToString('yyyy-MM-dd HH:mm')) (an update)") + @($P.Notes); $P.LastUsed = $null; $P.Source = 'unknown' } } }
+    }
+    # Orphaned folders: directly in the profiles folder, not a link, and not used by Windows or any profile entry
+    # (also "SID.bak" entries and system accounts).
+    $Root = [Environment]::ExpandEnvironmentVariables("$($ListKey.GetValue('ProfilesDirectory'))")
+    if (-not $Root) { $Root = Split-Path $env:PUBLIC }
+    $Root = $Root.TrimEnd('\')
+    $Keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($Name in 'Default', 'Public', 'ProgramData') { $V = $ListKey.GetValue($Name); if ($V) { [void]$Keep.Add([Environment]::ExpandEnvironmentVariables("$V").TrimEnd('\')) } }
+    foreach ($Name in 'Public', 'Default', 'Default User', 'All Users') { [void]$Keep.Add("$Root\$Name") }
+    foreach ($Sub in @(Get-ChildItem -LiteralPath $ListPath -ErrorAction Stop)) { $V = $Sub.GetValue('ProfileImagePath'); if ($V) { [void]$Keep.Add([Environment]::ExpandEnvironmentVariables("$V").TrimEnd('\')) } }
+    if ($env:USERPROFILE) { [void]$Keep.Add($env:USERPROFILE.TrimEnd('\')) }
+    foreach ($Dir in @(Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($Dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($Keep.Contains($Dir.FullName.TrimEnd('\'))) { continue }
+        $Last = @(@($Dir.LastWriteTime) + @(foreach ($F in 'NTUSER.DAT', 'AppData\Local\Microsoft\Windows\UsrClass.dat') { $I = Get-Item -LiteralPath (Join-Path $Dir.FullName $F) -Force -ErrorAction SilentlyContinue; if ($I) { $I.LastWriteTime } }) | Sort-Object -Descending)[0]
+        $Found.Add([PSCustomObject]@{ UserName = "(orphaned folder) $($Dir.Name)"; Type = 'Orphaned folder'; Folder = $Dir.FullName; Sid = ''; LastUsed = $Last; Source = 'estimate: folder last changed'; Notes = @('no profile uses it'); HiveTime = $null; Orphan = $true })
+    }
+    if (-not $Found.Count) { return }
+    $Old = 90
+    $Sorted = @($Found | Sort-Object @{ Expression = { if ($_.LastUsed) { $_.LastUsed } else { [datetime]::MinValue } } }, UserName) # oldest (and unknown) first
+    $Profiles = @($Sorted | Where-Object { -not $_.Orphan })
+    $Orphans = @($Sorted | Where-Object { $_.Orphan })
+    $Stale = @($Profiles | Where-Object { $_.LastUsed -and ($Now - $_.LastUsed).TotalDays -ge $Old })
+    $Fields = @(foreach ($P in $Sorted) {
+        $When = if ($P.LastUsed) { "last used $($P.LastUsed.ToString('yyyy-MM-dd')) ($(Format-Age $P.LastUsed))" } else { 'last use unknown' }
+        $Kind = if ($P.Orphan) { '' } else { "$($P.Type) account" }
+        $Line = (@($When, $Kind) + @($P.Notes) | Where-Object { $_ }) -join ', '
+        New-Field $P.UserName $Line "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })"
+    })
+    $Value = "$($Profiles.Count) profile$(if ($Profiles.Count -ne 1) { 's' })"
+    if ($Stale) { $Value += ", $($Stale.Count) not used in $Old days" }
+    if ($Orphans) { $Value += ", $($Orphans.Count) orphaned folder$(if ($Orphans.Count -ne 1) { 's' })" }
+    $Level = if ($Stale -or $Orphans) { 'Note' } else { 'Info' }
+    $Table = (@("User`tAccount type`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
+    $Detail = 'Every profile stored on this computer, also of people who signed in only once (cached profiles); oldest first. "Last used" comes from Windows'' sign-in records, not the date Windows shows, which backups and updates move. Hover a line for its folder. Old profiles take up space: Windows Profile Cleanup (in Additional on the Windows Fix-Up GitHub page) shows their sizes and removes the ones you choose.'
+    Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table
+}Invoke-Check 'Local groups' {
     $Computer = [ADSI]"WinNT://$env:COMPUTERNAME,computer"
     $Children = @($Computer.Children)
     # A member's name: local accounts without the computer's name in front, built-in ones without NT AUTHORITY\ or BUILTIN\.

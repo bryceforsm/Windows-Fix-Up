@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### New
+
+- **User profiles in System details.** **Accounts and groups** now lists every user profile stored on the computer, also the cached profiles of people who signed in only once, oldest first, with when each was really last used, its account type, and notes such as "in use now", "account not found" or "temporary profile". It also lists orphaned folders in C:\Users that no profile uses. The dates come from Windows' sign-in records, found the way Windows Profile Cleanup finds them, so backups and updates don't make old profiles look recently used. Right-click the row to copy it as a table.
+
 ### Improved
 
 - **Copy the winget command for program updates.** After **Check for program updates** in System details, the copy icon on a program's line copies the command that updates it (for example `winget upgrade --id Mozilla.Firefox --exact`), and a button under the list copies `winget upgrade --all`, to paste into Terminal or PowerShell. Right-click the row for all the commands at once.
