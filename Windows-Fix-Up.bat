@@ -142,7 +142,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.5'
+$ScriptVersion = '2026.12.30.6'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -6514,7 +6514,7 @@ function Read-RemoteTarget($Owner, $Target, $Failure, [switch]$Local, [string]$H
       <TextBlock x:Name="ConnectIntro" Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"/>
       <TextBlock Text="Computer name or IP address" Margin="0,14,0,4"/>
       <TextBox x:Name="ConnectName" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
-      <CheckBox x:Name="ConnectOther" Content="Sign in with another account" Margin="0,12,0,0"/>
+      <CheckBox x:Name="ConnectOther" Content="Sign in with another account" Margin="0,12,0,0" Foreground="#1F2328"/>
       <StackPanel x:Name="ConnectAccount" Visibility="Collapsed" Margin="24,8,0,0">
         <TextBlock Text="User name" Margin="0,0,0,4"/>
         <TextBox x:Name="ConnectUser" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
