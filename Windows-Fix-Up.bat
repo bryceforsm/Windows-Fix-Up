@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.10'
+$ScriptVersion = '2026.12.30.11'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -8197,13 +8197,16 @@ function Update-DetailAction($State) {
     & $State.Def.Done $State $Result
 }
 
-# What a button found: the text under it, the list of what it found, and maybe a new value for the row. The item gets
-# them after its own fields (and the text as a last one), for the menu and the report.
-function Set-ActionResult($State, [string]$Text, $Fields, [string]$Value) {
+# What a button found: the text under it, the list of what it found, maybe a new value for the row, and maybe more
+# under the list ($Extra, such as a button). The item gets them after its own fields (and the text as a last one), for
+# the menu and the report.
+function Set-ActionResult($State, [string]$Text, $Fields, [string]$Value, $Extra = $null) {
     $State.Status.Text = $Text
     if (@($Fields).Count) {
-        $List = New-FieldList @($Fields)
+        $List = New-Object System.Windows.Controls.StackPanel # (taken away whole when the button runs again)
         $List.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+        [void]$List.Children.Add((New-FieldList @($Fields)))
+        if ($Extra) { [void]$List.Children.Add($Extra) }
         [void]$State.Panel.Children.Add($List)
         Set-TextBoxMenu $List $State.Row.ContextMenu
         $State.List = $List
@@ -8223,8 +8226,46 @@ function Show-WingetResult($State, $Result) {
         $State.Status.Text = if ($Result.Code -eq 0 -or $Result.Note) { "No newer versions found. (winget: $(if ($Result.Note) { $Result.Note } else { 'nothing to update' }))" } else { 'winget could not check (error 0x{0:X8}). {1}' -f ([int64]$Result.Code -band 4294967295), $Result.Errors }
         return
     }
-    $Fields = @(foreach ($R in $Rows) { @{ Label = $R.Name; Value = "$($R.Version) -> $($R.Available)"; Tip = "ID: $($R.Id)" } })
-    Set-ActionResult $State "$($Rows.Count) program(s) have a newer version. The option ""Update installed apps"" installs them all; to update one, run: winget upgrade --id followed by its ID (hover a line to see it)." $Fields "$($Rows.Count) with a newer version"
+    # The command that updates each one, to paste into a terminal. winget shortens a long name or ID with "..." (one
+    # character): such an ID would not be found, so then the name, and if both are shortened, the list again.
+    $Cut = [string][char]0x2026
+    $Fields = @(foreach ($R in $Rows) {
+        $Command = if ($R.Id -and -not $R.Id.Contains($Cut)) { "winget upgrade --id $($R.Id) --exact" }
+                   elseif ($R.Name -and -not $R.Name.Contains($Cut)) { "winget upgrade --name `"$($R.Name)`" --exact" }
+                   else { 'winget upgrade' }
+        @{ Label = $R.Name; Value = "$($R.Version) -> $($R.Available)"; Tip = "ID: $($R.Id)`n$Command"; Copy = $Command; CopyTip = "Copy the command that updates it: $Command" }
+    })
+    $All = New-Object System.Windows.Controls.Button
+    $All.Content = New-Object System.Windows.Controls.StackPanel
+    $All.Content.Orientation = 'Horizontal'
+    $Glyph = New-Object System.Windows.Controls.TextBlock
+    $Glyph.Text = [string][char]0xE8C8 # Copy
+    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph.Margin = New-Object System.Windows.Thickness 0, 1, 8, 0
+    $Glyph.VerticalAlignment = 'Center'
+    $Label = New-Object System.Windows.Controls.TextBlock
+    $Label.Text = 'Copy the command that updates them all'
+    $Label.VerticalAlignment = 'Center'
+    [void]$All.Content.Children.Add($Glyph)
+    [void]$All.Content.Children.Add($Label)
+    $All.FontSize = 12
+    $All.Padding = New-Object System.Windows.Thickness 10, 3, 10, 3
+    $All.MinWidth = 0
+    $All.Margin = New-Object System.Windows.Thickness 0, 6, 0, 0
+    $All.HorizontalAlignment = 'Left'
+    $All.ToolTip = 'Puts "winget upgrade --all" on the clipboard, to paste into Terminal or PowerShell. Some programs ask for permission as they update.'
+    $All.Tag = @{ Label = $Label; Text = $Label.Text }
+    $All.Add_Click({
+        try { Copy-Text 'winget upgrade --all' } catch { return }
+        $Done = $this.Tag
+        $Done.Label.Text = 'Copied: winget upgrade --all'
+        $Timer = New-Object System.Windows.Threading.DispatcherTimer
+        $Timer.Interval = [TimeSpan]::FromSeconds(2)
+        $Done.Timer = $Timer
+        $Timer.Add_Tick({ $Done.Timer.Stop(); $Done.Label.Text = $Done.Text }.GetNewClosure())
+        $Timer.Start()
+    })
+    Set-ActionResult $State "$($Rows.Count) program(s) have a newer version. The option ""Update installed apps"" installs them all. To update them in a terminal instead, copy a command: point at a line for the copy icon of the command that updates that one, or use the button under the list for all of them." $Fields "$($Rows.Count) with a newer version" $All
 }
 
 function Show-ConnectionResult($State, $Result) {
@@ -8290,7 +8331,8 @@ function New-SelectableText([string]$Text, [string]$Color = '#1F2328', [double]$
 
 # One value with its copy icon, which shows while the pointer is over the line. With a label, the label column lines up
 # with the other fields of the same list (SharedSizeGroup).
-function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328', [double]$Size = 13, [switch]$NoLabel, [string]$Tip = '', [double]$Share = -1) {
+# -Copy: what its copy button copies instead of the value (with -CopyTip, the button's tip), for example a command.
+function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328', [double]$Size = 13, [switch]$NoLabel, [string]$Tip = '', [double]$Share = -1, [string]$Copy = '', [string]$CopyTip = '') {
     $Line = New-Object System.Windows.Controls.Border
     $Line.CornerRadius = New-Object System.Windows.CornerRadius 4
     $Line.Background = [System.Windows.Media.Brushes]::Transparent
@@ -8349,11 +8391,11 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
     $Glyph.FontSize = 12
     $Glyph.Text = [string][char]0xE8C8 # Copy
     $Icon.Content = $Glyph
-    $Icon.ToolTip = if ($Label) { "Copy $Label" } else { 'Copy' }
+    $Icon.ToolTip = if ($CopyTip) { $CopyTip } elseif ($Label) { "Copy $Label" } else { 'Copy' }
     $Icon.Opacity = 0
     $Icon.VerticalAlignment = 'Top'
     $Icon.Margin = New-Object System.Windows.Thickness 6, -1, 2, -1
-    $Icon.Tag = @{ Value = $Value; Glyph = $Glyph; Line = $Line; Copied = $false; Share = $Share }
+    $Icon.Tag = @{ Value = $(if ($Copy) { $Copy } else { $Value }); Glyph = $Glyph; Line = $Line; Copied = $false; Share = $Share; Tip = $Icon.ToolTip }
     $Icon.Add_Click({ Copy-FieldValue $this })
     [System.Windows.Controls.Grid]::SetColumn($Icon, $Column + 1)
     [void]$Grid.Children.Add($Icon)
@@ -8372,7 +8414,7 @@ function New-FieldList($Fields, [switch]$Section) {
     $List.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
     if (-not $Section) { [System.Windows.Controls.Grid]::SetIsSharedSizeScope($List, $true) }
     $Labeled = @($Fields | Where-Object { $_.Label }).Count -gt 0
-    foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)" -Share $(if ($null -ne $F.Share) { $F.Share } else { -1 }))) }
+    foreach ($F in $Fields) { [void]$List.Children.Add((New-FieldRow $F.Label $F.Value '#1F2328' 13 -NoLabel:(-not $Labeled) -Tip "$($F.Tip)" -Share $(if ($null -ne $F.Share) { $F.Share } else { -1 }) -Copy "$($F.Copy)" -CopyTip "$($F.CopyTip)")) }
     return $List
 }
 
@@ -8392,7 +8434,7 @@ function Copy-FieldValue($Icon) {
         $Done.State.Copied = $false
         $Done.State.Glyph.Text = [string][char]0xE8C8
         $Done.State.Glyph.ClearValue([System.Windows.Controls.TextBlock]::ForegroundProperty)
-        $Done.Icon.ToolTip = 'Copy'
+        $Done.Icon.ToolTip = $Done.State.Tip
         if (-not $Done.State.Line.IsMouseOver) { $Done.Icon.Opacity = 0 }
     }.GetNewClosure())
     $Timer.Start()
@@ -8590,6 +8632,8 @@ function Update-RowMenu($Row, $OpenArgs) {
     $IsList = $Item.Table -or $Fields.Count -gt 8 -or @($Fields | Where-Object { -not $_.Label }).Count
     if ($Fields.Count -and -not $IsList) { foreach ($F in $Fields) { Add-MenuCopy $Menu "Copy $($F.Label)" $F.Value } }
     elseif ($Fields.Count) { Add-MenuCopy $Menu 'Copy the list' (@($Fields | ForEach-Object { if ($_.Label) { "$($_.Label)`t$($_.Value)" } else { $_.Value } }) -join "`r`n") }
+    $Commands = @($Fields | Where-Object { $_.Copy } | ForEach-Object { $_.Copy } | Select-Object -Unique) # (program updates)
+    if ($Commands) { Add-MenuCopy $Menu 'Copy the commands' ($Commands -join "`r`n") }
     [void]$Menu.Items.Add((New-MenuLine))
     Add-MenuCopy $Menu 'Copy all of this' (Get-ItemText $Item)
     if ($Item.Table) { Add-MenuCopy $Menu 'Copy as a table (for Excel)' $Item.Table }
