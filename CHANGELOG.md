@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### Improved
+
+- **Copy the winget command for program updates.** After **Check for program updates** in System details, the copy icon on a program's line copies the command that updates it (for example `winget upgrade --id Mozilla.Firefox --exact`), and a button under the list copies `winget upgrade --all`, to paste into Terminal or PowerShell. Right-click the row for all the commands at once.
+
 ## 2026.12.30.10 (2026-12-30)
 
 ### New
