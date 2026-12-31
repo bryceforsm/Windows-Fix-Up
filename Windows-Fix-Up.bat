@@ -142,7 +142,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.3'
+$ScriptVersion = '2026.12.30.4'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -529,6 +529,7 @@ try {
             Build     = "$($Os.BuildNumber)"
             Drive     = $env:SystemDrive
             Free      = [double]$Disk.FreeSpace
+            Size      = [double]$Disk.Size
             SafeMode  = "$((Get-CimInstance -ClassName Win32_ComputerSystem).BootupState)" -like 'Fail*'
             Battery   = [bool](Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Where-Object { $_.BatteryStatus -eq 1 })
             Pending   = @(Get-PendingRestartReason)
@@ -991,6 +992,7 @@ $ThemePalette = [ordered]@{
     'D0D7DE' = 'D0D7DE', '42474E'   # permission window border
     'F3F6FA' = 'F3F6FA', '30343A'   # row under the mouse
     'E8F1FB' = 'E8F1FB', '1E3550'   # blue tint: focused or selected row, status icon
+    'F2F7FD' = 'F2F7FD', '1F2836'   # lighter blue tint: an optional fix that is switched on
     'E5E7EB' = 'E5E7EB', '3A3E45'   # progress bar track
     'EEF0F3' = 'EEF0F3', '30333A'
     'F1F2F4' = 'F1F2F4', '2C2F34'
@@ -1222,6 +1224,47 @@ function Convert-ThemeXaml([xml]$Doc) {
               <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
               <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0"/>
             </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F1FB"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.6"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <!-- An optional fix on the first page: a Toggle that is tinted, with a blue bar at its left, while switched on. -->
+  <Style x:Key="OptionToggle" TargetType="CheckBox">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="#1F2328"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="Row" Background="Transparent" CornerRadius="8">
+            <Grid>
+              <Rectangle x:Name="Bar" Width="3" RadiusX="1.5" RadiusY="1.5" Fill="{DynamicResource ThemeAccentFill}" HorizontalAlignment="Left" Margin="0,10" Visibility="Collapsed"/>
+              <DockPanel Margin="12,9,10,9">
+                <Grid DockPanel.Dock="Right" Width="40" Height="20" Margin="14,1,0,0" VerticalAlignment="Top">
+                  <Border x:Name="Track" CornerRadius="10" Background="#FFFFFF" BorderBrush="#8A9099" BorderThickness="1"/>
+                  <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#5F6670" HorizontalAlignment="Left" Margin="4,0,0,0"/>
+                </Grid>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </DockPanel>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F3F6FA"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="#F2F7FD"/>
+              <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource ThemeAccentFill}"/>
+              <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource ThemeAccentFill}"/>
+              <Setter TargetName="Knob" Property="Fill" Value="White"/>
+              <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+              <Setter TargetName="Knob" Property="Margin" Value="0,0,4,0"/>
+            </Trigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions><Condition Property="IsChecked" Value="True"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
+              <Setter TargetName="Row" Property="Background" Value="#E8F1FB"/>
+            </MultiTrigger>
             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F1FB"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.6"/></Trigger>
           </ControlTemplate.Triggers>
@@ -1826,22 +1869,43 @@ if (-not $Options) {
 
       <Border Grid.Row="0" Style="{StaticResource Card}">
         <StackPanel>
-          <!-- The computer line has the full width; the buttons sit beside the description, which can wrap. -->
-          <TextBlock x:Name="SystemInfo" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+          <!-- The computer being repaired: an icon, its name, Windows and the Windows drive (see Set-ComputerLine), and the
+               link to choose another computer. Below: the warnings, a rule, then the description and the buttons. -->
+          <DockPanel>
+            <Border DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="11" Background="#E8F1FB" Margin="0,0,14,0" VerticalAlignment="Center">
+              <TextBlock x:Name="ComputerIcon" Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <TextBlock DockPanel.Dock="Right" Margin="16,3,0,0" VerticalAlignment="Top"><Run FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Foreground="#0067C0" BaselineAlignment="Center"/><Run Text=" "/><Hyperlink x:Name="TargetButton" Foreground="#0067C0"
+                       ToolTip="Repair another computer on your network, over PowerShell remoting">Other computer...</Hyperlink></TextBlock>
+            <StackPanel VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="SystemInfo" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Border x:Name="RemoteBadge" Visibility="Collapsed" Background="#E8F1FB" CornerRadius="10" Padding="9,2" Margin="10,1,0,0" VerticalAlignment="Center">
+                  <TextBlock Foreground="#0067C0" FontSize="12" FontWeight="SemiBold"><Run FontFamily="Segoe MDL2 Assets" Text="&#xE968;" BaselineAlignment="Center"/><Run Text="  Over the network"/></TextBlock>
+                </Border>
+              </StackPanel>
+              <WrapPanel Margin="0,3,0,0">
+                <TextBlock Foreground="#4B5563" Margin="0,0,20,0" VerticalAlignment="Center"><Run FontFamily="Segoe MDL2 Assets" Text="&#xE770;" BaselineAlignment="Center"/><Run Text="  "/><Run x:Name="OsText"/></TextBlock>
+                <StackPanel x:Name="DrivePanel" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
+                  <TextBlock Foreground="#4B5563" VerticalAlignment="Center"><Run FontFamily="Segoe MDL2 Assets" Text="&#xEDA2;" BaselineAlignment="Center"/><Run Text="  "/><Run x:Name="DriveText"/></TextBlock>
+                  <ProgressBar x:Name="DriveBar" Width="96" Height="6" Margin="10,1,0,0" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </WrapPanel>
+            </StackPanel>
+          </DockPanel>
           <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6"
                   Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
             <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
           </Border>
-          <DockPanel Margin="0,8,0,0">
+          <Border Height="1" Background="#E1E5EB" Margin="0,12,0,10"/>
+          <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-              <Button x:Name="TargetButton" Content="Other computer..." Padding="12,5" MinWidth="0"
-                      ToolTip="Repair another computer on your network, over PowerShell remoting"/>
-              <Button x:Name="HistoryButton" Content="Previous runs" Padding="12,5" MinWidth="0" Visibility="Collapsed"
-                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"/>
-              <Button x:Name="PickStepsButton" Content="Choose steps" Padding="12,5" MinWidth="0"
-                      ToolTip="Run one step, or a few, instead of the whole repair"/>
-              <Button x:Name="DetailsButton" Content="System details" Padding="12,5" MinWidth="0"
-                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"/>
+              <Button x:Name="HistoryButton" Padding="12,5" MinWidth="0" Visibility="Collapsed"
+                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Previous runs" VerticalAlignment="Center"/></StackPanel></Button>
+              <Button x:Name="PickStepsButton" Padding="12,5" MinWidth="0"
+                      ToolTip="Run one step, or a few, instead of the whole repair"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE762;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Choose steps" VerticalAlignment="Center"/></StackPanel></Button>
+              <Button x:Name="DetailsButton" Padding="12,5" MinWidth="0"
+                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="System details" VerticalAlignment="Center"/></StackPanel></Button>
             </StackPanel>
             <TextBlock TextWrapping="Wrap" Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
           </DockPanel>
@@ -1869,19 +1933,25 @@ if (-not $Options) {
         <StackPanel>
           <!-- A setting of the run, not an optional fix: on by default, and switching it off passes -SkipRestorePoint. -->
           <CheckBox x:Name="RestorePointCheck" Style="{StaticResource Toggle}" IsChecked="True" Margin="0,0,0,2" ToolTip="Switched off: -SkipRestorePoint">
-            <StackPanel>
-              <TextBlock x:Name="RestorePointLabel" FontWeight="SemiBold"/>
-              <TextBlock x:Name="RestorePointDetail" Foreground="#4B5563" TextWrapping="Wrap"/>
-              <TextBlock x:Name="RestorePointNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"/>
-            </StackPanel>
+            <DockPanel>
+              <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="9" Background="#E8F1FB" Margin="0,0,12,0" VerticalAlignment="Top"><TextBlock Text="&#xE777;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <StackPanel>
+                <TextBlock x:Name="RestorePointLabel" FontWeight="SemiBold"/>
+                <TextBlock x:Name="RestorePointDetail" Foreground="#4B5563" TextWrapping="Wrap"/>
+                <TextBlock x:Name="RestorePointNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"/>
+              </StackPanel>
+            </DockPanel>
           </CheckBox>
           <CheckBox x:Name="RestartCheck" Style="{StaticResource Toggle}">
-            <StackPanel>
-              <TextBlock Text="Restart automatically when finished" FontWeight="SemiBold"/>
-              <TextBlock x:Name="RestartDetail" Text="A 60-second countdown that you can cancel." Foreground="#4B5563" TextWrapping="Wrap"/>
-              <TextBlock x:Name="RestartNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"
-                         Text="Required because 'Remove and reinstall all network adapters' is switched on."/>
-            </StackPanel>
+            <DockPanel>
+              <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="9" Background="#E8F1FB" Margin="0,0,12,0" VerticalAlignment="Top"><TextBlock Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <StackPanel>
+                <TextBlock Text="Restart automatically when finished" FontWeight="SemiBold"/>
+                <TextBlock x:Name="RestartDetail" Text="A 60-second countdown that you can cancel." Foreground="#4B5563" TextWrapping="Wrap"/>
+                <TextBlock x:Name="RestartNote" TextWrapping="Wrap" Foreground="#B54708" FontSize="12" Visibility="Collapsed"
+                           Text="Required because 'Remove and reinstall all network adapters' is switched on."/>
+              </StackPanel>
+            </DockPanel>
           </CheckBox>
         </StackPanel>
       </Border>
@@ -1950,9 +2020,9 @@ if (-not $Options) {
     <!-- Footer -->
     <DockPanel Grid.Row="2" Margin="18,14,18,16" LastChildFill="False">
       <StackPanel x:Name="SetupButtons" DockPanel.Dock="Left" Orientation="Horizontal">
-        <Button x:Name="RecommendedButton" Content="Recommended" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"/>
-        <Button x:Name="SelectAllButton" Content="Select all"/>
-        <Button x:Name="ClearButton" Content="Clear"/>
+        <Button x:Name="RecommendedButton" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE734;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Recommended" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="SelectAllButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B3;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Select all" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="ClearButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE894;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Clear" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
       <Button x:Name="OpenLogButton" DockPanel.Dock="Left" Content="Open log file" Margin="0" Visibility="Collapsed"/>
       <Button x:Name="RunDetailsButton" DockPanel.Dock="Left" Content="System details" Visibility="Collapsed"/>
@@ -1962,7 +2032,7 @@ if (-not $Options) {
         <Button x:Name="CancelRestartButton" Content="Cancel restart" Visibility="Collapsed"/>
         <Button x:Name="CloseButton" Content="Close" Visibility="Collapsed"/>
         <Button x:Name="RestartNowButton" Content="Restart now" Style="{StaticResource Primary}" Visibility="Collapsed"/>
-        <Button x:Name="StartButton" Content="Start Fix-Up" Style="{StaticResource Primary}"/>
+        <Button x:Name="StartButton" Style="{StaticResource Primary}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,10,0" VerticalAlignment="Center"/><TextBlock x:Name="StartText" Text="Start Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
     </DockPanel>
   </Grid>
@@ -2095,13 +2165,32 @@ $Ui.RepoLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePat
 
 # The Windows version, free space and warnings take about half a second to read, so they are filled in just after the
 # window first appears (see ContentRendered below) instead of keeping it from showing.
-$Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  checking this computer..."
+# The computer card's top: the name, an "Over the network" badge for another computer, Windows ($Os: its name, or what
+# is going on, such as "Connecting..."), and the Windows drive with a bar of how full it is (when $Free is given).
+function Set-ComputerLine([string]$Name, [string]$Os, $Free = $null, $Size = $null, [string]$Drive = '', [switch]$Remote) {
+    $Ui.SystemInfo.Text = $Name
+    $Ui.RemoteBadge.Visibility = if ($Remote) { 'Visible' } else { 'Collapsed' }
+    $Ui.OsText.Text = $Os
+    if ($null -eq $Free) { $Ui.DrivePanel.Visibility = 'Collapsed'; return }
+    $Ui.DrivePanel.Visibility = 'Visible'
+    if ($Size) {
+        $Ui.DriveText.Text = '{0:N1} GB free of {1:N0} GB on {2}' -f ($Free / 1GB), ($Size / 1GB), $Drive
+        $Ui.DriveBar.Value = 100 * (1 - $Free / $Size)
+        $Ui.DriveBar.Visibility = 'Visible'
+    } else {
+        $Ui.DriveText.Text = '{0:N1} GB free on {1}' -f ($Free / 1GB), $Drive
+        $Ui.DriveBar.Visibility = 'Collapsed'
+    }
+    # Blue, amber when getting full, red when there is no longer room for the repairs (about 10 GB).
+    $Ui.DriveBar.Foreground = New-Brush $(if ($Free -lt 10GB) { '#B42318' } elseif ($Size -and $Free / $Size -lt 0.15) { '#B54708' } else { '#0067C0' })
+}
+Set-ComputerLine $env:COMPUTERNAME 'Checking this computer...'
 function Update-SystemSummary {
     $Os = Get-CimInstance -ClassName Win32_OperatingSystem
     $SystemDrive = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction SilentlyContinue
     $FreeText = if ($SystemDrive) { '{0:N1} GB free on {1}' -f ($SystemDrive.FreeSpace / 1GB), $env:SystemDrive } else { '' }
-    # One line: "Microsoft" is left out, and the full text is in the tooltip if it still does not fit.
-    $Ui.SystemInfo.Text = "$env:COMPUTERNAME  |  $("$($Os.Caption)" -replace '^Microsoft\s+', '') (build $($Os.BuildNumber))  |  $FreeText"
+    # "Microsoft" is left out; the full name is in the tooltip.
+    Set-ComputerLine $env:COMPUTERNAME "$("$($Os.Caption)" -replace '^Microsoft\s+', '') (build $($Os.BuildNumber))" $(if ($SystemDrive) { [double]$SystemDrive.FreeSpace }) $(if ($SystemDrive) { [double]$SystemDrive.Size }) $env:SystemDrive
     $Ui.SystemInfo.ToolTip = "$env:COMPUTERNAME  |  $($Os.Caption) (build $($Os.BuildNumber))  |  $FreeText"
 
     $Warnings = @()
@@ -2158,7 +2247,7 @@ function Set-FixUpTarget($Remote) {
     $Ui.WarningsPanel.Visibility = 'Collapsed'
     $Ui.WarningsText.Text = ''
     if (-not $Remote) {
-        $Ui.StartButton.Content = 'Start Fix-Up'
+        $Ui.StartText.Text = 'Start Fix-Up'
         $Ui.RestartDetail.Text = 'A 60-second countdown that you can cancel.'
         $Ui.TargetButton.ToolTip = 'Repair another computer on your network, over PowerShell remoting'
         if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
@@ -2167,9 +2256,9 @@ function Set-FixUpTarget($Remote) {
         $Info = $Remote.Info
         $Name = $Info.Computer
         $FreeText = if ($Info.Free) { '{0:N1} GB free on {1}' -f ($Info.Free / 1GB), $Info.Drive } else { '' }
-        $Ui.SystemInfo.Text = "$Name (over the network)  |  $("$($Info.Caption)" -replace '^Microsoft\s+', '') (build $($Info.Build))  |  $FreeText"
+        Set-ComputerLine $Name "$("$($Info.Caption)" -replace '^Microsoft\s+', '') (build $($Info.Build))" $(if ($Info.Free) { [double]$Info.Free }) $(if ($Info.Size) { [double]$Info.Size }) $Info.Drive -Remote
         $Ui.SystemInfo.ToolTip = "Repairs run on $Name, which Windows Fix-Up reaches over PowerShell remoting as $(if ($Remote.Credential) { $Remote.Credential.UserName } else { 'you' })."
-        $Ui.StartButton.Content = "Start Fix-Up on $Name"
+        $Ui.StartText.Text = "Start Fix-Up on $Name"
         $Ui.RestartDetail.Text = "Restarts $Name after a 60-second countdown that you can cancel here."
         $Ui.TargetButton.ToolTip = "Repair this computer again, or another one"
         # Previous runs are this computer's; the logs of the other one's runs are copied to the Remote-logs folder.
@@ -2188,9 +2277,10 @@ function Set-FixUpTarget($Remote) {
 # Connects to $Target (Name, Credential) in the background; the buttons wait meanwhile. Connected: the window repairs it.
 # Not: what went wrong is shown, with the chance to change the name or the account.
 function Start-RemoteProbe($Target) {
-    $Before = $Ui.SystemInfo.Text
+    $Before = @{ Os = $Ui.OsText.Text; Drive = $Ui.DrivePanel.Visibility }
     foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton') { $Ui[$Name].IsEnabled = $false }
-    $Ui.SystemInfo.Text = "Connecting to $($Target.Name)..."
+    $Ui.OsText.Text = "Connecting to $($Target.Name)..."
+    $Ui.DrivePanel.Visibility = 'Collapsed'
     $Runspace = [runspacefactory]::CreateRunspace()
     $Runspace.Open()
     $Shell = [PowerShell]::Create()
@@ -2211,7 +2301,8 @@ function Start-RemoteProbe($Target) {
             Set-FixUpTarget @{ Name = $P.Target.Name; Credential = $P.Target.Credential; Info = $Result.Info }
             return
         }
-        $Ui.SystemInfo.Text = $P.Before
+        $Ui.OsText.Text = $P.Before.Os
+        $Ui.DrivePanel.Visibility = $P.Before.Drive
         if (-not $Result) { $Result = @{ Reason = 'Other'; Message = 'No answer.' } }
         $script:ProbeFailure = @{ Why = (Get-RemoteFailureText $Result $P.Target.Name); Target = $P.Target }
         # Asked again with what went wrong, once this tick is over (the dialog waits for an answer).
@@ -2302,17 +2393,41 @@ Update-RestorePointState
 
 # --- Option checkboxes ---
 $CheckBoxes = @()
+# Each group's heading: its icon, its name, and how many of its fixes are on (see Update-RestartState).
+$GroupIcons = @{ 'Cleanup and performance' = 0xEC4A; 'Updates' = 0xE895; 'Network' = 0xE968; 'Browsers' = 0xE774; 'Security' = 0xEA18
+    'Power' = 0xE945; 'Organization' = 0xE821; 'Advanced' = 0xE713; 'Other' = 0xE712 }
+$GroupCounts = @{}
 foreach ($Group in $GroupOrder) {
     $GroupOptions = @($Options | Where-Object { $_.Group -eq $Group })
     if (-not $GroupOptions) { continue }
 
-    $Header = New-Object System.Windows.Controls.TextBlock
-    $Header.Text = $Group.ToUpper()
-    $Header.FontFamily = $Window.FindResource('HeadingFont')
-    $Header.FontSize = 11
-    $Header.FontWeight = [System.Windows.FontWeights]::SemiBold
-    $Header.Foreground = New-Brush '#0067C0'
-    $Header.Margin = New-Object System.Windows.Thickness(10, 14, 0, 2)
+    $Header = New-Object System.Windows.Controls.DockPanel
+    $Header.Margin = New-Object System.Windows.Thickness(10, 16, 12, 4)
+    $Count = New-Object System.Windows.Controls.TextBlock
+    $Count.FontSize = 12
+    $Count.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $Count.Foreground = New-Brush '#0067C0'
+    $Count.VerticalAlignment = 'Center'
+    [System.Windows.Controls.DockPanel]::SetDock($Count, 'Right')
+    [void]$Header.Children.Add($Count)
+    $GroupCounts[$Group] = $Count
+    $Glyph = New-Object System.Windows.Controls.TextBlock
+    $Glyph.Text = [string][char]$(if ($GroupIcons[$Group]) { $GroupIcons[$Group] } else { 0xE712 })
+    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph.FontSize = 14
+    $Glyph.Foreground = New-Brush '#0067C0'
+    $Glyph.VerticalAlignment = 'Center'
+    $Glyph.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
+    [System.Windows.Controls.DockPanel]::SetDock($Glyph, 'Left')
+    [void]$Header.Children.Add($Glyph)
+    $Name = New-Object System.Windows.Controls.TextBlock
+    $Name.Text = $Group.ToUpper()
+    $Name.FontFamily = $Window.FindResource('HeadingFont')
+    $Name.FontSize = 12
+    $Name.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $Name.Foreground = New-Brush '#0067C0'
+    $Name.VerticalAlignment = 'Center'
+    [void]$Header.Children.Add($Name)
     [void]$Ui.OptionsPanel.Children.Add($Header)
 
     foreach ($Opt in $GroupOptions) {
@@ -2332,15 +2447,20 @@ foreach ($Group in $GroupOrder) {
 
         if ($Opt.Caution) {
             $CautionBlock = New-Object System.Windows.Controls.TextBlock
-            $CautionBlock.Text = "Caution: $($Opt.Caution)"
             $CautionBlock.Foreground = New-Brush '#B54708'
             $CautionBlock.FontSize = 12
             $CautionBlock.TextWrapping = 'Wrap'
+            $CautionBlock.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+            $CautionGlyph = New-Object System.Windows.Documents.Run ([string][char]0xE7BA)
+            $CautionGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+            $CautionGlyph.BaselineAlignment = 'Center'
+            [void]$CautionBlock.Inlines.Add($CautionGlyph)
+            [void]$CautionBlock.Inlines.Add((New-Object System.Windows.Documents.Run "  $($Opt.Caution)"))
             [void]$Text.Children.Add($CautionBlock)
         }
 
         $CheckBox = New-Object System.Windows.Controls.CheckBox
-        $CheckBox.Style = $Window.FindResource('Toggle')
+        $CheckBox.Style = $Window.FindResource('OptionToggle')
         $CheckBox.Content = $Text
         $CheckBox.Tag = $Opt
         $CheckBox.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
@@ -2406,6 +2526,10 @@ $Ui.OptionSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and
 function Update-RestartState {
     $Selected = @(Get-SelectedOptions)
     $Ui.SelectedCount.Text = "$($Selected.Count) of $(@($CheckBoxes | Where-Object { $_.Tag.Available }).Count) on"
+    foreach ($Group in @($GroupCounts.Keys)) {
+        $On = @($Selected | Where-Object { $_.Group -eq $Group }).Count
+        $GroupCounts[$Group].Text = if ($On) { "$On on" } else { '' }
+    }
     $ForcesRestart = @($Selected | Where-Object { $_.Name -eq 'CleanupNetworking' }).Count -gt 0
     if ($ForcesRestart) {
         $Ui.RestartCheck.IsChecked = $true
