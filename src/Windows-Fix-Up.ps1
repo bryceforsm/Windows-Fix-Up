@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.8'
+$ScriptVersion = '2026.12.30.9'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -6351,7 +6351,12 @@ function Show-SystemDetails {
         <!-- At a glance: processor, memory, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
         <UniformGrid x:Name="GlanceTiles" Rows="1" Margin="-4,10,-4,0"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
-          <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,4"/>
+          <!-- A few lines at most until Show all (see Update-AttentionList), so a long list doesn't crowd the window. -->
+          <DockPanel Margin="0,0,0,4">
+            <TextBlock x:Name="AttentionMore" DockPanel.Dock="Right" VerticalAlignment="Center" Visibility="Collapsed"><Hyperlink x:Name="AttentionToggle" Foreground="#0067C0"><Run x:Name="AttentionToggleText"/></Hyperlink></TextBlock>
+            <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+            <TextBlock x:Name="AttentionCount" Foreground="#6B7280" FontSize="12" Margin="10,1,0,0" VerticalAlignment="Center"/>
+          </DockPanel>
           <StackPanel x:Name="AttentionList"/>
         </StackPanel>
       </StackPanel>
@@ -6400,7 +6405,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'AttentionCount', 'AttentionMore', 'AttentionToggle', 'AttentionToggleText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -6413,6 +6418,7 @@ function Show-SystemDetails {
     $script:Det.DetailsLive.IsChecked = [Environment]::ProcessorCount -gt 4
     $script:Det.DetailsLive.Add_Click({ Update-DetailLiveState })
     $script:Det.DetailsRefresh.Add_Click({ Start-DetailCollection })
+    $script:Det.AttentionToggle.Add_Click({ $script:Det.AttentionOpen = -not $script:Det.AttentionOpen; Update-AttentionList })
     $script:Det.DetailsConnect.Add_Click({ Show-ConnectDialog })
     $script:Det.DetailsCopy.Add_Click({
         Copy-Text (Get-DetailReport)
@@ -6868,7 +6874,7 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
         }
     }
     if ($Retext -and "$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter } # new text may match Find, or not
-    if (-not $script:Det.AttentionList.Children.Count) { $script:Det.AttentionPanel.Visibility = 'Collapsed' }
+    Update-AttentionList
     if ($Above) {
         $script:Det.SectionsPanel.UpdateLayout()
         $Change = 0.0
@@ -6970,6 +6976,7 @@ function Set-DetailRowText($Row, $New) {
 function Remove-DetailRow($Row) {
     $Row.Parent.Children.Remove($Row)
     foreach ($L in @($script:Det.AttentionList.Children | Where-Object { $_.Tag -eq $Row })) { $script:Det.AttentionList.Children.Remove($L) }
+    Update-AttentionList
 }
 
 function Stop-DetailCollection {
@@ -7101,6 +7108,7 @@ function Complete-DetailOrder {
     $Lines = @($script:Det.AttentionList.Children | Sort-Object { if ($_.Tag.Tag.Level -eq 'Problem') { 0 } else { 1 } }, { & $RankOf $_.Tag.Tag }, { [int]$_.Tag.Tag.Seq })
     $script:Det.AttentionList.Children.Clear()
     foreach ($L in $Lines) { [void]$script:Det.AttentionList.Children.Add($L) }
+    Update-AttentionList
 }
 
 function Receive-DetailItem {
@@ -8564,17 +8572,39 @@ function Add-DetailRow($Item) {
         $Line = New-Object System.Windows.Controls.DockPanel
         $Line.Margin = New-Object System.Windows.Thickness 0, 2, 0, 2
         $Line.Cursor = [System.Windows.Input.Cursors]::Hand
-        $Line.ToolTip = 'Show this item'
         $Line.Tag = $Row
         $LineIcon = New-DetailIcon $Item.Level
         [System.Windows.Controls.DockPanel]::SetDock($LineIcon, 'Left')
         [void]$Line.Children.Add($LineIcon)
-        [void]$Line.Children.Add((New-DetailText "$($Item.Name): $($Item.Value)" $DetailLook[$Item.Level].Color))
+        $LineText = New-DetailText "$($Item.Name): $($Item.Value)" $DetailLook[$Item.Level].Color
+        $LineText.TextWrapping = 'NoWrap' # one line each; the whole text in the tip and in the row it shows
+        $LineText.TextTrimming = 'CharacterEllipsis'
+        [void]$Line.Children.Add($LineText)
+        $Line.ToolTip = "$($Item.Name): $($Item.Value)`nClick to show this item"
         $Line.Add_MouseLeftButtonUp({ param($Source) if (-not $Source.Tag.IsVisible) { $script:Det.DetailsSearch.Text = '' }; $Source.Tag.BringIntoView() })
         $Index = $script:Det.AttentionList.Children.Count
         if ($Item.Level -eq 'Problem') { $Index = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count - 1 }
         $script:Det.AttentionList.Children.Insert([Math]::Max(0, [Math]::Min($Index, $script:Det.AttentionList.Children.Count)), $Line)
+        Update-AttentionList
     }
+}
+
+# Worth a look: how many problems and warnings, and only the first few lines (problems come first) until Show all.
+function Update-AttentionList {
+    $Few = 4
+    $Lines = @($script:Det.AttentionList.Children)
+    $Problems = @($Lines | Where-Object { $_.Tag.Tag.Level -eq 'Problem' }).Count
+    $Warnings = $Lines.Count - $Problems
+    $script:Det.AttentionCount.Text = (@(
+        if ($Problems) { "$Problems problem$(if ($Problems -ne 1) { 's' })" }
+        if ($Warnings) { "$Warnings warning$(if ($Warnings -ne 1) { 's' })" }
+    ) -join ', ')
+    $Long = $Lines.Count -gt $Few + 1 # (one more line is shorter than a Show all link)
+    $Open = $script:Det.AttentionOpen -or -not $Long
+    for ($I = 0; $I -lt $Lines.Count; $I++) { $Lines[$I].Visibility = if ($Open -or $I -lt $Few) { 'Visible' } else { 'Collapsed' } }
+    $script:Det.AttentionMore.Visibility = if ($Long) { 'Visible' } else { 'Collapsed' }
+    $script:Det.AttentionToggleText.Text = if ($script:Det.AttentionOpen) { 'Show fewer' } else { "Show all $($Lines.Count)" }
+    $script:Det.AttentionPanel.Visibility = if ($Lines.Count) { 'Visible' } else { 'Collapsed' }
 }
 
 # "Find in details": shows the rows whose section, name, value, fields or explanation contain every word typed, and
