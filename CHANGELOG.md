@@ -18,6 +18,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 ### Improved
 
 - **A fresher first page.** The top card shows the computer with an icon, its name, its Windows version and how full the Windows drive is (a bar that turns amber, then red, as it fills). **Other computer...** moved up beside the name, so the buttons are less crowded, and the buttons have icons. In the optional fixes, each group has an icon and says how many of its fixes are on, and a fix that is switched on is highlighted. Cautions have a warning sign.
+- **A surer Windows 11 processor check.** System details now decides whether the processor is supported the way Microsoft's own hardware readiness check does: by its family, model and stepping, not its name. It now gets Pentium, Celeron, Xeon, Intel N100, Snapdragon and the oldest Core processors right, where it used to say it could not tell, and it tells 7th from 8th generation Intel and the older Ryzen 2000 G and U models apart. When Windows Update has checked the computer, its verdict wins. It also uses Windows Update's newest check, where it could pick an older one before.
 
 ## 2026.12.29.5 (2026-12-29)
 

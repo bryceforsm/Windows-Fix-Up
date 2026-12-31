@@ -142,7 +142,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.30.6'
+$ScriptVersion = '2026.12.30.7'
 
 # Works in Windows PowerShell 5.1 and PowerShell 7. A few steps are only reliable in 5.1 (see Invoke-WindowsPowerShell).
 $IsPwsh = $PSVersionTable.PSEdition -eq 'Core'
@@ -3432,33 +3432,78 @@ Invoke-Check 'Windows 11 compatibility' {
         Add-Item 'Windows 10 support' 'Ended' 'Warning' 'Windows 10 stopped getting free security updates on 14 October 2025, and the paid one-year extension ended on 13 October 2026. Upgrade to Windows 11 if the "Windows 11 requirements" line below says it is ready; otherwise this computer keeps working but is no longer protected by updates.'
     }
 
-    # Processor: Microsoft lists supported models; this judges by generation (Intel 8th gen / AMD Ryzen 2000 and newer).
-    $Cpu = @(Get-CimInstance Win32_Processor -Property Name, NumberOfCores, MaxClockSpeed) # (all properties take a second: LoadPercentage is sampled)
+    # Windows Update's own verdict, if it has checked: under TargetVersionUpgradeExperienceIndicators, one key per
+    # Windows version it checked for (NI22H2, GE24H2, GE26H2...), the newest by its year and half (22H2 < 26H2).
+    $Indicators = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators'
+    $Latest = Get-ChildItem $Indicators -ErrorAction SilentlyContinue | ForEach-Object {
+        $UpgEx = "$($_.GetValue('UpgEx'))"
+        if ($UpgEx) {
+            [PSCustomObject]@{ Name = $_.PSChildName; UpgEx = $UpgEx; Reason = "$($_.GetValue('RedReason'))".Trim()
+                Order = $(if ($_.PSChildName -match '(\d{2})H(\d)') { [int]$Matches[1] * 10 + [int]$Matches[2] } else { 0 }) }
+        }
+    } | Sort-Object Order, Name | Select-Object -Last 1
+
+    # Processor: decided the way Microsoft's hardware readiness script does (aka.ms/HWReadinessScript), by the
+    # processor's family, model and stepping rather than its name. Microsoft's list of supported models is what
+    # Windows Update goes by: when it has checked, its verdict on the processor wins (below).
+    $Cpu = @(Get-CimInstance Win32_Processor -Property Name, Manufacturer, Architecture, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed) # (all properties take a second: LoadPercentage is sampled)
     $Name = "$($Cpu[0].Name)".Trim()
+    $Maker = "$($Cpu[0].Manufacturer)".Trim()
+    $CpuKey = 'HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0'
+    $Identifier = "$([Microsoft.Win32.Registry]::GetValue($CpuKey, 'Identifier', ''))"
     $Verdict = 'Unsure'
-    if ($Name -match 'Core\(TM\) Ultra|Core Ultra|Ryzen AI|Core\(TM\) [3579] \d{3}') { $Verdict = 'Pass' }
-    elseif ($Name -match '\bi[3579]-(\d{4,5})') {
-        $Number = $Matches[1]
-        # i7-8650U is 8th generation; i5-1135G7 (laptop) is 11th and i9-13900K is 13th: two digits when it starts with 1.
-        $Generation = if ($Number.Length -eq 5 -or $Number.StartsWith('1')) { [int]$Number.Substring(0, 2) } else { [int]$Number.Substring(0, 1) }
-        $Verdict = if ($Generation -ge 8) { 'Pass' } else { 'Fail' }
-    } elseif ($Name -match 'Ryzen (?:Threadripper )?(?:\d+ )?(?:PRO )?(\d)(\d{3})([A-Z]*)') {
-        $Series = [int]$Matches[1]; $Suffix = $Matches[3]
-        if ($Series -ge 3) { $Verdict = 'Pass' }
-        elseif ($Series -eq 2) { $Verdict = if ($Suffix -match '^(G|GE|U|H)$') { 'Unsure' } else { 'Pass' } }
-        else { $Verdict = 'Fail' }
+    $CpuDetail = ''
+    $Supported = 'A processor generation Microsoft supports for Windows 11.'
+    if ([int]$Cpu[0].Architecture -eq 12) {
+        # Arm: Qualcomm's processors with the ARM v8.1 atomic instructions (the atomic field of the ID register "CP 4030").
+        $Isar = [Microsoft.Win32.Registry]::GetValue($CpuKey, 'CP 4030', $null)
+        if ($Maker -notlike 'Qualcomm*') { $Verdict = 'Fail'; $CpuDetail = 'Microsoft supports only Qualcomm processors among Arm processors for Windows 11.' }
+        elseif ($null -eq $Isar) { $CpuDetail = 'Could not read whether the processor has the instructions Windows 11 needs (ARM v8.1). Look it up on Microsoft''s "Windows 11 supported processors" list.' }
+        elseif ((([long]$Isar) -shr 20 -band 0xF) -ge 2) { $Verdict = 'Pass'; $CpuDetail = $Supported }
+        else { $Verdict = 'Fail'; $CpuDetail = 'An older Snapdragon without the instructions Windows 11 needs (ARM v8.1).' }
+    } elseif ($Identifier -match 'Family (\d+) Model (\d+) Stepping (\d+)') {
+        $Family = [int]$Matches[1]; $Model = [int]$Matches[2]; $Stepping = [int]$Matches[3]
+        if ($Maker -eq 'GenuineIntel') {
+            $Verdict = 'Pass'; $CpuDetail = $Supported
+            if ($Family -ge 6 -and $Model -le 95 -and -not ($Family -eq 6 -and $Model -eq 85)) {
+                $Verdict = 'Fail'
+                $CpuDetail = 'An Intel processor from before the 8th generation (2017 and earlier), or an older Atom, Celeron or Pentium.'
+            } elseif ($Family -eq 6 -and ($Model -eq 142 -or $Model -eq 158) -and $Stepping -eq 9) {
+                # 7th and 8th generation share these: the platform ID tells them apart.
+                $Platform = [Microsoft.Win32.Registry]::GetValue($CpuKey, 'Platform Specific Field 1', -1)
+                if (($Model -eq 142 -and $Platform -ne 16) -or ($Model -eq 158 -and $Platform -ne 8)) {
+                    $Verdict = 'Fail'
+                    $CpuDetail = 'A 7th generation Intel processor (Kaby Lake), one generation older than Microsoft supports.'
+                }
+            }
+            # The one 7th generation processor Microsoft supports, in these two computers.
+            if ($Name -match 'i7-7820HQ CPU @ 2\.90GHz' -and "$((Get-CimInstance Win32_ComputerSystem -Property Model).Model)".Trim() -in 'Surface Studio 2', 'Precision 5520') {
+                $Verdict = 'Pass'; $CpuDetail = 'Supported in this computer (Surface Studio 2 or Precision 5520), as an exception.'
+            }
+        } elseif ($Maker -eq 'AuthenticAMD') {
+            $Verdict = 'Pass'; $CpuDetail = $Supported
+            if ($Family -lt 23) { $Verdict = 'Fail'; $CpuDetail = 'An AMD processor older than Ryzen (before 2017).' }
+            elseif ($Family -eq 23 -and ($Model -eq 1 -or $Model -eq 17)) { $Verdict = 'Fail'; $CpuDetail = 'A first-generation Ryzen (Zen): Ryzen 1000, and the Ryzen 2000 G and U models built on it.' }
+        } else {
+            $CpuDetail = "Microsoft supports Intel, AMD and Qualcomm processors for Windows 11; this one is made by $Maker."
+        }
+        $CpuDetail += " ($Identifier)"
     }
-    $CpuDetail = switch ($Verdict) {
-        'Pass' { 'A generation Microsoft supports (Intel 8th generation or AMD Ryzen 2000 and newer).' }
-        'Fail' { 'Older than the processors Microsoft supports for Windows 11. Windows 11 can be installed anyway, but Microsoft does not support it and may not offer it updates.' }
-        default { 'Could not tell from the name. Look it up on Microsoft''s "Windows 11 supported processors" list.' }
+    if (-not $CpuDetail) { $CpuDetail = 'Could not tell. Look it up on Microsoft''s "Windows 11 supported processors" list.' }
+    if ($Verdict -eq 'Fail') { $CpuDetail += ' Windows 11 can be installed anyway, but Microsoft does not support it and may not offer it updates.' }
+    # Windows Update has the full list of supported models: what it says about the processor wins.
+    if ($Latest -and $Latest.UpgEx -eq 'Red' -and $Latest.Reason -match 'Cpu' -and $Verdict -ne 'Fail') {
+        $Verdict = 'Fail'; $CpuDetail = "Windows Update's own check says the processor is not supported ($($Latest.Reason))."
+    } elseif ($Latest -and $Latest.UpgEx -eq 'Green' -and $Verdict -ne 'Pass') {
+        $Verdict = 'Pass'; $CpuDetail = "Windows Update's own check says this computer can run Windows 11 ($($Latest.Name))."
     }
     Add-Requirement 'Processor' $Name $Verdict $CpuDetail
     $Cores = ($Cpu | Measure-Object NumberOfCores -Sum).Sum
-    $Ghz = [Math]::Round(($Cpu | Measure-Object MaxClockSpeed -Maximum).Maximum / 1000, 1)
+    $Threads = ($Cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum
+    $Mhz = ($Cpu | Measure-Object MaxClockSpeed -Maximum).Maximum
+    $Ghz = [Math]::Round($Mhz / 1000, 1)
     $Is64 = (Get-CimInstance Win32_OperatingSystem -Property OSArchitecture).OSArchitecture -match '64'
-    Add-Requirement 'Cores, speed, 64-bit' "$Cores cores, $Ghz GHz, $(if ($Is64) { '64-bit' } else { '32-bit Windows' })" $(if ($Cores -ge 2 -and $Ghz -ge 1 -and $Is64) { 'Pass' } else { 'Fail' }) 'Needs 2 or more cores at 1 GHz or faster, and 64-bit.'
-
+    Add-Requirement 'Cores, speed, 64-bit' "$Cores cores ($Threads threads), $Ghz GHz, $(if ($Is64) { '64-bit' } else { '32-bit Windows' })" $(if ($Threads -ge 2 -and $Mhz -gt 1000 -and $Is64) { 'Pass' } else { 'Fail' }) 'Needs 2 or more threads, faster than 1 GHz, and 64-bit.'
     $Memory = [double](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
     Add-Requirement 'Memory' (Format-Size $Memory) $(if ($Memory -ge 3.8GB) { 'Pass' } else { 'Fail' }) 'Needs 4 GB or more.'
 
@@ -3494,10 +3539,7 @@ Invoke-Check 'Windows 11 compatibility' {
         else { Add-Requirement 'TPM' "Version $Version" 'Fail' 'Windows 11 needs TPM 2.0. Some computers can be updated from 1.2 to 2.0 with a firmware update from the maker.' }
     }
 
-    # Windows Update's own verdict, if it has checked: the newest entry under TargetVersionUpgradeExperienceIndicators.
-    $Indicators = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators'
-    $Latest = Get-ChildItem $Indicators -ErrorAction SilentlyContinue | ForEach-Object { $P = Get-ItemProperty $_.PSPath; if ($P.UpgEx) { [PSCustomObject]@{ Name = $_.PSChildName; UpgEx = "$($P.UpgEx)"; Reason = "$($P.RedReason)".Trim() } } } |
-        Sort-Object Name | Select-Object -Last 1
+    # Windows Update's own verdict (read above).
     if ($Latest) {
         $Level = switch ($Latest.UpgEx) { 'Green' { 'OK' } 'Red' { $FailLevel } default { 'Note' } }
         $Reason = if ($Latest.Reason -and $Latest.Reason -ne 'None') { "Reasons it gives: $($Latest.Reason)." } else { '' }
