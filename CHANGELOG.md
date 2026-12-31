@@ -15,6 +15,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
   - **Repair Software Center** (`-RepairConfigMgrClient`), for the Configuration Manager client. It turns back on and starts the services the client needs, clears failed downloads and content cached more than 30 days ago, restarts the client and asks for new policy, apps and updates. When the client's data is damaged or it won't start, it starts the client's own repair.
   - **Fix Intune check-in** (`-RepairIntuneCheckIn`). It turns back on the services and check-in tasks Intune needs, which "debloat" tools often turn off, sets the clock right and starts a sync. It reports an expired Intune certificate for the IT department. Nothing is enrolled, removed or reset.
 
+### Improved
+
+- **A fresher first page.** The top card shows the computer with an icon, its name, its Windows version and how full the Windows drive is (a bar that turns amber, then red, as it fills). **Other computer...** moved up beside the name, so the buttons are less crowded, and the buttons have icons. In the optional fixes, each group has an icon and says how many of its fixes are on, and a fix that is switched on is highlighted. Cautions have a warning sign.
+
 ## 2026.12.29.5 (2026-12-29)
 
 This release makes **System details** much faster (about 45 seconds down to under 10 on a test computer) and gives it more ways to find what is wrong: tiles that sum the computer up at a glance, a list of what happened in the last 14 days, a connection test that tells Wi-Fi trouble from internet trouble, browser extensions that did not come from the store, a new **Apps, Office and Search** section, and checks of system files, the user profile and, on work computers, Group Policy and device management. System details can now also be opened straight from the first window.
