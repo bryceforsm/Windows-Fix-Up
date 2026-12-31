@@ -141,7 +141,7 @@ It asks for administrator rights and runs in a new window, with one line per ste
 | `-ResetProxyAndHosts` | Resets the system and the signed-in user's proxy settings and the hosts file (a copy is kept). A proxy a work or school network needs must be set again. |
 | `-ResetGroupPolicy` | Resets local Group Policy (backups are kept) and refreshes policy. Removes settings left by tweak tools or a former employer. On a domain, it runs only when the domain can be reached. |
 | `-RepairFileAssociations` | Puts back how programs, scripts and shortcuts (.exe, .com, .bat, .cmd, .lnk) open, when malware or a wrong "Open with" choice changed it. The old settings are saved to a .reg file first. |
-| `-ClearBrowserCache` | Clears the cache of Edge, Chrome, Firefox, Brave, Opera and Vivaldi for every account. Sign-ins, history, bookmarks and passwords stay. **Open browsers are closed first.** |
+| `-ClearBrowserCache` | Clears the cache of Edge, Chrome, Firefox, Brave, Opera and Vivaldi for every account. Sign-ins, history, bookmarks, passwords and extensions stay. **Open browsers are closed first**, the way Windows closes them for a restart, so they keep their tabs (if they don't come back, press Ctrl+Shift+T or look in History). |
 | `-ClearBrowserHistory` | Clears history, form entries and saved addresses in the same browsers. Bookmarks, passwords, cards and sign-ins stay. **This can't be undone.** Not part of `-All`. |
 | `-ResetIconCache` | Rebuilds the icon and thumbnail cache, for blank, wrong or blurry icons. **Explorer restarts.** |
 | `-RunDefenderScan` | Runs a Microsoft Defender quick scan (5 to 15 minutes). |
@@ -194,7 +194,7 @@ What a full run does, in order. Steps marked *optional* run only when their fix 
 32. **Windows Search.** Rebuilds the index in the background.
 33. **Crashes and devices.** Rescans for devices and reports blue screens, unexpected shutdowns and driver problems from the last 30 days.
 34. **Defender scan** (*optional*, `-RunDefenderScan`).
-35. **Browsers** (*optional*, `-ClearBrowserCache`, `-ClearBrowserHistory`). Closes the browsers open on this desktop, then clears every profile of every account. Browsers open in another signed-in account are left alone.
+35. **Browsers** (*optional*, `-ClearBrowserCache`, `-ClearBrowserHistory`). Closes the browsers open on this desktop the way Windows does before an update restart (with Restart Manager), so they save their windows and tabs and don't report a crash next time; one running in the background, such as Edge's startup boost, is stopped. Then it clears every profile of every account. Browsers open in another signed-in account are left alone.
 36. **Icon cache** (*optional*, `-ResetIconCache`).
 37. **Network adapters** (*optional*, `-CleanupNetworking`).
 38. **Summary and restart.** Lists what it found, most important first: **problems** need something it can't do for you (such as replacing a failing drive), **warnings** are worth a look, and **notes** are what it changed.
