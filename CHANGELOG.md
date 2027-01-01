@@ -8,6 +8,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### New
 
+- **Who was using the computer, in the timeline.** Each event in the timeline now says who was using the computer when it happened: an account that was signed in and not locked, one that was signed in but locked or disconnected, or nobody. A new **Who was using it** row shows only what happened while one account was using the computer (from signing in or unlocking to locking, signing out or sleep), or while nobody was. Find searches it, and the saved and copied reports include it.
 - **Fix update restarts that never happen.** A new optional fix under **Updates** for when Windows says it will restart at a set time (often 3 AM) to finish updates, and never does. It lets the computer wake for that restart while it is plugged in, says when Windows plans it, and lists what held it back: nights Windows woke the computer to restart and didn't (usually a program with unsaved work), and Windows Update policies such as "don't restart while anyone is signed in". **Suggest steps** switches it on when updates are waiting for a restart the computer can't wake for.
 
 ### Improved

@@ -107,5 +107,15 @@ $Events = @(
     New-Event 12 '13:30' 'Change' 'Windows Fix-Up: repaired Windows files and the Microsoft Store' 'Info' '' 'Run by CONTOSO\it-admin'
     New-Event 13 '09:00' 'Power' 'Windows started' 'Info' 'Startup time'
 ) | Sort-Object { $_.When } -Descending
-$Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Events; Total = $Events.Count; Since = $Day.AddDays(-13) })
+# Who was using it: Maria on weekdays from 8 AM to 6 PM (locked from 12:05 to 12:53 today), the IT admin over Remote
+# Desktop one evening, and nobody otherwise.
+foreach ($E in $Events) {
+    if ($E.DayOnly) { continue }
+    $E.Known = $true; $E.Using = @(); $E.Away = @()
+    $Ago = ($Day - $E.When.Date).Days; $Hour = $E.When.TimeOfDay.TotalHours
+    if ($Ago -eq 0 -and $Hour -gt 12.09 -and $Hour -lt 12.88) { $E.Away = @('AzureAD\MariaGarcia') }
+    elseif ($Ago -eq 3 -and $Hour -ge 21.25 -and $Hour -lt 22.5) { $E.Using = @('CONTOSO\it-admin') }
+    elseif ($Hour -ge 8 -and $Hour -lt 18.5 -and $E.When.DayOfWeek -notin 'Saturday', 'Sunday') { $E.Using = @('AzureAD\MariaGarcia') }
+}
+$Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Events; Total = $Events.Count; Since = $Day.AddDays(-13); Users = @('AzureAD\MariaGarcia', 'CONTOSO\it-admin') })
 $Queue.Enqueue(@{ Kind = 'Done' })
