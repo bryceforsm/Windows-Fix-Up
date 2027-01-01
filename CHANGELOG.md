@@ -14,6 +14,12 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Who set the proxy.** The **Proxy** row in System details now says who set the proxy:
+  - a policy of the organization that manages the computer;
+  - a program on the computer that is the proxy itself, named with its maker (for example Zscaler's client on 127.0.0.1:9000, or Fiddler), or a warning when nothing answers there any more;
+  - a web security service such as Zscaler, Netskope, Cisco Umbrella, GlobalProtect or Cloudflare WARP.
+
+  It also shows such a service when it carries the traffic without any proxy setting, and whether its certificate lets it read encrypted traffic, which is why Git, Python or Node.js can fail with certificate errors. **Reset proxy settings and the hosts file** now leaves a proxy set by a policy or a web security service alone instead of cutting off the internet, and **Suggest steps** no longer suggests it for one.
 - **Which driver caused a blue screen.** System details now reads the crash dump Windows saves with each blue screen and names the driver that most likely caused it, with what it is, who made it and its version (for example "Netwtw14.sys (Intel(R) Wireless WiFi Link Driver, by Intel Corporation, version 23.60.0.7)"). The **Blue screens** row lists each crash with its name and stop code, and says what its details mean where that's plain ("a device did not finish going to sleep in time"). The timeline puts each blue screen at the moment it happened, not when Windows started again, and links to its crash dump. The summary at the end of a repair run names the driver too.
 - **The recovery environment's version in System details.** The **Recovery environment** row now shows its version (for example 10.0.26100.9972), which goes up when a Windows update updates it. Compare it with what an update's instructions ask for when "Reset this PC" or a recovery update fails. When the recovery environment is off, it shows the version of the copy Windows keeps to turn it back on.
 

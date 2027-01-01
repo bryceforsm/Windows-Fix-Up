@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.13'
+$ScriptVersion = '2027.01.01.14'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1005,7 +1005,7 @@ $OptionInfo = @{
                                Caution = 'Settings made with the Local Group Policy Editor are removed. Work or school computers download their organization''s policies again.' }
     ResetProxyAndHosts    = @{ Group = 'Network'; Label = 'Reset proxy settings and the hosts file'
                                Detail = 'Removes proxy settings and hosts-file entries left by adware, "privacy" tweaks or an old job, which block websites, Windows Update or the Store. A backup of the hosts file is kept.'
-                               Caution = 'A proxy that a work or school network needs must be set again, and custom hosts entries are removed.' }
+                               Caution = 'A proxy that an organization''s policy or web security service (such as Zscaler) set is left alone. Any other proxy a work or school network needs must be set again, and custom hosts entries are removed.' }
     # Offered only on a computer that has what they fix (OnlyIf, see Test-OrgComponent).
     RepairConfigMgrClient = @{ Group = 'Organization'; Label = 'Repair Software Center (Configuration Manager client)'; OnlyIf = 'ConfigMgr'
                                Detail = 'For computers managed with Configuration Manager (SCCM or MECM). Turns back on and starts the services the client needs, clears downloads that are stuck and content cached more than 30 days ago, restarts the client and asks for new policy, apps and updates. If its data is damaged or it will not start, starts the client''s own repair.'
@@ -1380,6 +1380,114 @@ function Format-CrashDriver($Driver) {
     if (-not $Driver.Found) { return "$($Driver.Name) (no longer on this computer)" }
     $Parts = @($(if ($Driver.What -and $Driver.What -ne $Driver.Name) { $Driver.What }), $(if ($Driver.Windows) { 'part of Windows' } elseif ($Driver.Maker) { "by $($Driver.Maker)" }), $(if ($Driver.Version) { "version $($Driver.Version)" })) | Where-Object { $_ }
     return "$($Driver.Name)$(if ($Parts) { " ($($Parts -join ', '))" })"
+}
+
+# --- Proxy ---
+# The proxy settings and who set them, and the web security clients that carry the internet without any. Reads the
+# signed-in person's proxy and setup (PAC) script ($Hive: their registry; the computer's own settings when a policy
+# makes one setting for everyone) and the system (WinHTTP) proxy. Who set them:
+# - Policy: a Group Policy or Intune setting that sets them or locks them (Browser: Edge or Chrome set to a proxy of
+#   their own by policy);
+# - Local: the program on this computer that is the proxy itself (127.0.0.1:9000: Zscaler's ZSATunnel, Fiddler, or
+#   adware), found by the port it listens on; Listening false: nothing does any more;
+# - Vendors: web security services (Zscaler, Netskope...), known by their addresses in the settings, their services,
+#   their network adapter or the program that is the proxy. Routes: the proxy is theirs. Inspects: their root
+#   certificates that this computer trusts, so that they can read encrypted (HTTPS) traffic.
+# Managed: a proxy is set, and a policy or a security service set it: turning it off would cut off the internet, or
+# be undone. Owner: who set it, in words. (Used by System details, Suggest steps and Reset proxy settings.)
+function Get-ProxyOwner([string]$Hive = '') {
+    if (-not $Hive) {
+        $Hive = 'HKCU:'
+        try {
+            $Name = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName
+            if ($Name) {
+                $Sid = (New-Object Security.Principal.NTAccount $Name).Translate([Security.Principal.SecurityIdentifier]).Value
+                if (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid") { $Hive = "Registry::HKEY_USERS\$Sid" }
+            }
+        } catch { }
+    }
+    $Known = @(
+        @{ Name = 'Zscaler'; Client = 'Zscaler Client Connector'; Domains = 'zscaler(?:two|three|one|beta|gov)?\.(?:net|com)|zscloud\.net|zpagov\.net'; Services = @('ZSAService', 'ZSATunnel', 'ZSATrayManager'); Adapter = 'Zscaler'; Cert = 'Zscaler' }
+        @{ Name = 'Netskope'; Client = 'Netskope Client'; Domains = 'goskope\.com|netskope\.com'; Services = @('stAgentSvc'); Adapter = 'Netskope'; Cert = 'Netskope|goskope' }
+        @{ Name = 'Cisco Umbrella'; Client = 'Cisco Umbrella'; Domains = 'umbrella\.com|opendns\.com'; Services = @('Umbrella_RC', 'csc_umbrellaagent'); Adapter = 'Umbrella'; Cert = 'Cisco Umbrella' }
+        @{ Name = 'Palo Alto Networks'; Client = 'GlobalProtect'; Domains = 'prismaaccess\.com|gpcloudservice\.com|paloaltonetworks\.com'; Services = @('PanGPS'); Adapter = 'PANGP'; Cert = 'Palo Alto' }
+        @{ Name = 'Cloudflare'; Client = 'Cloudflare WARP'; Domains = 'cloudflare-gateway\.com|cloudflareclient\.com'; Services = @('CloudflareWARP'); Adapter = 'Cloudflare WARP'; Cert = 'Cloudflare for Teams|Cloudflare Gateway' }
+        @{ Name = 'Broadcom'; Client = 'Symantec Web Security Service'; Domains = 'threatpulse\.(?:net|com)|wss\.broadcom\.com'; Services = @(); Adapter = ''; Cert = 'Symantec|Blue Coat' }
+        @{ Name = 'Forcepoint'; Client = 'Forcepoint'; Domains = 'forcepoint\.net|websense\.(?:net|com)|mailcontrol\.com'; Services = @(); Adapter = ''; Cert = 'Forcepoint|Websense' }
+        @{ Name = 'iboss'; Client = 'iboss'; Domains = 'iboss\.com|ibosscloud\.com'; Services = @(); Adapter = ''; Cert = 'iboss' }
+    )
+    # The settings. (A policy can make one setting for everyone: then it is the computer's, not the person's.)
+    $MachinePolicy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    $ForAll = "$($MachinePolicy.ProxySettingsPerUser)" -eq '0'
+    $S = Get-ItemProperty -LiteralPath $(if ($ForAll) { 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings' } else { "$Hive\Software\Microsoft\Windows\CurrentVersion\Internet Settings" }) -ErrorAction SilentlyContinue
+    $Proxy = if ($S.ProxyEnable -eq 1 -and "$($S.ProxyServer)".Trim()) { "$($S.ProxyServer)".Trim() } else { '' }
+    $Pac = "$($S.AutoConfigURL)".Trim()
+    $WinHttp = ''
+    $Out = (& netsh.exe winhttp show proxy 2>$null) -join ' '
+    if ($Out -match 'Proxy Server\(s\)\s*:\s*(\S+)') { $WinHttp = $Matches[1] }
+    $Addresses = @($Proxy, $Pac, $WinHttp | Where-Object { $_ })
+    # Policies that set the proxy or lock it.
+    $Policy = New-Object System.Collections.Generic.List[string]
+    if ($ForAll) { $Policy.Add('one proxy setting for everyone on this computer') }
+    foreach ($P in @(@{ Key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings'; For = 'this computer' }, @{ Key = "$Hive\Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings"; For = 'this person' })) {
+        $V = Get-ItemProperty -LiteralPath $P.Key -ErrorAction SilentlyContinue
+        if ($V.AutoConfigURL -or $V.ProxyServer -or "$($V.ProxyEnable)" -eq '1') { $Policy.Add("proxy set for $($P.For)") }
+    }
+    foreach ($Root in 'HKLM:', $Hive) {
+        $V = Get-ItemProperty -LiteralPath "$Root\Software\Policies\Microsoft\Internet Explorer\Control Panel" -ErrorAction SilentlyContinue
+        if ("$($V.Proxy)" -eq '1' -or "$($V.Autoconfig)" -eq '1') { $Policy.Add('proxy settings locked'); break }
+    }
+    if (@(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\NetworkProxy' -ErrorAction SilentlyContinue).Count) { $Policy.Add('network proxy set by Intune') }
+    $Browser = @(foreach ($B in @(@{ Key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'Microsoft Edge' }, @{ Key = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'Google Chrome' })) {
+        $V = Get-ItemProperty -LiteralPath $B.Key -ErrorAction SilentlyContinue
+        if ($V.ProxyMode -or $V.ProxyServer -or $V.ProxyPacUrl -or $V.ProxySettings) { $B.Name }
+    })
+    # A proxy on this computer itself: the program listening on its port.
+    $Local = $null
+    foreach ($A in $Addresses) {
+        if ($A -match '(?i)(?:^|[=;/])(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|\[::1\])(?::(\d+))?') {
+            $Port = if ($Matches[1]) { [int]$Matches[1] } else { 80 }
+            $Listener = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1)
+            $Local = [pscustomobject]@{ Port = $Port; Listening = [bool]$Listener; Name = ''; Path = ''; Product = ''; Maker = '' }
+            if ($Listener) {
+                $Id = [int]$Listener[0].OwningProcess
+                $Local.Name = "$((Get-Process -Id $Id -ErrorAction SilentlyContinue).ProcessName)"
+                $Local.Path = "$((Get-CimInstance Win32_Process -Filter "ProcessId = $Id" -ErrorAction SilentlyContinue).ExecutablePath)"
+                if ($Local.Path) { try { $F = [Diagnostics.FileVersionInfo]::GetVersionInfo($Local.Path); $Local.Product = "$($F.ProductName)".Trim(); $Local.Maker = "$($F.CompanyName)".Trim() } catch { } }
+            }
+            break
+        }
+    }
+    # Web security services: by their addresses, their services, their network adapter, the proxy program's maker.
+    $Services = @(Get-Service -ErrorAction SilentlyContinue)
+    $Adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)
+    $Roots = @(Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyContinue)
+    $Vendors = @(foreach ($K in $Known) {
+        $ByAddress = @($Addresses | Where-Object { $_ -match "(?i)(?:^|[./=;@])(?:$($K.Domains))(?:[:/;]|$)" }).Count -gt 0
+        $ByProgram = [bool]($Local -and "$($Local.Maker) $($Local.Product)" -match [regex]::Escape($K.Name))
+        $Svc = @($Services | Where-Object { $K.Services -contains $_.Name })
+        $Nic = @(if ($K.Adapter) { $Adapters | Where-Object { "$($_.InterfaceDescription)" -like "*$($K.Adapter)*" } })
+        if ($ByAddress -or $ByProgram -or $Svc -or $Nic) {
+            [pscustomobject]@{
+                Name = $K.Name; Client = $K.Client; Routes = $ByAddress -or $ByProgram
+                Installed = [bool]($Svc -or $Nic); Running = [bool]@($Svc | Where-Object { "$($_.Status)" -eq 'Running' }).Count
+                Adapter = "$(@($Nic | ForEach-Object { $_.InterfaceDescription }) | Select-Object -First 1)"
+                Inspects = @($Roots | Where-Object { $_.Subject -match "(?i)(?:^|,\s*)(?:CN|O)=[^,]*(?:$($K.Cert))" } | ForEach-Object { if ($_.Subject -match 'CN=([^,]+)') { $Matches[1].Trim('"') } else { $_.Subject } } | Select-Object -Unique)
+            }
+        }
+    })
+    $Route = @($Vendors | Where-Object Routes | Select-Object -First 1)
+    $Running = @($Vendors | Where-Object Running | Select-Object -First 1)
+    $Owner = if ($Route) { if ($Route[0].Installed) { "$($Route[0].Client) ($($Route[0].Name))" } else { "$($Route[0].Name)'s web security service" } }
+             elseif ($Policy.Count) { 'a policy of the organization that manages this computer (Group Policy or Intune)' }
+             elseif ($Local -and $Local.Listening) { "$(if ($Local.Product) { $Local.Product } else { "$($Local.Name).exe" })$(if ($Local.Maker) { " ($($Local.Maker))" }), a program on this computer" }
+             elseif ($Running -and $Addresses) { "$($Running[0].Client) ($($Running[0].Name)), probably" }
+             else { '' }
+    return [pscustomobject]@{
+        Proxy = $Proxy; Pac = $Pac; WinHttp = $WinHttp; Any = [bool]$Addresses; ForAll = $ForAll
+        Policy = @($Policy); Browser = $Browser; Local = $Local; Vendors = $Vendors; Owner = $Owner
+        Managed = [bool]($Addresses -and ($Route -or $Policy.Count -or $Running))
+    }
 }
 #endregion
 # -ComputerName: another computer. This computer's own name (or localhost) means this one.
@@ -7138,16 +7246,40 @@ Invoke-Check 'Internet' {
     else { Add-Item 'Internet' "Not working: stops at $Fail" 'Problem' "$Hint Updates, the Store and activation need the internet." $Fields -Action $Test }
 }
 Invoke-Check 'Proxy' {
-    # The signed-in person's settings (these details run as administrator, whose own settings are someone else's).
-    $Settings = if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Internet Settings" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' }
-    $User = Get-ItemProperty -LiteralPath $Settings -ErrorAction SilentlyContinue
-    $Set = @()
-    if ($User.ProxyEnable -eq 1 -and $User.ProxyServer) { $Set += "proxy $($User.ProxyServer)" }
-    if ($User.AutoConfigURL) { $Set += "setup script $($User.AutoConfigURL)" }
-    $WinHttp = (& netsh.exe winhttp show proxy) -join ' '
-    if ($WinHttp -match 'Proxy Server\(s\)\s*:\s*(\S+)') { $Set += "system (WinHTTP) proxy $($Matches[1])" }
-    if ($Set) { Add-Item 'Proxy' ($Set -join '; ') 'Note' 'A proxy that no longer works blocks Windows Update, the Store and some programs. Check Settings > Network & internet > Proxy.' }
-    else { Add-Item 'Proxy' 'None' 'OK' }
+    # The signed-in person's settings (these details run as administrator, whose own settings are someone else's), and
+    # who set them (see Get-ProxyOwner).
+    $O = Get-ProxyOwner $(if ($UserHive) { $UserHive } else { '' })
+    $Set = @(
+        if ($O.Proxy) { "proxy $($O.Proxy)" }
+        if ($O.Pac) { "setup script $($O.Pac)" }
+        if ($O.WinHttp) { "system (WinHTTP) proxy $($O.WinHttp)" }
+    )
+    $Fields = @(
+        if ($O.Owner) { New-Field 'Set by' $O.Owner }
+        if ($O.Policy) { New-Field 'Policy' ($O.Policy -join '; ') }
+        if ($O.Browser) { New-Field 'Browser policy' "$($O.Browser -join ' and ') set to a proxy of its own" }
+        if ($O.Local) { New-Field 'Proxy program' $(if ($O.Local.Listening) { "$(if ($O.Local.Name) { "$($O.Local.Name).exe" } else { 'a program' })$(if ($O.Local.Maker) { " ($($O.Local.Maker))" }), listening on port $($O.Local.Port)" } else { "nothing is listening on port $($O.Local.Port)" }) $O.Local.Path }
+        foreach ($V in $O.Vendors) {
+            New-Field $(if ($V.Installed) { $V.Client } else { $V.Name }) "$(if ($V.Running) { 'running' } elseif ($V.Installed) { 'installed, not running' } else { 'in the proxy settings' })$(if ($V.Adapter) { "; network adapter: $($V.Adapter)" })"
+            if ($V.Inspects) { New-Field 'Reads encrypted traffic' "yes, its certificate ($($V.Inspects -join ', ')) is trusted" }
+        }
+    )
+    $Carrier = @($O.Vendors | Where-Object { $_.Running -or $_.Routes } | Select-Object -First 1)
+    $Certs = if (@($O.Vendors | Where-Object Inspects)) { ' Programs that keep their own list of trusted certificates (Git, Python, Node.js, Java) fail with certificate errors until they are given its root certificate.' } else { '' }
+    $Ask = ' When websites or programs cannot connect, it is often the cause: the IT of the organization that set it up can check.'
+    if ($O.Managed) {
+        Add-Item 'Proxy' ($Set -join '; ') 'Info' "Set by $($O.Owner). Leave it in place: Reset proxy settings leaves it alone too.$Ask$Certs" $Fields
+    } elseif ($Set -and $O.Local -and -not $O.Local.Listening) {
+        Add-Item 'Proxy' ($Set -join '; ') 'Warning' "The proxy is a program on this computer, and nothing answers on port $($O.Local.Port): the program that set it is gone or stopped, so websites, Windows Update and the Store may not connect. Reset proxy settings turns it off." $Fields
+    } elseif ($Set -and $O.Local) {
+        Add-Item 'Proxy' ($Set -join '; ') 'Note' "A program on this computer is the proxy. That is normal for a VPN, a security program or a developer's tool such as Fiddler, but adware does it too: if you do not know the program, Reset proxy settings turns it off." $Fields
+    } elseif ($Set) {
+        Add-Item 'Proxy' ($Set -join '; ') 'Note' 'A proxy that no longer works blocks Windows Update, the Store and some programs. Check Settings > Network & internet > Proxy.' $Fields
+    } elseif ($Carrier) {
+        Add-Item 'Proxy' "None; $($Carrier[0].Client) carries the internet traffic" 'Info' "$($Carrier[0].Client) ($($Carrier[0].Name)) sends this computer's internet traffic through its own service, with no proxy setting. It is usually set up by an organization.$Ask$Certs" $Fields
+    } else {
+        Add-Item 'Proxy' 'None' 'OK' '' $Fields
+    }
 }
 Invoke-Check 'Hosts file' {
     $Lines = @(Get-Content "$env:windir\System32\drivers\etc\hosts" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*[^#\s]' })
@@ -8367,11 +8499,12 @@ try {
 
 # A proxy that is not there, or the hosts file sending Microsoft's sites elsewhere.
 try {
-    $Proxy = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-    if ($Proxy.ProxyEnable -eq 1 -and "$($Proxy.ProxyServer)" -match '^(?:\w+=)?([^:;=]+):(\d+)') {
+    # (Not one that an organization's policy or web security service set: see Get-ProxyOwner.)
+    $Proxy = Get-ProxyOwner
+    if ($Proxy.Proxy -and -not $Proxy.Managed -and $Proxy.Proxy -match '^(?:\w+=)?([^:;=]+):(\d+)') {
         $Tcp = New-Object System.Net.Sockets.TcpClient
         $Ok = try { $Tcp.ConnectAsync($Matches[1], [int]$Matches[2]).Wait(3000) } catch { $false } finally { $Tcp.Close() }
-        if (-not $Ok) { Add-Hint "A proxy is set ($($Proxy.ProxyServer)) but does not answer." -Options 'ResetProxyAndHosts' }
+        if (-not $Ok) { Add-Hint "A proxy is set ($($Proxy.Proxy)) but does not answer." -Options 'ResetProxyAndHosts' }
     }
     $Hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
     $Sent = @(Get-Content -LiteralPath $Hosts -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*(\d[\d.]*|[0-9a-f:]+)\s+\S*(microsoft|windowsupdate|windows\.com|msftconnecttest|live\.com)' -and $_ -notmatch '^\s*(0\.0\.0\.0|127\.)' })
@@ -8695,7 +8828,7 @@ function Show-StepPicker {
     $State.Note = $PickWindow.FindName('PickSuggestNote')
     $State.Note.Text = "Looks at $Where and switches on the steps it seems to need. $Limits"
     $State.Suggest.ToolTip = "Check $Where (a few seconds to a minute) and switch on the steps that fit what it finds"
-    $State.Detect = $SuggestStepsScript
+    $State.Detect = "function Get-ProxyOwner {$(${function:Get-ProxyOwner})}`n$SuggestStepsScript"
     $State.Open = if ($script:Remote) { Get-RemoteConnection $script:Remote } else { $null }
     $State.OpenFunction = $RemoteOpenFunction
     $State.LeaveOff = $SuggestLeaveOff
@@ -9326,7 +9459,7 @@ function Show-SystemDetails {
 }
 
 # The collector with the functions it borrows from this script put in front.
-function Get-DetailCollector { "$(foreach ($F in 'Get-StopCodeInfo', 'Get-StopCodeMeaning', 'Read-CrashDump', 'Get-BlueScreenInfo', 'Format-CrashDriver') { "function $F {$((Get-Item "function:$F").ScriptBlock)}`n" })function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`nfunction Get-FileAssociationProblem {$(${function:Get-FileAssociationProblem})}`n$DiagnosticsScript" }
+function Get-DetailCollector { "$(foreach ($F in 'Get-StopCodeInfo', 'Get-StopCodeMeaning', 'Read-CrashDump', 'Get-BlueScreenInfo', 'Format-CrashDriver', 'Get-ProxyOwner') { "function $F {$((Get-Item "function:$F").ScriptBlock)}`n" })function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`nfunction Get-FileAssociationProblem {$(${function:Get-FileAssociationProblem})}`n$DiagnosticsScript" }
 
 # --- System details for another computer, over PowerShell remoting (WinRM) ---
 # The collector runs there, in a few workers side by side as it does here, and each message it makes comes back as
@@ -15103,27 +15236,35 @@ if ($RepairFileAssociations) {
 
 if ($ResetProxyAndHosts) {
     Invoke-Task -Description 'Resetting proxy settings and the hosts file...' -ScriptBlock {
-        & netsh.exe winhttp show proxy 2>&1 | Out-Host
-        & netsh.exe winhttp reset proxy 2>&1 | Out-Host
-
-        # The signed-in user's proxy (this window may run as a different administrator account).
-        $Hive = 'HKCU:'
-        $ShellUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
-        if ($ShellUser) {
-            try {
-                $Sid = (New-Object System.Security.Principal.NTAccount($ShellUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value
-                if (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid") { $Hive = "Registry::HKEY_USERS\$Sid" }
-            } catch { }
-        }
-        $Key = "$Hive\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-        $Old = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
-        if ($Old -and ($Old.ProxyEnable -eq 1 -or $Old.AutoConfigURL)) {
-            Write-Host "Previous proxy for $(if ($ShellUser) { $ShellUser } else { 'this account' }): enabled=$($Old.ProxyEnable) server=$($Old.ProxyServer) setup script=$($Old.AutoConfigURL)"
-            Set-ItemProperty -LiteralPath $Key -Name ProxyEnable -Value 0 -ErrorAction SilentlyContinue
-            Remove-ItemProperty -LiteralPath $Key -Name AutoConfigURL -ErrorAction SilentlyContinue
-            Add-Finding Note "Turned off the proxy settings$(if ($Old.ProxyServer) { " ($($Old.ProxyServer))" })$(if ($Old.AutoConfigURL) { " and the setup script ($($Old.AutoConfigURL))" }). If a work or school network needs them, set them again in Settings > Network & internet > Proxy."
+        # Not a proxy that an organization's policy or web security service set (see Get-ProxyOwner): turning it off would
+        # cut off the internet, or be undone.
+        $Owner = Get-ProxyOwner
+        if ($Owner.Managed) {
+            Write-HostTimestamp "Left the proxy settings alone: they are set by $($Owner.Owner)."
+            Add-Finding Note "Left the proxy settings alone: they are set by $($Owner.Owner), and turning them off would cut off the internet or be undone. If websites or programs cannot connect, ask the IT of the organization that set it up."
         } else {
-            Write-HostTimestamp 'No proxy was set for the signed-in user.'
+            & netsh.exe winhttp show proxy 2>&1 | Out-Host
+            & netsh.exe winhttp reset proxy 2>&1 | Out-Host
+
+            # The signed-in user's proxy (this window may run as a different administrator account).
+            $Hive = 'HKCU:'
+            $ShellUser = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+            if ($ShellUser) {
+                try {
+                    $Sid = (New-Object System.Security.Principal.NTAccount($ShellUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+                    if (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid") { $Hive = "Registry::HKEY_USERS\$Sid" }
+                } catch { }
+            }
+            $Key = "$Hive\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            $Old = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+            if ($Old -and ($Old.ProxyEnable -eq 1 -or $Old.AutoConfigURL)) {
+                Write-Host "Previous proxy for $(if ($ShellUser) { $ShellUser } else { 'this account' }): enabled=$($Old.ProxyEnable) server=$($Old.ProxyServer) setup script=$($Old.AutoConfigURL)"
+                Set-ItemProperty -LiteralPath $Key -Name ProxyEnable -Value 0 -ErrorAction SilentlyContinue
+                Remove-ItemProperty -LiteralPath $Key -Name AutoConfigURL -ErrorAction SilentlyContinue
+                Add-Finding Note "Turned off the proxy settings$(if ($Old.ProxyServer) { " ($($Old.ProxyServer))" })$(if ($Old.AutoConfigURL) { " and the setup script ($($Old.AutoConfigURL))" }). If a work or school network needs them, set them again in Settings > Network & internet > Proxy."
+            } else {
+                Write-HostTimestamp 'No proxy was set for the signed-in user.'
+            }
         }
 
         $Hosts = "$env:windir\System32\drivers\etc\hosts"
