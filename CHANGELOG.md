@@ -10,6 +10,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 - **Click a tile in System details to see more.** Each tile at the top now jumps to the row that explains it and briefly highlights it: **Processor** and **Memory** to the programs using the most, the drive to what fills it, **Since restart** to the restart time, **Security** to whichever of antivirus, firewall and Defender needs attention, and **Updates** to the last update installed.
 - **Drive activity and network tiles in System details.** Two new tiles update every 2 seconds with the live updates: **Drive C: activity** shows how many reads and writes the Windows drive does a second (IOPS), how much it moves and how busy it is, and turns amber when the drive is busy nearly all the time. **Network** shows the traffic coming in and going out. Each has a graph of the last two minutes. The tiles now sit in two rows of four, with the live readings on top, or one row when the window is wide.
+- **Which programs use the drive and the network.** Two new rows next to the busiest programs, updated with the live updates: **Reading and writing the most** lists the 5 programs reading and writing the most a second, and **Using the network now** lists the 5 with the most traffic, in and out, from Windows' own network events (this needs Windows Fix-Up to run as administrator, as it normally does). A program with several processes, such as a browser, is one line. Clicking the **Drive C: activity** or **Network** tile goes to its row.
 
 ### Improved
 

@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.8'
+$ScriptVersion = '2026.12.31.9'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1868,6 +1868,174 @@ public static bool KeepFullSpeed() { // ProcessPowerThrottling, execution speed:
     try { return SetProcessInformation(System.Diagnostics.Process.GetCurrentProcess().Handle, 4, ref p, (uint)Marshal.SizeOf(typeof(PowerThrottling))); } catch { return false; }
 }
 '@
+# For "Using the network now" in System details: each program's network traffic, from Windows' own network events
+# (see the class). Without it (it did not compile), that row is left out.
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+namespace FixUpGui {
+// Network traffic per process, from Windows' own network events (the Microsoft-Windows-Kernel-Network provider,
+// the feed Resource Monitor uses), in a private real-time trace session while System details is open. TCP and UDP,
+// IPv4 and IPv6. Needs administrator rights (or the Performance Log Users group).
+public static class NetTrace {
+    public const string SessionName = "Windows-Fix-Up-Network";
+    static Guid Provider = new Guid("7dd42a49-5329-4832-8dfd-43d979153a88");
+
+    [StructLayout(LayoutKind.Sequential)] struct WnodeHeader { public uint BufferSize; public uint ProviderId; public ulong HistoricalContext; public long TimeStamp; public Guid Guid; public uint ClientContext; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)] struct Properties {
+        public WnodeHeader Wnode; public uint BufferSize; public uint MinimumBuffers; public uint MaximumBuffers; public uint MaximumFileSize;
+        public uint LogFileMode; public uint FlushTimer; public uint EnableFlags; public int AgeLimit; public uint NumberOfBuffers; public uint FreeBuffers;
+        public uint EventsLost; public uint BuffersWritten; public uint LogBuffersLost; public uint RealTimeBuffersLost; public IntPtr LoggerThreadId;
+        public uint LogFileNameOffset; public uint LoggerNameOffset;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct TraceHeader { public ushort Size; public byte HeaderType; public byte MarkerFlags; public uint Version; public uint ThreadId; public uint ProcessId; public long TimeStamp; public Guid Guid; public ulong ProcessorTime; }
+    [StructLayout(LayoutKind.Sequential)] struct EventTrace { public TraceHeader Header; public uint InstanceId; public uint ParentInstanceId; public Guid ParentGuid; public IntPtr MofData; public uint MofLength; public uint ClientContext; }
+    [StructLayout(LayoutKind.Sequential)] struct SystemTime { public ushort Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct TimeZone { public int Bias; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string StandardName; public SystemTime StandardDate; public int StandardBias; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DaylightName; public SystemTime DaylightDate; public int DaylightBias; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct LogfileHeader {
+        public uint BufferSize; public uint Version; public uint ProviderVersion; public uint NumberOfProcessors; public long EndTime; public uint TimerResolution;
+        public uint MaximumFileSize; public uint LogFileMode; public uint BuffersWritten; public Guid LogInstanceGuid; public IntPtr LoggerName; public IntPtr LogFileName;
+        public TimeZone TimeZone; public long BootTime; public long PerfFreq; public long StartTime; public uint ReservedFlags; public uint BuffersLost;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Logfile {
+        [MarshalAs(UnmanagedType.LPWStr)] public string LogFileName; [MarshalAs(UnmanagedType.LPWStr)] public string LoggerName;
+        public long CurrentTime; public uint BuffersRead; public uint ProcessTraceMode; public EventTrace CurrentEvent; public LogfileHeader LogfileHeader;
+        public IntPtr BufferCallback; public uint BufferSize; public uint Filled; public uint EventsLost; public IntPtr EventRecordCallback; public uint IsKernelTrace; public IntPtr Context;
+    }
+    delegate void RecordCallback(IntPtr record);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int StartTraceW(out ulong handle, string name, IntPtr properties);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int ControlTraceW(ulong handle, string name, IntPtr properties, uint code);
+    [DllImport("advapi32.dll")] static extern int EnableTraceEx2(ulong handle, ref Guid provider, uint code, byte level, ulong matchAny, ulong matchAll, uint timeout, IntPtr parameters);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern ulong OpenTraceW(ref Logfile logfile);
+    [DllImport("advapi32.dll")] static extern int ProcessTrace(ulong[] handles, uint count, IntPtr start, IntPtr end);
+    [DllImport("advapi32.dll")] static extern int CloseTrace(ulong handle);
+
+    static readonly object Gate = new object();
+    static ulong Session;
+    static ulong Consumer;
+    static Thread Reader;
+    static RecordCallback Callback; // (kept here, so it is not collected while Windows calls it)
+    static Dictionary<int, long[]> Totals = new Dictionary<int, long[]>();
+    static long LastTake;
+    public static string LastError = "";
+
+    static IntPtr NewProperties() {
+        int size = Marshal.SizeOf(typeof(Properties));
+        int total = size + 2048; // (room after it for the session name, which Windows writes there)
+        IntPtr buffer = Marshal.AllocHGlobal(total);
+        for (int i = 0; i < total; i++) Marshal.WriteByte(buffer, i, 0);
+        Properties p = new Properties();
+        p.Wnode.BufferSize = (uint)total;
+        p.Wnode.Flags = 0x20000; // WNODE_FLAG_TRACED_GUID
+        p.Wnode.ClientContext = 1; // timestamps from the performance counter
+        p.LogFileMode = 0x100; // EVENT_TRACE_REAL_TIME_MODE
+        p.BufferSize = 64; p.MinimumBuffers = 4; p.MaximumBuffers = 32; p.FlushTimer = 1;
+        p.LoggerNameOffset = (uint)size;
+        Marshal.StructureToPtr(p, buffer, false);
+        return buffer;
+    }
+    // Stops the session by its name: this window's, or one left behind by a window that did not close normally.
+    static void StopByName() {
+        IntPtr p = NewProperties();
+        try { ControlTraceW(0, SessionName, p, 1); } finally { Marshal.FreeHGlobal(p); }
+    }
+    static bool IsInvalid(ulong handle) { return handle == ulong.MaxValue || handle == 0xFFFFFFFFUL || handle == 0; }
+
+    public static bool Running { get { return Reader != null; } }
+    public static double SecondsSinceTake { get { return (double)(Stopwatch.GetTimestamp() - LastTake) / Stopwatch.Frequency; } }
+
+    // Starts the session if it is not running. Returns true when it runs; LastError says why not.
+    public static bool Start() {
+        lock (Gate) {
+            if (Reader != null) return true;
+            IntPtr p = NewProperties();
+            int rc;
+            try {
+                rc = StartTraceW(out Session, SessionName, p);
+                if (rc == 183) { // ERROR_ALREADY_EXISTS: left behind; stop it and start again.
+                    StopByName();
+                    Marshal.FreeHGlobal(p); p = NewProperties();
+                    rc = StartTraceW(out Session, SessionName, p);
+                }
+            } finally { Marshal.FreeHGlobal(p); }
+            if (rc != 0) { Session = 0; LastError = rc == 5 ? "Needs administrator rights" : "Windows did not start the network trace (error " + rc + ")"; return false; }
+            rc = EnableTraceEx2(Session, ref Provider, 1, 4, 0x30, 0, 0, IntPtr.Zero); // IPv4 and IPv6 keywords, informational level
+            if (rc != 0) { StopByName(); Session = 0; LastError = "Windows did not start the network trace (error " + rc + ")"; return false; }
+            Logfile log = new Logfile();
+            log.LoggerName = SessionName;
+            log.ProcessTraceMode = 0x100 | 0x10000000; // PROCESS_TRACE_MODE_REAL_TIME, PROCESS_TRACE_MODE_EVENT_RECORD
+            Callback = new RecordCallback(OnEvent);
+            log.EventRecordCallback = Marshal.GetFunctionPointerForDelegate(Callback);
+            Consumer = OpenTraceW(ref log);
+            if (IsInvalid(Consumer)) { StopByName(); Session = 0; LastError = "Windows did not open the network trace (error " + Marshal.GetLastWin32Error() + ")"; return false; }
+            lock (Totals) { Totals.Clear(); }
+            LastTake = Stopwatch.GetTimestamp();
+            Reader = new Thread(Read);
+            Reader.IsBackground = true;
+            Reader.Name = "Windows Fix-Up network trace";
+            Reader.Start();
+            LastError = "";
+            return true;
+        }
+    }
+    static void Read() { try { ProcessTrace(new ulong[] { Consumer }, 1, IntPtr.Zero, IntPtr.Zero); } catch { } }
+
+    public static void Stop() {
+        lock (Gate) {
+            if (Reader == null) return;
+            StopByName();
+            CloseTrace(Consumer);
+            Reader.Join(3000);
+            Reader = null; Session = 0; Consumer = 0;
+            lock (Totals) { Totals.Clear(); }
+        }
+    }
+
+    // Each event: the process (the first field) and the bytes (the second), added to its total in or out.
+    // Event IDs: 10, 26, 42, 58 sent and 11, 27, 43, 59 received (TCP IPv4, TCP IPv6, UDP IPv4, UDP IPv6).
+    static void OnEvent(IntPtr record) {
+        try {
+            int id = (ushort)Marshal.ReadInt16(record, 40);
+            int way;
+            switch (id) { case 10: case 26: case 42: case 58: way = 1; break; case 11: case 27: case 43: case 59: way = 0; break; default: return; }
+            int length = (ushort)Marshal.ReadInt16(record, 86);
+            if (length < 8) return;
+            IntPtr data = Marshal.ReadIntPtr(record, 88 + IntPtr.Size);
+            if (data == IntPtr.Zero) return;
+            int pid = Marshal.ReadInt32(data, 0);
+            long bytes = (uint)Marshal.ReadInt32(data, 4);
+            lock (Totals) {
+                long[] t;
+                if (!Totals.TryGetValue(pid, out t)) { t = new long[2]; Totals[pid] = t; }
+                t[way] += bytes;
+            }
+        } catch { }
+    }
+
+    public class Sample { public double Seconds; public int[] Ids; public long[] In; public long[] Out; }
+    // The bytes each process received and sent since the last call, and how long that was.
+    public static Sample Take() {
+        Sample s = new Sample();
+        long now = Stopwatch.GetTimestamp();
+        lock (Totals) {
+            s.Ids = new int[Totals.Count]; s.In = new long[Totals.Count]; s.Out = new long[Totals.Count];
+            int i = 0;
+            foreach (KeyValuePair<int, long[]> e in Totals) { s.Ids[i] = e.Key; s.In[i] = e.Value[0]; s.Out[i] = e.Value[1]; i++; }
+            Totals.Clear();
+            s.Seconds = (double)(now - LastTake) / Stopwatch.Frequency;
+            LastTake = now;
+        }
+        return s;
+    }
+}
+}
+'@
+} catch { }
 [void][FixUpGui.Meter]::KeepFullSpeed()
 $ES_CONTINUOUS = [uint32]'0x80000000'
 $ES_SYSTEM_REQUIRED = [uint32]'0x00000001'
@@ -4170,17 +4338,21 @@ Invoke-Check 'Busiest programs' {
     # Each has a bar: its share of the biggest (at least 1 GB, or 10% of the processor, so small numbers stay small).
     # Memory is each process's private working set, as Task Manager shows it: a process's full working set also counts
     # the program files it shares with the program's other processes, so adding those up would count them many times.
+    # Reading and writing: each process's reads and writes a second, in bytes. Windows counts them to files, devices and
+    # the network together, so a program that downloads a lot shows here too. Bytes, not operations: the count of
+    # operations is mostly small calls to drivers (the window manager makes hundreds a second to the graphics driver).
+    # The network: each process's traffic from Windows' own network events (FixUpGui.NetTrace, this computer only).
     $Running = @{}
     foreach ($P in @(Get-Process -ErrorAction SilentlyContinue)) { $Running[[int]$P.Id] = $P }
     # Not Windows Fix-Up itself ($PID is the window's process): collecting these details, and updating them live, is what it is busy with.
-    $Procs = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property Name, IDProcess, PercentProcessorTime, WorkingSetPrivate -ErrorAction SilentlyContinue |
+    $Procs = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property Name, IDProcess, PercentProcessorTime, WorkingSetPrivate, IODataBytesPersec -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.IDProcess -ne $PID } | ForEach-Object {
             $P = $Running[[int]$_.IDProcess]
-            [pscustomobject]@{ Name = $(if ($P) { $P.ProcessName } else { $_.Name -replace '#\d+$', '' }); Process = $P; Cpu = [double]$_.PercentProcessorTime; Memory = [double]$_.WorkingSetPrivate }
+            [pscustomobject]@{ Name = $(if ($P) { $P.ProcessName } else { $_.Name -replace '#\d+$', '' }); Process = $P; Cpu = [double]$_.PercentProcessorTime; Memory = [double]$_.WorkingSetPrivate; IoBytes = [double]$_.IODataBytesPersec }
         })
     if (-not $Procs) {
         # Without the performance counters (they can be damaged), the full working set, which Get-Process has.
-        $Procs = @($Running.Values | Where-Object { $_.Id -ne $PID -and $_.Id -ne 0 } | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; Process = $_; Cpu = 0.0; Memory = [double]$_.WorkingSet64 } })
+        $Procs = @($Running.Values | Where-Object { $_.Id -ne $PID -and $_.Id -ne 0 } | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; Process = $_; Cpu = 0.0; Memory = [double]$_.WorkingSet64; IoBytes = 0.0 } })
     }
     $Programs = @($Procs | Group-Object Name | ForEach-Object {
         $Biggest = $_.Group | Sort-Object Memory -Descending | Select-Object -First 1
@@ -4188,6 +4360,7 @@ Invoke-Check 'Busiest programs' {
         [pscustomobject]@{
             Name = $Biggest.Name; Count = $_.Count; Path = "$Path"
             Cpu = [double]($_.Group | Measure-Object Cpu -Sum).Sum; Memory = [double]($_.Group | Measure-Object Memory -Sum).Sum
+            IoBytes = [double]($_.Group | Measure-Object IoBytes -Sum).Sum
         }
     })
     function Format-Program($Program, [string]$Amount) { "$($Program.Name) $Amount$(if ($Program.Count -gt 1) { " ($($Program.Count) processes)" })" }
@@ -4203,6 +4376,40 @@ Invoke-Check 'Busiest programs' {
         $CpuScale = [Math]::Max(10.0, $Cpu[0].Cpu / $Cores)
         $CpuFields = @($Cpu | ForEach-Object { New-Field '' (Format-Program $_ "$([Math]::Round($_.Cpu / $Cores))%") $_.Path (($_.Cpu / $Cores) / $CpuScale) })
         Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object Cpu -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields
+    }
+    function Format-ByteRate([double]$Bytes) { if ($Bytes -ge 1GB) { '{0:N1} GB/s' -f ($Bytes / 1GB) } elseif ($Bytes -ge 1MB) { '{0:N1} MB/s' -f ($Bytes / 1MB) } else { '{0:N0} KB/s' -f ($Bytes / 1KB) } }
+    $Drive = @($Programs | Where-Object { $_.IoBytes -ge 1KB } | Sort-Object IoBytes -Descending | Select-Object -First 5)
+    if ($Drive) {
+        $DriveScale = [Math]::Max([double]1MB, $Drive[0].IoBytes)
+        $DriveFields = @($Drive | ForEach-Object { New-Field '' (Format-Program $_ (Format-ByteRate $_.IoBytes)) $_.Path ($_.IoBytes / $DriveScale) })
+        Add-Item 'Reading and writing the most' "$(Format-ByteRate ([double]($Drive | Measure-Object IoBytes -Sum).Sum)) for these $($Drive.Count)" 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' $DriveFields
+    }
+    $Trace = 'FixUpGui.NetTrace' -as [type]
+    if ($Trace) {
+        function Format-BitRate([double]$Bits) { if ($Bits -ge 1e9) { '{0:N2} Gbps' -f ($Bits / 1e9) } elseif ($Bits -ge 1e6) { '{0:N1} Mbps' -f ($Bits / 1e6) } else { '{0:N0} Kbps' -f ($Bits / 1e3) } }
+        if (-not $Trace::Running) {
+            Add-Item 'Using the network now' "$(if ($Trace::LastError) { $Trace::LastError } else { 'Not measured' })" 'Info' 'Windows shows each program''s network traffic only to programs that run as administrator.'
+        } else {
+            # At least 2 seconds of traffic, right after the window opened.
+            $Wait = 2 - $Trace::SecondsSinceTake
+            if ($Wait -gt 0) { Start-Sleep -Milliseconds ([int]($Wait * 1000)) }
+            $Sample = $Trace::Take()
+            $ByName = @{}
+            for ($i = 0; $i -lt $Sample.Ids.Count; $i++) {
+                $P = $Running[[int]$Sample.Ids[$i]]
+                $Name = if ($P) { $P.ProcessName } elseif ($Sample.Ids[$i] -eq 4) { 'System' } else { continue } # (a program that has closed since)
+                if (-not $ByName[$Name]) { $ByName[$Name] = [pscustomobject]@{ Name = $Name; Count = 0; Path = "$(if ($P) { Get-ProcessPath $P })"; In = 0.0; Out = 0.0 } }
+                $G = $ByName[$Name]
+                $G.Count++; $G.In += 8 * $Sample.In[$i] / $Sample.Seconds; $G.Out += 8 * $Sample.Out[$i] / $Sample.Seconds
+                if (-not $G.Path -and $P) { $G.Path = "$(Get-ProcessPath $P)" }
+            }
+            $Net = @($ByName.Values | Where-Object { $_.In + $_.Out -ge 1000 } | Sort-Object { $_.In + $_.Out } -Descending | Select-Object -First 5)
+            if ($Net) {
+                $NetScale = [Math]::Max(100e3, $Net[0].In + $Net[0].Out)
+                $NetFields = @($Net | ForEach-Object { New-Field '' (Format-Program $_ "$(Format-BitRate $_.In) in, $(Format-BitRate $_.Out) out") $_.Path (($_.In + $_.Out) / $NetScale) })
+                Add-Item 'Using the network now' "$(Format-BitRate ([double]($Net | Measure-Object In -Sum).Sum)) in, $(Format-BitRate ([double]($Net | Measure-Object Out -Sum).Sum)) out for these $($Net.Count)" 'Info' '' $NetFields
+            } else { Add-Item 'Using the network now' 'No traffic right now' 'Info' }
+        }
     }
 }
 Invoke-Check 'Services not running' {
@@ -7103,7 +7310,7 @@ function Show-SystemDetails {
     $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
     Initialize-GlanceTiles
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
-    $Details.Add_Closed({ Stop-DetailCollection; $script:Det.GlanceTimer.Stop() })
+    $Details.Add_Closed({ Stop-DetailCollection; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
     if ($DetailsOnly -and -not $Window.IsVisible) {
         # -Details: this is the only window, and closing it ends Windows Fix-Up.
         $Details.Add_ContentRendered({ Start-DetailCollection })
@@ -7680,6 +7887,8 @@ function Start-DetailCollection {
     $script:Det.SystemDrive = $env:SystemDrive # (another computer's comes with its Hello)
     $script:Det.Window.Title = if ($Target) { "Windows Fix-Up - System details - $($Target.Name)" } else { 'Windows Fix-Up - System details' }
     Reset-GlanceTiles
+    # Each program's network traffic is counted from now on, for "Using the network now" (this computer only).
+    if (-not $Target -and ('FixUpGui.NetTrace' -as [type])) { try { [void][FixUpGui.NetTrace]::Start() } catch { } }
     foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
     $script:Det.DetailsProgress.Visibility = 'Visible'
     $script:Det.DetailsStatus.Text = 'Collecting... This takes a few seconds, up to half a minute on a slower computer.'
@@ -8241,8 +8450,8 @@ function Update-GlanceFromItem($Item) {
 $GlanceTargets = @{
     cpu      = @{ Rows = @('Using the processor now'); Section = 'Startup and running programs' }
     mem      = @{ Rows = @('Using the most memory'); Section = 'Startup and running programs' }
-    disk     = @{ Rows = @(); Section = 'Drives' }
-    net      = @{ Rows = @(); Section = 'Network connections' }
+    disk     = @{ Rows = @('Reading and writing the most'); Section = 'Startup and running programs' }
+    net      = @{ Rows = @('Using the network now'); Section = 'Network connections' }
     drive    = @{ Rows = @('What fills the Windows drive'); Section = 'Drives' }
     restart  = @{ Rows = @('Time since restart'); Section = 'Computer and Windows' }
     security = @{ Rows = @('Antivirus', 'Firewall', 'Microsoft Defender'); Section = 'Security' }
