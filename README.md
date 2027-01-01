@@ -62,7 +62,7 @@ Click **System details** for a read-only look at anything that could be breaking
 Six tiles at the top sum the computer up: processor, memory, free space, time since the last restart, protection and the last update, with processor and memory updating live. Below them, **Worth a look** lists every warning and problem, and the sections on the left show how many each has. Every item is marked OK, a note, a **warning** or a **problem**, with a plain explanation of what it means and what to do.
 
 <p align="center">
-  <img src="docs/screenshots/system-details.png" alt="The System details window: six tiles at the top (processor with a small graph, memory, drive C:, time since restart, security and updates), a Worth a look list of warnings, the list of sections on the left with icons and warning counts, and sections with copyable details, including the programs using the most memory and the processor, each with a bar" width="760">
+  <img src="docs/screenshots/system-details.png" alt="The System details window: six tiles at the top (processor with a small graph, memory, drive C:, time since restart, security and updates), a Worth a look list of warnings, the list of sections on the left with icons and warning counts, and the Computer and Windows section with copyable details such as the computer name, serial number and Windows version" width="760">
 </p>
 
 What it looks at:
@@ -291,6 +291,7 @@ The download link above always gets the newest release. The [Releases page](http
 - [`tools/Test-WindowsFixUp.ps1`](tools/Test-WindowsFixUp.ps1) runs the same checks as GitHub: every script parses in PowerShell 7 and 5.1, and the `.bat` matches the `.ps1`.
 - The window reads its options from the script's `param()` block and its steps from the `Invoke-Task` calls, so a new switch with a `HelpMessage`, or a new step, appears without changes to the window.
 - Releases are made with `tools/New-Release.ps1`; see [docs/RELEASING.md](docs/RELEASING.md).
+- [`tools/screenshots/New-Screenshots.ps1`](tools/screenshots/New-Screenshots.ps1) remakes the pictures in `docs/screenshots`. It opens a copy of the window that uses made-up sample details and a pretend repair, so it changes nothing and shows nothing about your computer.
 
 ## License
 
