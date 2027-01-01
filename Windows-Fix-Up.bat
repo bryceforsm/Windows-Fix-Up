@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.5'
+$ScriptVersion = '2026.12.31.6'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -7902,6 +7902,12 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
     }
     $Card.Child = $Stack
     Set-GlanceLevel $Tile 'Info'
+    # A click shows the row that explains the tile (Show-GlanceTarget); the edge turns blue under the mouse.
+    $Card.Tag = $Key
+    $Card.Cursor = [System.Windows.Input.Cursors]::Hand
+    $Card.Add_MouseEnter({ $this.BorderBrush = New-Brush '#0067C0' })
+    $Card.Add_MouseLeave({ $G = $script:Det.Glance[$this.Tag]; if ($G) { Set-GlanceLevel $G $G.Level } })
+    $Card.Add_MouseLeftButtonUp({ Show-GlanceTarget $this.Tag })
     return $Tile
 }
 
@@ -7922,7 +7928,7 @@ function Set-GlanceTile([string]$Key, [string]$Value, [string]$Sub, [string]$Lev
     if ($Tile.Value.Text -cne $Value) { $Tile.Value.Text = $Value }
     if ($Tile.Sub.Text -cne $Sub) { $Tile.Sub.Text = $Sub }
     if ($Tile.Level -ne $Level) { Set-GlanceLevel $Tile $Level }
-    $Tile.Card.ToolTip = $(if ($Tip) { $Tip } else { $null })
+    $Tile.Card.ToolTip = (@($Tip, 'Click to see more.') | Where-Object { $_ }) -join "`n"
     if ($Tile.Fill -and $Share -ge 0) {
         $Width = $Tile.Track.ActualWidth
         if ($Width -gt 0) { $Tile.Fill.Width = [Math]::Max(2.0, [Math]::Min(1.0, $Share) * $Width) }
@@ -8088,6 +8094,45 @@ function Update-GlanceFromItem($Item) {
             Set-GlanceTile 'security' $Text $Sub $Level -Tip ((@($Parts | ForEach-Object { "$($_.Name): $($_.Value)" })) -join "`n")
         }
     }
+}
+
+# What each tile shows when clicked: the row that explains it (the worst, if several match), or its section while
+# that row is not there yet.
+$GlanceTargets = @{
+    cpu      = @{ Rows = @('Using the processor now'); Section = 'Startup and running programs' }
+    mem      = @{ Rows = @('Using the most memory'); Section = 'Startup and running programs' }
+    drive    = @{ Rows = @('What fills the Windows drive'); Section = 'Drives' }
+    restart  = @{ Rows = @('Time since restart'); Section = 'Computer and Windows' }
+    security = @{ Rows = @('Antivirus', 'Firewall', 'Microsoft Defender'); Section = 'Security' }
+    updates  = @{ Rows = @('Last update installed'); Section = 'Updates and recent changes' }
+}
+function Show-GlanceTarget([string]$Key) {
+    $Target = $GlanceTargets[$Key]
+    if (-not $Target) { return }
+    $Names = @($Target.Rows) + @(if ($Key -eq 'drive') { "Drive $($script:Det.SystemDrive)*" })
+    $Rows = @(foreach ($Card in @($script:Det.SectionsPanel.Children)) {
+        foreach ($Row in @($Card.Child.Children)) {
+            if ($Row -is [System.Windows.Controls.Grid] -and $Row.Tag -and @($Names | Where-Object { "$($Row.Tag.Name)" -like $_ })) { $Row }
+        }
+    })
+    $Order = @('Problem', 'Warning')
+    $Row = @($Rows | Sort-Object { $L = [array]::IndexOf($Order, "$($_.Tag.Level)"); if ($L -lt 0) { 9 } else { $L } }, { $Name = "$($_.Tag.Name)"; [array]::IndexOf($Names, @($Names | Where-Object { $Name -like $_ })[0]) })[0]
+    if (-not $Row) {
+        $Stack = $script:Det.Sections[$Target.Section]
+        if ($Stack) { Show-DetailSection $Stack.Parent }
+        return
+    }
+    if (-not $Row.IsVisible) { $script:Det.DetailsSearch.Text = ''; $script:Det.Window.UpdateLayout() } # (hidden by Find in details)
+    $Top = $Row.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y
+    $script:Det.DetailsScroll.ScrollToVerticalOffset([Math]::Max([double]0, $Top - 8))
+    # A light blue that fades, so the eye finds the row.
+    $Brush = (New-Brush '#E8F1FB').Clone()
+    $Row.Background = $Brush
+    $Fade = New-Object System.Windows.Media.Animation.ColorAnimation
+    $Fade.To = [System.Windows.Media.Color]::FromArgb(0, $Brush.Color.R, $Brush.Color.G, $Brush.Color.B)
+    $Fade.BeginTime = [TimeSpan]::FromSeconds(0.8)
+    $Fade.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromSeconds(1.2))
+    $Brush.BeginAnimation([System.Windows.Media.SolidColorBrush]::ColorProperty, $Fade)
 }
 
 function Get-DetailSection([string]$Name) {
