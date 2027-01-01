@@ -59,10 +59,10 @@ To run one step, or a few, click **Choose steps**. It lists every step in the or
 
 Click **System details** for a read-only look at anything that could be breaking Windows. Nothing is changed. To open only System details, click **Open System details instead** on the first window, or run `Windows-Fix-Up.bat -Details`.
 
-Six tiles at the top sum the computer up: processor, memory, free space, time since the last restart, protection and the last update, with processor and memory updating live. Below them, **Worth a look** lists every warning and problem, and the sections on the left show how many each has. Every item is marked OK, a note, a **warning** or a **problem**, with a plain explanation of what it means and what to do.
+Eight tiles at the top sum the computer up: processor, memory, the Windows drive's activity (reads and writes a second, or IOPS), network traffic in and out, free space, time since the last restart, protection and the last update. Processor, memory, drive activity and network update live, each with a graph of the last two minutes. Click a tile to see the row that explains it. Below them, **Worth a look** lists every warning and problem, and the sections on the left show how many each has. Every item is marked OK, a note, a **warning** or a **problem**, with a plain explanation of what it means and what to do.
 
 <p align="center">
-  <img src="docs/screenshots/system-details.png" alt="The System details window: six tiles at the top (processor with a small graph, memory, drive C:, time since restart, security and updates), a Worth a look list of warnings, the list of sections on the left with icons and warning counts, and the Computer and Windows section with copyable details such as the computer name, serial number and Windows version" width="760">
+  <img src="docs/screenshots/system-details.png" alt="The System details window: eight tiles in two rows at the top (processor, memory, drive C: activity in IOPS and network traffic in and out, the live ones with small graphs; then free space on drive C:, time since restart, security and updates), a Worth a look list of warnings, the list of sections on the left with icons and warning counts, and the Computer and Windows section with copyable details such as the computer name, serial number and Windows version" width="760">
 </p>
 
 What it looks at:

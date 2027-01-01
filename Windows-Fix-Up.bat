@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.7'
+$ScriptVersion = '2026.12.31.8'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1829,6 +1829,20 @@ Add-Type -Namespace FixUpGui -Name Meter -MemberDefinition @'
 [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
 [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
 public static MemoryStatus Memory() { MemoryStatus s = new MemoryStatus(); s.Length = (uint)Marshal.SizeOf(typeof(MemoryStatus)); GlobalMemoryStatusEx(ref s); return s; }
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr handle, uint code, IntPtr inBuffer, uint inSize, byte[] outBuffer, uint outSize, out uint returned, IntPtr overlapped);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+// A drive's running totals since Windows started (IOCTL_DISK_PERFORMANCE on the volume, which needs no administrator):
+// bytes read, bytes written, idle time, reads, writes, and the time of the reading (both times in 100 ns). Null if unreadable.
+public static long[] DiskTotals(string drive) {
+    IntPtr h = CreateFileW(@"\\.\" + drive.TrimEnd('\\'), 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return null;
+    try {
+        byte[] b = new byte[88]; uint n;
+        if (!DeviceIoControl(h, 0x70020, IntPtr.Zero, 0, b, 88, out n, IntPtr.Zero) || n < 64) return null;
+        return new long[] { BitConverter.ToInt64(b, 0), BitConverter.ToInt64(b, 8), BitConverter.ToInt64(b, 32), BitConverter.ToUInt32(b, 40), BitConverter.ToUInt32(b, 44), BitConverter.ToInt64(b, 56) };
+    } finally { CloseHandle(h); }
+}
 public static double[] FolderSize(string path, string skip, double seconds) {
     System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
     double total = 0; bool done = true;
@@ -6953,7 +6967,7 @@ function Show-SystemDetails {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Fix-Up - System details" Width="1060" Height="760" MinWidth="820" MinHeight="480"
-        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        WindowStartupLocation="CenterScreen" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Grid Margin="18,16,18,16">
     <Grid.RowDefinitions>
@@ -6961,7 +6975,7 @@ function Show-SystemDetails {
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+    <Border x:Name="DetailsTop" Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
       <StackPanel>
         <DockPanel>
           <TextBox x:Name="DetailsSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find in details" Width="240"
@@ -6976,8 +6990,8 @@ function Show-SystemDetails {
           <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" TextWrapping="Wrap" Text="Collecting..."/>
         </DockPanel>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
-        <!-- At a glance: processor, memory, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
-        <UniformGrid x:Name="GlanceTiles" Rows="1" Margin="-4,10,-4,0"/>
+        <!-- At a glance: processor, memory, drive activity, network, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
+        <UniformGrid x:Name="GlanceTiles" Columns="4" Margin="-4,6,-4,-4"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
           <!-- One line per item (see Update-AttentionList). A click on the heading folds the list away to its count (kept in
                attention-folded.txt, see Switch-DetailFold). -->
@@ -6988,7 +7002,10 @@ function Show-SystemDetails {
               <TextBlock x:Name="AttentionChevron" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#6B7280" Margin="8,2,0,0" VerticalAlignment="Center"/>
             </StackPanel>
           </DockPanel>
-          <StackPanel x:Name="AttentionList"/>
+          <!-- Its own scroll area on a short window, so the sections below keep most of the room (Update-DetailTopFit). -->
+          <ScrollViewer x:Name="AttentionScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="AttentionList"/>
+          </ScrollViewer>
         </StackPanel>
       </StackPanel>
     </Border>
@@ -7001,7 +7018,7 @@ function Show-SystemDetails {
       <Border x:Name="SectionNav" Grid.Column="0" Width="210" Margin="0,0,12,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="6,10,6,10" Visibility="Collapsed">
         <DockPanel>
           <TextBlock DockPanel.Dock="Top" Text="Sections" Foreground="#6B7280" FontSize="12" Margin="10,0,0,6"/>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer x:Name="SectionScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel x:Name="SectionLinks"/>
           </ScrollViewer>
         </DockPanel>
@@ -7029,17 +7046,29 @@ function Show-SystemDetails {
 </Window>
 '@
     $Details = New-ThemedWindow $DetailsXaml
-    # With -Details the main window is never shown, and a window that has not been shown cannot own another.
-    if ($Window.IsVisible) { $Details.Owner = $Window } else { $Details.WindowStartupLocation = 'CenterScreen' }
+    Set-DetailWindowSize $Details
+    # With -Details the main window is never shown, and a window that has not been shown cannot own another. Centered
+    # on the screen (its owner's, if it has one), where most of the screen fits; centered on a small owner it could go off the edge.
+    if ($Window.IsVisible) { $Details.Owner = $Window }
     $Details.Icon = $Window.Icon
     # Target: the other computer the details are read from ($null: this one), with Name and maybe Credential.
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionLinks', 'AttentionPanel', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
+    # The list of sections is wider by its scroll bar while it has one, so the names keep the room they have without it
+    # (a name that fits on one line does not wrap because the scroll bar took some of its width).
+    # A short window: compact tiles, and Worth a look in a smaller scroll area of its own.
+    $Details.Add_SizeChanged({ Update-DetailTopFit })
+    $script:Det.DetailsTop.Add_SizeChanged({ Update-DetailTopFit })
+    $Details.Add_Closing({ Save-DetailWindowSize $this })
+    $script:Det.SectionScroll.Add_ScrollChanged({
+        $Width = 210 + [Math]::Max([double]0, [Math]::Round($this.ActualWidth - $this.ViewportWidth))
+        if ($script:Det.SectionNav.Width -ne $Width) { $script:Det.SectionNav.Width = $Width }
+    })
     $script:Det.Poll = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.Poll.Interval = [TimeSpan]::FromMilliseconds(150)
     $script:Det.Poll.Add_Tick({ Receive-DetailItem })
@@ -7844,10 +7873,11 @@ function Update-SectionBadge([string]$Section) {
     $Badge.Visibility = 'Visible'
 }
 
-# --- At a glance: six tiles under the title ---
-# Processor and memory are read every 2 seconds while live updates are on (with a graph of the last 2 minutes of the
-# processor); the Windows drive with them. Time since restart, security and the last update come from the collected
-# items as they arrive, with the item's mark: a warning or problem tints the tile amber or red.
+# --- At a glance: eight tiles under the title ---
+# Processor, memory, drive activity and network traffic are read every 2 seconds while live updates are on (with a graph
+# of the last 2 minutes of the processor, the drive and the network); the Windows drive's free space with them.
+# Time since restart, security and the last update come from the collected items as they arrive, with the item's mark:
+# a warning or problem tints the tile amber or red.
 $GlanceLook = @{
     OK      = @{ Back = '#F3FAF3'; Edge = '#E7F4E7'; Accent = '#107C10' }
     Info    = @{ Back = '#FFFFFF'; Edge = '#E1E5EB'; Accent = '#0067C0' }
@@ -7862,7 +7892,7 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
     $Card.CornerRadius = New-Object System.Windows.CornerRadius 8
     $Card.BorderThickness = New-Object System.Windows.Thickness 1
     $Card.Padding = New-Object System.Windows.Thickness 10, 8, 10, 8
-    $Card.Margin = New-Object System.Windows.Thickness 4, 0, 4, 0
+    $Card.Margin = New-Object System.Windows.Thickness 4, 4, 4, 4
     $Stack = New-Object System.Windows.Controls.StackPanel
     $Head = New-Object System.Windows.Controls.StackPanel
     $Head.Orientation = 'Horizontal'
@@ -7903,7 +7933,7 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
         $Tile.Track = $Track; $Tile.Fill = $Fill
     }
     if ($Spark) {
-        # The last few readings as a line, newest on the right; scaled 0-100%.
+        # The last few readings as a line, newest on the right; scaled 0-100%, or to the biggest reading (AutoScale).
         $Canvas = New-Object System.Windows.Controls.Canvas
         $Canvas.Height = 22
         $Canvas.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
@@ -7923,7 +7953,8 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
         [void]$Canvas.Children.Add($Line)
         [void]$Stack.Children.Add($Canvas)
         $Tile.Canvas = $Canvas; $Tile.Line = $Line; $Tile.Area = $Area; $Tile.Base = $Base; $Tile.History = New-Object System.Collections.Generic.List[double]
-        $Canvas.Add_SizeChanged({ Update-GlanceSpark $script:Det.Glance.cpu })
+        $Canvas.Tag = $Key
+        $Canvas.Add_SizeChanged({ Update-GlanceSpark $script:Det.Glance[$this.Tag] })
     }
     $Card.Child = $Stack
     Set-GlanceLevel $Tile 'Info'
@@ -7966,9 +7997,11 @@ function Update-GlanceSpark($Tile) {
     $W = $Tile.Canvas.ActualWidth; $H = $Tile.Canvas.Height
     $Points = New-Object System.Windows.Media.PointCollection
     $Count = $Tile.History.Count
+    $Top = 100.0
+    if ($Tile.AutoScale) { $Top = [double]$Tile.AutoScale; foreach ($V in $Tile.History) { if ($V -gt $Top) { $Top = $V } } }
     for ($i = 0; $i -lt $Count; $i++) {
         $X = $W - ($Count - 1 - $i) * ($W / ($GlanceSparkPoints - 1))
-        $Y = 1 + ($H - 2) * (1 - [Math]::Min(1.0, $Tile.History[$i] / 100))
+        $Y = 1 + ($H - 2) * (1 - [Math]::Min(1.0, $Tile.History[$i] / $Top))
         $Points.Add((New-Object System.Windows.Point $X, $Y))
     }
     $Tile.Line.Points = $Points
@@ -7988,6 +8021,8 @@ function Initialize-GlanceTiles {
     foreach ($T in @(
         (New-GlanceTile 'cpu' 0xE950 'Processor' -Spark),
         (New-GlanceTile 'mem' 0xE964 'Memory' -Bar),
+        (New-GlanceTile 'disk' 0xE9D9 "Drive $Drive activity" -Spark),
+        (New-GlanceTile 'net' 0xE968 'Network' -Spark),
         (New-GlanceTile 'drive' 0xEDA2 "Drive $Drive" -Bar),
         (New-GlanceTile 'restart' 0xE777 'Since restart'),
         (New-GlanceTile 'security' 0xEA18 'Security'),
@@ -7997,6 +8032,13 @@ function Initialize-GlanceTiles {
         [void]$script:Det.GlanceTiles.Children.Add($T.Card)
         if ($T.Track) { $T.Track.Add_SizeChanged({ param($Source) foreach ($G in $script:Det.Glance.Values) { if ($G.Track -eq $Source -and $null -ne $G.Share) { $G.Fill.Width = [Math]::Max(2.0, [Math]::Min(1.0, $G.Share) * $Source.ActualWidth) } } }) }
     }
+    # The lines of drive activity and network scale to their biggest reading (at least 10 operations a second, and
+    # 100 Kbps), so a quiet computer shows a low line rather than one that fills the tile.
+    $script:Det.Glance.disk.AutoScale = 10
+    $script:Det.Glance.net.AutoScale = 100e3
+    Update-GlanceCompact
+    # One row of eight when each tile has room for 150 pixels, otherwise two rows of four: the live readings, then the rest.
+    $script:Det.GlanceTiles.Add_SizeChanged({ $Columns = if ($this.ActualWidth -ge 8 * 150) { 8 } else { 4 }; if ($this.Columns -ne $Columns) { $this.Columns = $Columns } })
     $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
     $script:Det.GlanceTimer.Add_Tick({ if ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count) { Update-GlanceLive } })
@@ -8013,15 +8055,17 @@ function Reset-GlanceTiles {
     # The processor, memory and drive tiles too when the computer changes (another one's, or this one again).
     $Remote = [bool]$script:Det.Target
     if ($Remote -or $script:Det.GlanceRemote) {
-        foreach ($Key in 'cpu', 'mem', 'drive') { Set-GlanceTile $Key '...' '' 'Info' }
-        $Cpu = $script:Det.Glance.cpu
-        $Cpu.History.Clear(); Update-GlanceSpark $Cpu
-        $Cpu.Canvas.Visibility = if ($Remote) { 'Collapsed' } else { 'Visible' } # (one reading: no line to draw)
-        $script:Det.CpuTimes = $null
+        foreach ($Key in 'cpu', 'mem', 'disk', 'net', 'drive') { Set-GlanceTile $Key '...' '' 'Info' }
+        foreach ($Key in 'cpu', 'disk', 'net') {
+            $Tile = $script:Det.Glance[$Key]
+            $Tile.History.Clear(); Update-GlanceSpark $Tile
+        }
+        $script:Det.CpuTimes = $null; $script:Det.DiskTotals = $null; $script:Det.NetTotals = $null
         $script:Det.Glance.drive.Title.Text = "Drive $($script:Det.SystemDrive)"
     }
     $script:Det.GlanceRemote = $Remote
     $script:Det.RemoteGlance = $null
+    Update-GlanceCompact
 }
 
 # Another computer's processor, memory and Windows drive: read there once, when the collection starts (its Glance).
@@ -8029,6 +8073,8 @@ function Update-GlanceRemote {
     $G = $script:Det.RemoteGlance
     if (-not $G) { return }
     $Tip = "Read on $($script:Det.Computer) when the details were collected."
+    # Drive activity and network traffic are rates, read every 2 seconds: only on this computer.
+    foreach ($Key in 'disk', 'net') { Set-GlanceTile $Key '-' 'This computer only' 'Info' -Tip 'Shown only when System details is open on this computer.' }
     if ($null -ne $G.Cpu) {
         $Level = if ($G.Cpu -ge 90) { 'Warning' } else { 'Info' }
         Set-GlanceTile 'cpu' "$($G.Cpu)%" "$($G.Threads) threads" $Level -Tip "How busy the processor was. $Tip"
@@ -8078,6 +8124,8 @@ function Update-GlanceLive {
         $Level = if ($Share -ge 0.9) { 'Warning' } else { 'Info' }
         Set-GlanceTile 'mem' "$([Math]::Round($Share * 100))%" "$(Format-SizeText $Used) of $(Format-SizeText $Mem.TotalPhys)" $Level $Share 'Memory in use. Over 90% for long, Windows slows down: close programs or add memory.'
     }
+    Update-GlanceDisk
+    Update-GlanceNetwork
     try {
         $Info = New-Object System.IO.DriveInfo $env:SystemDrive
         $Free = [double]$Info.AvailableFreeSpace; $Size = [double]$Info.TotalSize
@@ -8086,6 +8134,73 @@ function Update-GlanceLive {
         if ($script:Det.DriveLevel -eq 'Problem' -or ($script:Det.DriveLevel -eq 'Warning' -and $Level -eq 'Info')) { $Level = $script:Det.DriveLevel }
         Set-GlanceTile 'drive' (Format-SizeText $Free) "free of $(Format-SizeText $Size)" $Level (1 - $Free / $Size) 'Free space on the Windows drive. Windows needs about 10 GB for updates and repairs.'
     } catch { }
+}
+
+# Adds a reading to a tile's line, keeping the last 2 minutes.
+function Add-GlanceReading($Tile, [double]$Value) {
+    $Tile.History.Add($Value)
+    while ($Tile.History.Count -gt $GlanceSparkPoints) { $Tile.History.RemoveAt(0) }
+    Update-GlanceSpark $Tile
+}
+
+# The Windows drive's activity since the last reading: reads and writes a second (IOPS), how much, and how busy it was.
+function Update-GlanceDisk {
+    $Now = $null
+    try { $Now = [FixUpGui.Meter]::DiskTotals($env:SystemDrive) } catch { }
+    if (-not $Now) { Set-GlanceTile 'disk' '-' 'Not available' 'Info' -Tip 'Windows did not give the activity of this drive.'; return }
+    $Prev = $script:Det.DiskTotals
+    $script:Det.DiskTotals = $Now
+    if (-not $Prev) { Set-GlanceTile 'disk' '...' ''; return }
+    $Seconds = ($Now[5] - $Prev[5]) / 1e7
+    if ($Seconds -le 0.2) { return }
+    $Ops = [Math]::Max(0.0, (($Now[3] + $Now[4]) - ($Prev[3] + $Prev[4])) / $Seconds)
+    $Read = [Math]::Max(0.0, ($Now[0] - $Prev[0]) / $Seconds)
+    $Written = [Math]::Max(0.0, ($Now[1] - $Prev[1]) / $Seconds)
+    $Busy = [Math]::Round([Math]::Max(0.0, [Math]::Min(100.0, 100 * (1 - (($Now[2] - $Prev[2]) / 1e7) / $Seconds))))
+    $Tile = $script:Det.Glance.disk
+    Add-GlanceReading $Tile $Ops
+    # Busy nearly all the time for a while: the drive is what the computer is waiting for.
+    if (-not $Tile.Busy) { $Tile.Busy = New-Object System.Collections.Generic.List[double] }
+    $Tile.Busy.Add($Busy)
+    while ($Tile.Busy.Count -gt 15) { $Tile.Busy.RemoveAt(0) }
+    $Level = if ($Tile.Busy.Count -ge 10 -and ($Tile.Busy | Measure-Object -Average).Average -ge 90) { 'Warning' } else { 'Info' }
+    $Rate = { param([double]$Bytes) if ($Bytes -ge 1GB) { '{0:N1} GB/s' -f ($Bytes / 1GB) } elseif ($Bytes -ge 1MB) { '{0:N1} MB/s' -f ($Bytes / 1MB) } else { '{0:N0} KB/s' -f ($Bytes / 1KB) } }
+    $Tip = "Drive $($env:SystemDrive) right now: $([Math]::Round($Ops)) reads and writes a second (IOPS), $(& $Rate $Read) read and $(& $Rate $Written) written. Busy $Busy% of the time.`nRead every 2 seconds while live updates are on; the line shows the last 2 minutes. Busy near 100% for long means the computer is waiting for the drive: see Drives."
+    Set-GlanceTile 'disk' "$([Math]::Round($Ops).ToString('N0')) IOPS" "$(& $Rate ($Read + $Written)), $Busy% busy" $Level -Tip $Tip
+}
+
+# Network traffic since the last reading, in and out, on the adapters that reach the internet (those with a gateway:
+# a virtual switch's adapter carries the same traffic as the network card under it, so adding up all of them would
+# count it twice). The list of adapters is read again every 30 seconds, for a cable plugged in or Wi-Fi changed.
+function Format-BitRate([double]$Bits) {
+    if ($Bits -ge 1e9) { '{0:N2} Gbps' -f ($Bits / 1e9) } elseif ($Bits -ge 1e6) { '{0:N1} Mbps' -f ($Bits / 1e6) } else { '{0:N0} Kbps' -f ($Bits / 1e3) }
+}
+function Update-GlanceNetwork {
+    $Clock = [Diagnostics.Stopwatch]::GetTimestamp()
+    if (-not $script:Det.NetAdapters -or ($Clock - $script:Det.NetAdaptersAt) / [Diagnostics.Stopwatch]::Frequency -gt 30) {
+        $script:Det.NetAdapters = @(try { [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
+            $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -notin 'Loopback', 'Tunnel' -and @($_.GetIPProperties().GatewayAddresses | Where-Object { -not $_.Address.Equals([Net.IPAddress]::Any) -and -not $_.Address.Equals([Net.IPAddress]::IPv6Any) }).Count
+        } } catch { })
+        $script:Det.NetAdaptersAt = $Clock
+    }
+    $Now = @{}
+    foreach ($A in $script:Det.NetAdapters) { try { $S = $A.GetIPStatistics(); $Now[$A.Id] = @([double]$S.BytesReceived, [double]$S.BytesSent) } catch { } }
+    $Prev = $script:Det.NetTotals
+    $script:Det.NetTotals = @{ At = $Clock; Adapters = $Now }
+    if (-not $Now.Count) { Set-GlanceTile 'net' 'Not connected' '' 'Info' -Tip 'No network adapter that reaches the internet is connected.'; return }
+    if (-not $Prev) { Set-GlanceTile 'net' '...' ''; return }
+    $Seconds = ($Clock - $Prev.At) / [Diagnostics.Stopwatch]::Frequency
+    if ($Seconds -le 0.2) { return }
+    $In = 0.0; $Out = 0.0
+    foreach ($Id in $Now.Keys) {
+        $Was = $Prev.Adapters[$Id]
+        if (-not $Was) { continue } # (new since the last reading: from the next one)
+        $In += [Math]::Max(0.0, $Now[$Id][0] - $Was[0]); $Out += [Math]::Max(0.0, $Now[$Id][1] - $Was[1])
+    }
+    $In = 8 * $In / $Seconds; $Out = 8 * $Out / $Seconds
+    Add-GlanceReading $script:Det.Glance.net ($In + $Out)
+    $Names = ($script:Det.NetAdapters | ForEach-Object { $_.Name }) -join ', '
+    Set-GlanceTile 'net' "$(Format-BitRate $In) in" "$(Format-BitRate $Out) out" 'Info' -Tip "Network traffic right now: $(Format-BitRate $In) coming in (downloads) and $(Format-BitRate $Out) going out (uploads), on $Names.`nRead every 2 seconds while live updates are on; the line shows both together over the last 2 minutes. Network connections lists the programs using the network."
 }
 
 # A collected item that one of the tiles shows.
@@ -8126,6 +8241,8 @@ function Update-GlanceFromItem($Item) {
 $GlanceTargets = @{
     cpu      = @{ Rows = @('Using the processor now'); Section = 'Startup and running programs' }
     mem      = @{ Rows = @('Using the most memory'); Section = 'Startup and running programs' }
+    disk     = @{ Rows = @(); Section = 'Drives' }
+    net      = @{ Rows = @(); Section = 'Network connections' }
     drive    = @{ Rows = @('What fills the Windows drive'); Section = 'Drives' }
     restart  = @{ Rows = @('Time since restart'); Section = 'Computer and Windows' }
     security = @{ Rows = @('Antivirus', 'Firewall', 'Microsoft Defender'); Section = 'Security' }
@@ -9339,12 +9456,71 @@ function Switch-DetailFold([string]$Which) {
     if ($Which -eq 'Glance') { Update-GlanceFold } else { Update-AttentionList }
 }
 
+# System details opens at most of the screen (85% of its width and 90% of its height, up to 1500 x 1050, and not
+# smaller than 1060 x 760 where that fits), or at the size it had when it was closed after being resized or maximized
+# (details-size.txt: width, height, and "Maximized").
+$DetailSizeFile = Join-Path $env:LOCALAPPDATA 'Windows-Fix-Up\details-size.txt'
+function Set-DetailWindowSize($Win) {
+    $Area = [System.Windows.SystemParameters]::WorkArea
+    $FitWidth = [Math]::Max([double]320, $Area.Width - 16); $FitHeight = [Math]::Max([double]240, $Area.Height - 16)
+    $Width = [Math]::Max([Math]::Min(1500.0, $Area.Width * 0.85), [Math]::Min(1060.0, $FitWidth))
+    $Height = [Math]::Max([Math]::Min(1050.0, $Area.Height * 0.9), [Math]::Min(760.0, $FitHeight))
+    $Maximized = $false
+    try {
+        $Saved = @("$(Get-Content -LiteralPath $DetailSizeFile -TotalCount 1 -ErrorAction Stop)".Trim() -split '\s+')
+        if ($Saved.Count -ge 2 -and $Saved[0] -match '^\d+$' -and $Saved[1] -match '^\d+$') { $Width = [double]$Saved[0]; $Height = [double]$Saved[1]; $Maximized = $Saved -contains 'Maximized' }
+    } catch { }
+    $Win.Width = [Math]::Round([Math]::Max($Win.MinWidth, [Math]::Min($Width, $FitWidth)))
+    $Win.Height = [Math]::Round([Math]::Max($Win.MinHeight, [Math]::Min($Height, $FitHeight)))
+    if ($Maximized) { $Win.WindowState = 'Maximized' }
+    $script:DetailOpenSize = @($Win.Width, $Win.Height, $Maximized)
+}
+# Kept only when it was changed: a window left at the size it opened at follows the screen next time (a bigger one, or a laptop's).
+function Save-DetailWindowSize($Win) {
+    $Maximized = $Win.WindowState -eq 'Maximized'
+    $Bounds = if ($Win.WindowState -eq 'Normal') { New-Object System.Windows.Rect $Win.Left, $Win.Top, $Win.ActualWidth, $Win.ActualHeight } else { $Win.RestoreBounds }
+    if ($Bounds.IsEmpty -or $Bounds.Width -lt 200 -or $Bounds.Height -lt 200) { return }
+    $Open = $script:DetailOpenSize
+    if ($Open -and [Math]::Abs($Bounds.Width - $Open[0]) -lt 3 -and [Math]::Abs($Bounds.Height - $Open[1]) -lt 3 -and $Maximized -eq $Open[2]) { return }
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $DetailSizeFile) -Force -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath $DetailSizeFile -Value "$([int]$Bounds.Width) $([int]$Bounds.Height)$(if ($Maximized) { ' Maximized' })" -Encoding Ascii -ErrorAction Stop
+    } catch { }
+}
+
+# On a short window (a small laptop screen, or a big one at 150% scaling), the tiles and Worth a look would leave the
+# sections little room. So the tiles drop their graphs and bars (and on a very short window the line under the
+# number), and Worth a look scrolls in its own area, so that the sections keep 400 pixels, or half of a short window.
+# Worth a look always shows two and a half lines: the line cut in half shows there is more.
+function Update-DetailTopFit {
+    $D = $script:Det
+    if (-not $D -or -not $D.Window -or -not $D.DetailsTop) { return }
+    $Height = $D.Window.Content.ActualHeight
+    if ($Height -le 0) { return }
+    $Compact = if ($Height -lt 560) { 2 } elseif ($Height -lt 740) { 1 } else { 0 }
+    if ($D.GlanceCompact -ne $Compact) { $D.GlanceCompact = $Compact; Update-GlanceCompact }
+    $Fixed = $D.DetailsTop.ActualHeight - $D.AttentionScroll.ActualHeight
+    $Keep = [Math]::Min(400.0, 0.5 * $Height) + 12 # (and the gap above the sections)
+    $Max = [Math]::Floor([Math]::Max(56.0, $Height - $Keep - $Fixed))
+    if ($D.AttentionScroll.MaxHeight -ne $Max) { $D.AttentionScroll.MaxHeight = $Max }
+}
+function Update-GlanceCompact {
+    if (-not $script:Det.Glance) { return }
+    $Compact = [int]$script:Det.GlanceCompact
+    foreach ($Tile in $script:Det.Glance.Values) {
+        # (Another computer's tiles have one reading, or none: no line to draw.)
+        if ($Tile.Canvas) { $Tile.Canvas.Visibility = if ($Compact -ge 1 -or $script:Det.GlanceRemote) { 'Collapsed' } else { 'Visible' } }
+        if ($Tile.Track) { $Tile.Track.Visibility = if ($Compact -ge 1) { 'Collapsed' } else { 'Visible' } }
+        $Tile.Sub.Visibility = if ($Compact -ge 2) { 'Collapsed' } else { 'Visible' }
+    }
+}
+
 function Update-GlanceFold {
     $Folded = [bool]$script:Det.GlanceFolded
     $script:Det.GlanceTiles.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
     $script:Det.GlanceFoldGlyph.Text = if ($Folded) { [string][char]0xE70D } else { [string][char]0xE70E } # down, up
     $script:Det.GlanceFoldText.Text = if ($Folded) { 'Show tiles' } else { 'Hide tiles' }
-    $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, memory, drive, restart, security and updates tiles' } else { 'Hide the processor, memory, drive, restart, security and updates tiles' }
+    $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, memory, drive activity, network, drive, restart, security and updates tiles' } else { 'Hide the processor, memory, drive activity, network, drive, restart, security and updates tiles' }
 }
 
 # Worth a look: how many problems and warnings, then every one of them, a line each (problems first).
