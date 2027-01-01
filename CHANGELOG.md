@@ -13,10 +13,12 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Which driver caused a blue screen.** System details now reads the crash dump Windows saves with each blue screen and names the driver that most likely caused it, with what it is, who made it and its version (for example "Netwtw14.sys (Intel(R) Wireless WiFi Link Driver, by Intel Corporation, version 23.60.0.7)"). The **Blue screens** row lists each crash with its name and stop code, and says what its details mean where that's plain ("a device did not finish going to sleep in time"). The timeline puts each blue screen at the moment it happened, not when Windows started again, and links to its crash dump. The summary at the end of a repair run names the driver too.
 - **The recovery environment's version in System details.** The **Recovery environment** row now shows its version (for example 10.0.26100.9972), which goes up when a Windows update updates it. Compare it with what an update's instructions ask for when "Reset this PC" or a recovery update fails. When the recovery environment is off, it shows the version of the copy Windows keeps to turn it back on.
 
 ### Fixed
 
+- **Junk file cleanup keeps recent crash dumps.** **Clean up junk files** deleted every crash dump, which is the only record of which driver caused a blue screen. It now keeps the ones from the last 30 days, and deletes older ones.
 - **The timeline no longer lists winget's app catalog as a Store app.** **Store app installed or updated: Winget.Source** showed up most days: it is winget's list of the apps it can install, which refreshes itself in the background, not an app anyone installed.
 
 ## 2027.01.01.6 (2027-01-01)
