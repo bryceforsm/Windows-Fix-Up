@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.7'
+$ScriptVersion = '2027.01.01.8'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4697,9 +4697,10 @@ Invoke-Check 'Timeline' {
     }
 
     # Store apps installed or updated, and removed (their own log; Windows registers apps again at each sign-in, and
-    # frameworks many apps share come and go: both are left out). Failed installs too, a day for each app.
+    # frameworks many apps share come and go: both are left out, as is winget's catalog of apps, Microsoft.Winget.Source,
+    # which refreshes itself in the background most days). Failed installs too, a day for each app.
     $Appx = @(Get-WinEvent -MaxEvents 3000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; Id = 400, 401; StartTime = $Since14 })
-    $Framework = 'VCLibs|UI\.Xaml|NET\.Native|WindowsAppRuntime|WinAppRuntime|Services\.Store\.Engagement|DirectX|Framework|LanguageExperiencePack|\.Resources\.|_neutral_split'
+    $Framework = 'Winget\.Source|VCLibs|UI\.Xaml|NET\.Native|WindowsAppRuntime|WinAppRuntime|Services\.Store\.Engagement|DirectX|Framework|LanguageExperiencePack|\.Resources\.|_neutral_split'
     $AppName = { param($Package) (($Package -split '_')[0] -replace '^[^.]+\.(?=.)', '') -creplace '(?<=[a-z])(?=[A-Z])', ' ' }
     $Apps = @(foreach ($E in $Appx) {
         if ("$($E.Message)" -notmatch '^Deployment (Add|Remove) operation .*?Package (\S+)') { continue }
