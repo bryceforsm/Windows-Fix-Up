@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.27'
+$ScriptVersion = '2026.12.31.28'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4146,6 +4146,74 @@ Start-Section 'Updates and recent changes'
 # network drops; restore points and Windows Fix-Up's runs.
 # Crashes of one program on one day, and the times it slept on one day, are one entry each. Each entry names the row
 # with its details (Row), where a click on it goes. Newest first, at most 400 (each one costs the window time to draw).
+# The browser extensions of the user (Edge, Chrome, Firefox), with where each came from and when it was added: for the
+# Browser extensions rows and the timeline.
+function Get-BrowserExtensionList {
+    if (-not $UserProfile) { return }
+    $Local = Join-Path $UserProfile 'AppData\Local'
+    function Read-Json([string]$Path) { try { $S = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $S).ReadToEnd() | ConvertFrom-Json } finally { $S.Close() } } catch { $null } }
+    # A name like __MSG_appName__ is looked up in the extension's own translations.
+    function Get-LocalName($Name, [string]$Folder, [string]$Locale) {
+        if ("$Name" -notmatch '^__MSG_(.+)__$' -or -not $Folder) { return "$Name" }
+        $Key = $Matches[1]
+        foreach ($L in @($Locale, 'en', 'en_US') | Where-Object { $_ } | Select-Object -Unique) {
+            $Msgs = Read-Json (Join-Path $Folder "_locales\$L\messages.json")
+            $P = @($Msgs.PSObject.Properties | Where-Object { $_.Name -ieq $Key })[0]
+            if ($P) { return "$($P.Value.message)" }
+        }
+        "$Name"
+    }
+    # Google's own apps that Chrome adds by itself (Docs Offline and the like) are not another program's doing.
+    $Defaults = 'ghbmnnjooekpmoecnnnilnnbdlolhkhi', 'lmjegmlicamnimmfhcmpkclmigmmcbeh', 'apdfllckaahabafndbhieahigkjlhalf', 'aapocclcgogkmnckokdopfmhonfmgoek', 'felcaaldnbdncclmgdcncolpebgiejap', 'pjkljhegncpnkpknbcohdijeoejaedia', 'blpcfgokakmgnkcojhhkbfbldkacnbeo', 'aohghmighlieiainnegkcijnfilokake', 'coobgpohoikkiipiblmjeljniedjpjpf'
+    $Found = New-Object System.Collections.Generic.List[object]
+    foreach ($B in @(@{ Name = 'Edge'; Data = "$Local\Microsoft\Edge\User Data"; Store = 'Edge Add-ons' }, @{ Name = 'Chrome'; Data = "$Local\Google\Chrome\User Data"; Store = 'Chrome Web Store' }, @{ Name = 'Brave'; Data = "$Local\BraveSoftware\Brave-Browser\User Data"; Store = 'Chrome Web Store' })) {
+        if (-not (Test-Path -LiteralPath $B.Data)) { continue }
+        $Names = (Read-Json (Join-Path $B.Data 'Local State')).profile.info_cache
+        foreach ($Dir in @(Get-ChildItem -LiteralPath $B.Data -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
+            $Settings = (Read-Json (Join-Path $Dir.FullName 'Secure Preferences')).extensions.settings
+            if (-not $Settings) { $Settings = (Read-Json (Join-Path $Dir.FullName 'Preferences')).extensions.settings }
+            if (-not $Settings) { continue }
+            $ProfileName = "$($Names.($Dir.Name).name)"; if (-not $ProfileName) { $ProfileName = $Dir.Name }
+            foreach ($Id in @($Settings.PSObject.Properties.Name)) {
+                $X = $Settings.$Id
+                $Where = [int]$X.location
+                # 0: left from an uninstall; 5 and 10: part of the browser.
+                if ($Where -in 0, 5, 10 -or $X.was_installed_by_default -eq $true) { continue }
+                $Folder = if ([IO.Path]::IsPathRooted("$($X.path)")) { "$($X.path)" } elseif ($X.path) { Join-Path $Dir.FullName "Extensions\$($X.path)" } else { '' }
+                $Manifest = $X.manifest
+                if (-not $Manifest -and $Folder) { $Manifest = Read-Json (Join-Path $Folder 'manifest.json') }
+                if ("$($Manifest.type)" -in 'hosted_app', 'legacy_packaged_app', 'theme') { continue } # (apps and themes, not extensions)
+                $Name = Get-LocalName $Manifest.name $Folder "$($Manifest.default_locale)"
+                $Source = switch ($Where) {
+                    1 { $B.Store }
+                    4 { 'loaded from a folder (developer mode)' }
+                    { $_ -in 7, 9 } { 'added by an organization policy' }
+                    default { if ($Defaults -contains $Id) { "added by $($B.Name) itself" } else { 'added by another program' } }
+                }
+                $Added = try { [datetime]::FromFileTimeUtc([int64]$X.first_install_time * 10).ToLocalTime() } catch { $null }
+                $Found.Add([PSCustomObject]@{
+                    Browser = $B.Name; Profile = $ProfileName; Name = $(if ($Name) { $Name } else { $Id }); Id = $Id; Version = "$($Manifest.version)"
+                    On = -not @($X.disable_reasons | Where-Object { $_ }).Count -and "$($X.state)" -ne '0'; Source = $Source; Added = $Added
+                    Flag = $(if ($Where -eq 4) { 'Folder' } elseif ($Source -eq 'added by another program') { 'Program' } else { '' })
+                })
+            }
+        }
+    }
+    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $UserProfile 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
+        $Addons = @((Read-Json (Join-Path $Dir.FullName 'extensions.json')).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notlike 'app-builtin*' -and "$($_.location)" -notlike 'app-system-*' })
+        foreach ($A in $Addons) {
+            $Other = $A.foreignInstall -eq $true -or "$($A.location)" -ne 'app-profile'
+            $Found.Add([PSCustomObject]@{
+                Browser = 'Firefox'; Profile = ($Dir.Name -replace '^[^.]+\.', ''); Name = $(if ($A.defaultLocale.name) { "$($A.defaultLocale.name)" } else { "$($A.id)" }); Id = "$($A.id)"; Version = "$($A.version)"
+                On = $A.active -eq $true; Source = $(if ($Other) { 'added by another program' } else { 'Firefox Add-ons' })
+                Added = $(if ($A.installDate) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$A.installDate).LocalDateTime } else { $null })
+                Flag = $(if ($Other) { 'Program' } elseif ([int]$A.signedState -lt 0) { 'Unsigned' } else { '' })
+            })
+        }
+    }
+    $Found.ToArray()
+}
+
 Invoke-Check 'Timeline' {
     $Events = New-Object System.Collections.Generic.List[object]
     # A problem while Windows Fix-Up was running says so: it may have come from the repairs.
@@ -4219,6 +4287,12 @@ Invoke-Check 'Timeline' {
     foreach ($E in @($Application | Where-Object { $_.ProviderName -eq 'MsiInstaller' })) {
         $Name = "$($E.Properties[0].Value) $($E.Properties[1].Value)".Trim()
         $Logged["$($E.Properties[0].Value)"] = $true
+        $Result = "$($E.Properties[3].Value)"
+        if ($Result -and $Result -notin '0', '3010', '1641') {
+            $Why = switch ($Result) { '1602' { 'It was cancelled.' } '1618' { 'Another installation was running: try again when it is done.' } '1603' { 'A serious error during setup: restart the computer and try again, or get the newest installer from the maker.' } default { "Error $Result." } }
+            Add-Event $E.TimeCreated 'Program' "Failed to $(if ($E.Id -eq 1033) { 'install' } else { 'remove' }): $Name" $(if ($Result -eq '1602') { 'Info' } else { 'Warning' }) 'Installed programs' $Why
+            continue
+        }
         Add-Event $E.TimeCreated 'Program' "$(if ($E.Id -eq 1033) { 'Installed' } else { 'Removed' }): $Name" -Row 'Installed programs'
     }
     $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
@@ -4546,7 +4620,7 @@ Invoke-Check 'Timeline' {
 
     # Accounts created or deleted, and added to or removed from Administrators or Remote Desktop Users (the security
     # log: administrators only). A new administrator nobody expected deserves a look.
-    $Changed = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 4720, 4726, 4732, 4733; StartTime = $Since14 })
+    $Changed = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 4720, 4722, 4723, 4724, 4725, 4726, 4732, 4733, 4781; StartTime = $Since14 })
     $SidName = @{}
     foreach ($E in $Changed) {
         $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')" } } catch { }
@@ -4555,6 +4629,13 @@ Invoke-Check 'Timeline' {
         switch ($E.Id) {
             4720 { Add-Event $E.TimeCreated 'Change' "Account created: $Account" 'Warning' "User $($Data['TargetUserName'])" "A new user account on this computer.$By Check that someone you know made it." }
             4726 { Add-Event $E.TimeCreated 'Change' "Account deleted: $Account" -Detail "$($By.Trim())" }
+            # (Turned on and given a password as it is created: part of creating it, left out.)
+            { $_ -in 4722, 4724 -and @($Changed | Where-Object { $_.Id -eq 4720 -and [Math]::Abs(($_.TimeCreated - $E.TimeCreated).TotalMinutes) -le 2 -and "$($_.Properties[0].Value)" -eq "$($Data['TargetUserName'])" }).Count } { break }
+            4722 { Add-Event $E.TimeCreated 'Change' "Account turned on: $Account" -Row "User $($Data['TargetUserName'])" -Detail "It can sign in again.$By" }
+            4725 { Add-Event $E.TimeCreated 'Change' "Account turned off: $Account" -Row "User $($Data['TargetUserName'])" -Detail "It cannot sign in until it is turned on again.$By" }
+            4723 { Add-Event $E.TimeCreated 'Change' "Password changed: $Account" -Row "User $($Data['TargetUserName'])" -Detail 'Changed by the account itself.' }
+            4724 { Add-Event $E.TimeCreated 'Change' "Password reset: $Account" -Row "User $($Data['TargetUserName'])" -Detail "Set by someone else, without the old password.$By If you did not expect it, check who has administrator rights." }
+            4781 { Add-Event $E.TimeCreated 'Change' "Account renamed: $($Data['OldTargetUserName']) to $($Data['NewTargetUserName'])" -Row "User $($Data['NewTargetUserName'])" -Detail "$($By.Trim())" }
             { $_ -in 4732, 4733 } {
                 $Group = "$($Data['TargetUserName'])"; $GroupSid = "$($Data['TargetSid'])"
                 if ($GroupSid -notin 'S-1-5-32-544', 'S-1-5-32-555') { break }
@@ -4951,6 +5032,57 @@ Invoke-Check 'Timeline' {
         }
     }
 
+    # Browser extensions added (the Browser extensions rows, by when each was added). One not from the store is flagged.
+    foreach ($X in @(Get-BrowserExtensionList | Where-Object { $_.Added -and $_.Added -ge $Since14 })) {
+        $From3 = "$($X.Source)"; $From3 = $From3.Substring(0, 1).ToUpper() + $From3.Substring(1)
+        Add-Event $X.Added 'Program' "Browser extension added: $($X.Name) ($($X.Browser))" $(if ($X.Flag) { 'Warning' } else { 'Info' }) "$($X.Browser) extensions" "$(if ($From3 -match '^(Chrome|Edge|Firefox)') { "From the $From3" } else { $From3 }).$(if ($X.Flag) { ' Programs add extensions like this to show ads or follow your browsing: remove it (Menu > Extensions) unless you know it.' } else { ' It can read the pages you visit: keep it only if you know it.' })"
+    }
+
+    # Windows updates paused (in Settings, or by the organization), from when and until when.
+    $Ux = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction SilentlyContinue
+    $Policy2 = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+    $Pauses = @(
+        @{ Start = $Ux.PauseUpdatesStartTime; End = $Ux.PauseUpdatesExpiryTime; What = 'Windows updates paused'; By = '' }
+        @{ Start = $Policy2.PauseQualityUpdatesStartTime; End = $null; What = 'Monthly updates paused'; By = ' by the organization' }
+        @{ Start = $Policy2.PauseFeatureUpdatesStartTime; End = $null; What = 'New Windows versions paused'; By = ' by the organization' }
+    )
+    # (Settings writes the time in UTC; a policy writes only the day, which is local.)
+    $PauseDate = { param($Text) if (-not $Text) { return $null }; try { $Day2 = [datetime]::Parse("$Text", [Globalization.CultureInfo]::InvariantCulture, 'RoundtripKind'); if ($Day2.Kind -eq 'Utc') { $Day2.ToLocalTime() } else { $Day2 } } catch { $null } }
+    foreach ($P in $Pauses) {
+        if (-not $P.Start) { continue }
+        $From4 = & $PauseDate $P.Start
+        if (-not $From4 -or $From4 -lt $Since14) { continue }
+        $Until = & $PauseDate $P.End
+        if (-not $Until -and $P.By) { $Until = $From4.AddDays(35) } # (a policy pause lasts 35 days)
+        $Over = $Until -and $Until -lt (Get-Date)
+        Add-Event $From4 'Update' "$($P.What)$($P.By)$(if ($Until) { " until $($Until.ToString('d'))" })" -Row 'Update services' -Detail $(if ($Over) { "The pause ended on $($Until.ToString('d')); updates have started again." } else { 'No updates, security fixes included, until then. Resume them in Settings > Windows Update.' })
+    }
+
+    # Connected to Wi-Fi with no password (an open network): others nearby can see what is not encrypted. A network a day.
+    $Open = @(Get-WinEvent -MaxEvents 1000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8001; StartTime = $Since14 } | ForEach-Object {
+        $D = & $EventData $_
+        if ($D['AuthenticationAlgorithm'] -eq 'Open' -and $D['CipherAlgorithm'] -eq 'None') { [pscustomobject]@{ When = $_.TimeCreated; Ssid = $D['SSID'] } }
+    })
+    foreach ($G in @($Open | Group-Object { "$($_.When.ToString('yyyyMMdd'))|$($_.Ssid)" })) {
+        $Last = @($G.Group | Sort-Object When -Descending)[0]
+        Add-Event -At $G.Group $Last.When 'Network' "Connected to Wi-Fi without a password: $($Last.Ssid)$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" -Row 'Internet' -Detail 'An open network: others nearby can see traffic that is not encrypted. Most sites are (https), but avoid signing in to important accounts on it, or use a VPN.'
+    }
+
+    # Windows blocking a driver: revoked by Microsoft, on its list of drivers with known security holes, not allowed by
+    # memory integrity, or by the organization's rules. What needs the driver may stop working. A driver a day.
+    $Drivers2 = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3023, 3033, 3063, 3077, 3087; StartTime = $Since14 } | ForEach-Object {
+        $D = & $EventData $_
+        $File = if ($D['File Name']) { $D['File Name'] } else { $D['FileNameBuffer'] }
+        $Proc2 = if ($D['Process Name']) { $D['Process Name'] } else { $D['ProcessNameBuffer'] }
+        # (A program refusing an unsigned file for itself, as browsers and Office do, is not a driver: left out.)
+        if ($_.Id -in 3033, 3063, 3077 -and "$Proc2" -notmatch '(^|\\)System$' -and "$File" -notmatch '\.sys$') { return }
+        if ($File) { [pscustomobject]@{ When = $_.TimeCreated; Id = $_.Id; File = (Split-Path -Leaf $File) } }
+    })
+    foreach ($G in @($Drivers2 | Group-Object { "$($_.When.ToString('yyyyMMdd'))|$($_.File)" })) {
+        $Last = @($G.Group | Sort-Object When -Descending)[0]
+        $Why = switch ($Last.Id) { 3023 { 'Microsoft revoked it (withdrawn as unsafe).' } 3087 { 'It does not work with memory integrity (Core isolation), which keeps it from loading.' } default { 'It is on Microsoft''s list of drivers with security holes, or not allowed by the computer''s rules.' } }
+        Add-Event -At $G.Group $Last.When 'Driver' "Driver blocked: $($Last.File)$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Warning' 'Devices' "$Why The device or program that needs it may not work: get a newer driver from its maker."
+    }
     # Smaller things that matter when they happen: a drive almost full, backups failing, signing in with a temporary
     # profile, printer errors, and on a laptop the battery running low and the charger plugged in or out.
     $Full = @(try { Get-WinEvent -MaxEvents 100 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'srv'; Id = 2013; StartTime = $Since14 } } catch { })
@@ -7050,67 +7182,7 @@ Invoke-Check 'Scheduled tasks' {
 # of the browser are left out.
 Invoke-Check 'Browser extensions' {
     if (-not $UserProfile) { return }
-    $Local = Join-Path $UserProfile 'AppData\Local'
-    function Read-Json([string]$Path) { try { $S = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $S).ReadToEnd() | ConvertFrom-Json } finally { $S.Close() } } catch { $null } }
-    # A name like __MSG_appName__ is looked up in the extension's own translations.
-    function Get-LocalName($Name, [string]$Folder, [string]$Locale) {
-        if ("$Name" -notmatch '^__MSG_(.+)__$' -or -not $Folder) { return "$Name" }
-        $Key = $Matches[1]
-        foreach ($L in @($Locale, 'en', 'en_US') | Where-Object { $_ } | Select-Object -Unique) {
-            $Msgs = Read-Json (Join-Path $Folder "_locales\$L\messages.json")
-            $P = @($Msgs.PSObject.Properties | Where-Object { $_.Name -ieq $Key })[0]
-            if ($P) { return "$($P.Value.message)" }
-        }
-        "$Name"
-    }
-    # Google's own apps that Chrome adds by itself (Docs Offline and the like) are not another program's doing.
-    $Defaults = 'ghbmnnjooekpmoecnnnilnnbdlolhkhi', 'lmjegmlicamnimmfhcmpkclmigmmcbeh', 'apdfllckaahabafndbhieahigkjlhalf', 'aapocclcgogkmnckokdopfmhonfmgoek', 'felcaaldnbdncclmgdcncolpebgiejap', 'pjkljhegncpnkpknbcohdijeoejaedia', 'blpcfgokakmgnkcojhhkbfbldkacnbeo', 'aohghmighlieiainnegkcijnfilokake', 'coobgpohoikkiipiblmjeljniedjpjpf'
-    $Found = New-Object System.Collections.Generic.List[object]
-    foreach ($B in @(@{ Name = 'Edge'; Data = "$Local\Microsoft\Edge\User Data"; Store = 'Edge Add-ons' }, @{ Name = 'Chrome'; Data = "$Local\Google\Chrome\User Data"; Store = 'Chrome Web Store' }, @{ Name = 'Brave'; Data = "$Local\BraveSoftware\Brave-Browser\User Data"; Store = 'Chrome Web Store' })) {
-        if (-not (Test-Path -LiteralPath $B.Data)) { continue }
-        $Names = (Read-Json (Join-Path $B.Data 'Local State')).profile.info_cache
-        foreach ($Dir in @(Get-ChildItem -LiteralPath $B.Data -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
-            $Settings = (Read-Json (Join-Path $Dir.FullName 'Secure Preferences')).extensions.settings
-            if (-not $Settings) { $Settings = (Read-Json (Join-Path $Dir.FullName 'Preferences')).extensions.settings }
-            if (-not $Settings) { continue }
-            $ProfileName = "$($Names.($Dir.Name).name)"; if (-not $ProfileName) { $ProfileName = $Dir.Name }
-            foreach ($Id in @($Settings.PSObject.Properties.Name)) {
-                $X = $Settings.$Id
-                $Where = [int]$X.location
-                # 0: left from an uninstall; 5 and 10: part of the browser.
-                if ($Where -in 0, 5, 10 -or $X.was_installed_by_default -eq $true) { continue }
-                $Folder = if ([IO.Path]::IsPathRooted("$($X.path)")) { "$($X.path)" } elseif ($X.path) { Join-Path $Dir.FullName "Extensions\$($X.path)" } else { '' }
-                $Manifest = $X.manifest
-                if (-not $Manifest -and $Folder) { $Manifest = Read-Json (Join-Path $Folder 'manifest.json') }
-                if ("$($Manifest.type)" -in 'hosted_app', 'legacy_packaged_app', 'theme') { continue } # (apps and themes, not extensions)
-                $Name = Get-LocalName $Manifest.name $Folder "$($Manifest.default_locale)"
-                $Source = switch ($Where) {
-                    1 { $B.Store }
-                    4 { 'loaded from a folder (developer mode)' }
-                    { $_ -in 7, 9 } { 'added by an organization policy' }
-                    default { if ($Defaults -contains $Id) { "added by $($B.Name) itself" } else { 'added by another program' } }
-                }
-                $Added = try { [datetime]::FromFileTimeUtc([int64]$X.first_install_time * 10).ToLocalTime() } catch { $null }
-                $Found.Add([PSCustomObject]@{
-                    Browser = $B.Name; Profile = $ProfileName; Name = $(if ($Name) { $Name } else { $Id }); Id = $Id; Version = "$($Manifest.version)"
-                    On = -not @($X.disable_reasons | Where-Object { $_ }).Count -and "$($X.state)" -ne '0'; Source = $Source; Added = $Added
-                    Flag = $(if ($Where -eq 4) { 'Folder' } elseif ($Source -eq 'added by another program') { 'Program' } else { '' })
-                })
-            }
-        }
-    }
-    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $UserProfile 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
-        $Addons = @((Read-Json (Join-Path $Dir.FullName 'extensions.json')).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notlike 'app-builtin*' -and "$($_.location)" -notlike 'app-system-*' })
-        foreach ($A in $Addons) {
-            $Other = $A.foreignInstall -eq $true -or "$($A.location)" -ne 'app-profile'
-            $Found.Add([PSCustomObject]@{
-                Browser = 'Firefox'; Profile = ($Dir.Name -replace '^[^.]+\.', ''); Name = $(if ($A.defaultLocale.name) { "$($A.defaultLocale.name)" } else { "$($A.id)" }); Id = "$($A.id)"; Version = "$($A.version)"
-                On = $A.active -eq $true; Source = $(if ($Other) { 'added by another program' } else { 'Firefox Add-ons' })
-                Added = $(if ($A.installDate) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$A.installDate).LocalDateTime } else { $null })
-                Flag = $(if ($Other) { 'Program' } elseif ([int]$A.signedState -lt 0) { 'Unsigned' } else { '' })
-            })
-        }
-    }
+    $Found = @(Get-BrowserExtensionList)
     foreach ($G in @($Found | Group-Object Browser)) {
         $List = @($G.Group | Sort-Object @{ Expression = { -not $_.On } }, Name)
         $Profiles = @($List | ForEach-Object Profile | Select-Object -Unique)
@@ -7937,6 +8009,75 @@ $OpenTargets = @(
     @{ Pattern = 'Windows Memory Diagnostic'; Label = 'Open Windows Memory Diagnostic'; Target = 'mdsched.exe' }
     @{ Pattern = 'account\.microsoft\.com/devices/recoverykey'; Label = 'Open your recovery keys online'; Target = 'https://account.microsoft.com/devices/recoverykey' }
 )
+
+# The Windows tool or settings page where each row of System details can be looked at more closely, for the icon that
+# shows on a row under the pointer (and its right-click menu). By the row's name, or else by the check it comes from
+# (Check: rows named as they are found, such as a network adapter or a disk). The first that matches is used.
+$RowTools = @(
+    @{ Row = '^(Computer|Serial number|BIOS / firmware|Processor|Memory \(RAM\)|Windows 11 requirements)$'; Label = 'Open System Information'; Target = 'msinfo32.exe' }
+    @{ Row = '^(Windows|Windows support|Windows 10 support)$'; Label = 'Open About Windows'; Target = 'winver.exe' }
+    @{ Row = '^Activation$'; Label = 'Open Activation settings'; Target = 'ms-settings:activation' }
+    @{ Row = '^(Antivirus|Microsoft Defender|Threats found)'; Label = 'Open Virus & threat protection'; Target = 'windowsdefender://threat' }
+    @{ Row = '^Firewall$|^(In|Out): '; Label = 'Open Windows Defender Firewall'; Target = 'wf.msc' }
+    @{ Row = '^Core isolation$'; Label = 'Open Core isolation'; Target = 'windowsdefender://coreisolation' }
+    @{ Row = '^SmartScreen$'; Label = 'Open App & browser control'; Target = 'windowsdefender://appbrowser' }
+    @{ Row = '^Secure Boot and TPM$'; Label = 'Open TPM Management'; Target = 'tpm.msc' }
+    @{ Row = '^(BitLocker|Recovery key)'; Label = 'Open BitLocker settings'; Target = 'control.exe'; Arguments = '/name Microsoft.BitLockerDriveEncryption' }
+    @{ Row = '^User Account Control$'; Label = 'Open User Account Control settings'; Target = 'UserAccountControlSettings.exe' }
+    @{ Row = '^Windows Hello$'; Label = 'Open Sign-in options'; Target = 'ms-settings:signinoptions' }
+    @{ Row = '^Failed sign-ins'; Label = 'Open the security log'; Target = 'eventvwr.exe'; Arguments = '/c:Security' }
+    @{ Row = '^(User |Built-in accounts$|Local account passwords$)'; Label = 'Open Other users'; Target = 'ms-settings:otherusers' }
+    @{ Row = '^(Group |Groups with no members$)'; Label = 'Open Local Users and Groups'; Target = 'lusrmgr.msc' }
+    @{ Row = '^User profiles$'; Label = 'Open Advanced system settings'; Target = 'SystemPropertiesAdvanced.exe' }
+    @{ Row = '^(Blue screens|Unexpected shutdowns|Reliability index|Program crashes|Programs not responding)'; Label = 'Open Reliability Monitor'; Target = 'perfmon.exe'; Arguments = '/rel' }
+    @{ Row = '^(System errors|Hardware errors|Display driver resets)'; Label = 'Open Event Viewer'; Target = 'eventvwr.exe'; Arguments = '/c:System' }
+    @{ Row = '^(Using the processor now|Using the most memory|Processor slowdowns)'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
+    @{ Row = '^(Reading and writing the most|Using the network now|Connections now|Listening|Network ports in use)'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
+    @{ Row = '^(Installed programs|App installs|Program updates|Remote access programs|Built-in apps|Start menu and built-in apps)'; Label = 'Open Installed apps'; Target = 'ms-settings:appsfeatures' }
+    @{ Row = '^Startup (programs|time)$'; Label = 'Open Startup apps'; Target = 'ms-settings:startupapps' }
+    @{ Row = '^Scheduled tasks$'; Label = 'Open Task Scheduler'; Target = 'taskschd.msc' }
+    @{ Row = '^(Services not running|Services that crashed|Update services)'; Label = 'Open Services'; Target = 'services.msc' }
+    @{ Row = '^File associations$'; Label = 'Open Default apps'; Target = 'ms-settings:defaultapps' }
+    @{ Row = '^(Failed updates|Last update installed)'; Label = 'Open Update history'; Target = 'ms-settings:windowsupdate-history' }
+    @{ Row = "^(Pending restart|Update policies|Windows Update's check)"; Label = 'Open Windows Update'; Target = 'ms-settings:windowsupdate' }
+    @{ Row = '^Restore points$'; Label = 'Open System Protection'; Target = 'SystemPropertiesProtection.exe' }
+    @{ Row = '^Recovery environment$'; Label = 'Open Recovery settings'; Target = 'ms-settings:recovery' }
+    @{ Row = '^(Devices|Devices that dropped|Graphics)'; Label = 'Open Device Manager'; Target = 'devmgmt.msc' }
+    @{ Row = '^Displays$'; Label = 'Open Display settings'; Target = 'ms-settings:display' }
+    @{ Row = '^Sound output$'; Label = 'Open Sound settings'; Target = 'ms-settings:sound' }
+    @{ Row = '^Camera$'; Label = 'Open camera privacy settings'; Target = 'ms-settings:privacy-webcam' }
+    @{ Row = '^Microphone$'; Label = 'Open microphone privacy settings'; Target = 'ms-settings:privacy-microphone' }
+    @{ Row = '^Printers$'; Label = 'Open Printers & scanners'; Target = 'ms-settings:printers' }
+    @{ Row = '^Battery$'; Label = 'Open Power & battery'; Target = 'ms-settings:batterysaver' }
+    @{ Row = '^(Screen and sleep|Waking up)$'; Label = 'Open Power & battery'; Target = 'ms-settings:powersleep' }
+    @{ Row = '^(Power plan|Power button|Hibernation|Processor power)$'; Label = 'Open Power Options'; Target = 'control.exe'; Arguments = '/name Microsoft.PowerOptions' }
+    @{ Row = '^Page file$'; Label = 'Open Performance Options'; Target = 'SystemPropertiesPerformance.exe' }
+    @{ Row = '^Memory test$'; Label = 'Open Windows Memory Diagnostic'; Target = 'mdsched.exe' }
+    @{ Row = '^(What fills the Windows drive|Temporary files)$'; Label = 'Open Storage settings'; Target = 'ms-settings:storagesense' }
+    @{ Row = '^(Disk errors|Disk check$|Disk \d)'; Label = 'Open Disk Management'; Target = 'diskmgmt.msc' }
+    @{ Row = '^Internet$'; Label = 'Open Network & internet'; Target = 'ms-settings:network-status' }
+    @{ Row = '^Wi-Fi$'; Label = 'Open Wi-Fi settings'; Target = 'ms-settings:network-wifi' }
+    @{ Row = '^Proxy$'; Label = 'Open proxy settings'; Target = 'ms-settings:network-proxy' }
+    @{ Row = '^Network adapters$'; Label = 'Open Network Connections'; Target = 'ncpa.cpl' }
+    @{ Row = '^Hosts file$'; Label = 'Open the hosts file in Notepad'; Target = 'notepad.exe'; Arguments = "`"$env:SystemRoot\System32\drivers\etc\hosts`"" }
+    @{ Row = '^Shared folders$'; Label = 'Open Shared Folders'; Target = 'fsmgmt.msc' }
+    @{ Row = '^Old file sharing'; Label = 'Open Windows Features'; Target = 'optionalfeatures.exe' }
+    @{ Row = '^Remote Desktop$'; Label = 'Open Remote Desktop settings'; Target = 'ms-settings:remotedesktop' }
+    @{ Row = '^Management$'; Label = 'Open Access work or school'; Target = 'ms-settings:workplace' }
+    @{ Row = '^Group Policy$'; Label = 'Open Resultant Set of Policy'; Target = 'rsop.msc' }
+    @{ Row = '^Clock$'; Label = 'Open Date & time settings'; Target = 'ms-settings:dateandtime' }
+    @{ Row = '^Language and region$'; Label = 'Open Language & region settings'; Target = 'ms-settings:regionlanguage' }
+    @{ Row = '^Search$'; Label = 'Open Indexing Options'; Target = 'control.exe'; Arguments = '/name Microsoft.IndexingOptions' }
+    @{ Check = '^Network adapters$'; Label = 'Open Network Connections'; Target = 'ncpa.cpl' }
+    @{ Check = '^Drives$'; Label = 'Open Disk Management'; Target = 'diskmgmt.msc' }
+    @{ Check = '^Devices$'; Label = 'Open Device Manager'; Target = 'devmgmt.msc' }
+    @{ Check = '^Group Policy$'; Label = 'Open Access work or school'; Target = 'ms-settings:workplace' }
+)
+function Get-RowTool($Item) {
+    foreach ($T in $RowTools) {
+        if (($T.Row -and "$($Item.Name)" -match $T.Row) -or ($T.Check -and "$($Item.Check)" -match $T.Check)) { return $T }
+    }
+}
 
 # Opens one of $OpenTargets. Settings pages, Windows Security and web pages go through Explorer, so they open as the
 # signed-in user (a browser started from this administrator window would run as administrator too).
@@ -10742,6 +10883,14 @@ function Update-RowMenu($Row, $OpenArgs) {
     if ($Commands) { Add-MenuCopy $Menu 'Copy the commands' ($Commands -join "`r`n") }
     [void]$Menu.Items.Add((New-MenuLine))
     Add-MenuCopy $Menu 'Copy all of this' (Get-ItemText $Item)
+    if ($Row.Resources['Tool']) {
+        [void]$Menu.Items.Add((New-MenuLine))
+        $Open = New-Object System.Windows.Controls.MenuItem
+        $Open.Header = $Row.Resources['Tool'].Label
+        $Open.Tag = $Row.Resources['Tool']
+        $Open.Add_Click({ Open-Target $this.Tag })
+        [void]$Menu.Items.Add($Open)
+    }
     if ($Item.Table) { Add-MenuCopy $Menu 'Copy as a table (for Excel)' $Item.Table }
 }
 function Add-DetailRow($Item) {
@@ -10782,9 +10931,22 @@ function Add-DetailRow($Item) {
     $Row.ContextMenu = $Menu
     $Row.Add_ContextMenuOpening({ param($Source, $OpenArgs) Update-RowMenu $this $OpenArgs })
     Set-TextBoxMenu $Right $Menu
-    [System.Windows.Controls.Grid]::SetColumn($Name, 1)
+    # The Windows tool for a closer look: an icon beside the name while the pointer is on the row (made then: most rows
+    # are never pointed at). Not for another computer: the tools open on this one.
+    $NameBox = $Name
+    $Tool = if (-not $script:Det.Target) { Get-RowTool $Item } else { $null }
+    if ($Tool) {
+        $NameBox = New-Object System.Windows.Controls.DockPanel
+        $NameBox.LastChildFill = $true
+        $Row.Resources['Tool'] = $Tool
+        $Row.Resources['NameBox'] = $NameBox
+        $Row.Add_MouseEnter({ Show-RowToolButton $this $true })
+        $Row.Add_MouseLeave({ Show-RowToolButton $this $false })
+        [void]$NameBox.Children.Add($Name)
+    }
+    [System.Windows.Controls.Grid]::SetColumn($NameBox, 1)
     [System.Windows.Controls.Grid]::SetColumn($Right, 2)
-    foreach ($Element in $Icon, $Name, $Right) { [void]$Row.Children.Add($Element) }
+    foreach ($Element in $Icon, $NameBox, $Right) { [void]$Row.Children.Add($Element) }
     [void]$Stack.Children.Add($Row)
     if ("$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter }
 
@@ -10809,6 +10971,36 @@ function Add-DetailRow($Item) {
         $script:Det.AttentionList.Children.Insert([Math]::Max(0, [Math]::Min($Index, $script:Det.AttentionList.Children.Count)), $Line)
         Update-AttentionList
     }
+}
+
+# The row's tool icon (Get-RowTool), made the first time the pointer is on the row, then shown and hidden with it.
+function Show-RowToolButton($Row, [bool]$Show) {
+    $Button = $Row.Resources['ToolButton']
+    if (-not $Button) {
+        if (-not $Show) { return }
+        $Tool = $Row.Resources['Tool']
+        $Button = New-Object System.Windows.Controls.Border
+        $Button.Width = 22; $Button.Height = 22
+        $Button.CornerRadius = New-Object System.Windows.CornerRadius 4
+        $Button.Background = [System.Windows.Media.Brushes]::Transparent
+        $Button.VerticalAlignment = 'Top'
+        $Button.Margin = New-Object System.Windows.Thickness 0, -2, 6, 0
+        $Button.Cursor = [System.Windows.Input.Cursors]::Hand
+        $Button.ToolTip = $Tool.Label
+        $Button.Tag = $Tool
+        $Glyph = New-DetailText ([string][char]0xE8A7) '#0067C0' 'Normal' 12
+        $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+        $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
+        $Button.Child = $Glyph
+        $Button.Add_MouseEnter({ $this.Background = New-Brush '#E8F1FB' })
+        $Button.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
+        $Button.Add_MouseLeftButtonUp({ param($S, $A) Open-Target $S.Tag; $A.Handled = $true })
+        [System.Windows.Controls.DockPanel]::SetDock($Button, 'Right')
+        $Box = $Row.Resources['NameBox']
+        $Box.Children.Insert(0, $Button) # (docked before the name, which fills the rest)
+        $Row.Resources['ToolButton'] = $Button
+    }
+    $Button.Visibility = if ($Show) { 'Visible' } else { 'Hidden' }
 }
 
 # System details' tiles (Glance) and Worth a look (Attention) folded away, or not: each choice is kept for next time.
