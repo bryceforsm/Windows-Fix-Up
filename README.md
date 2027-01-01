@@ -90,6 +90,8 @@ What it looks at:
 
 Anything can be copied: point at a value and click the copy icon, or right-click a line. To look closer, point at a line and click the open icon beside its name: it opens the Windows tool or settings page for it, such as Task Scheduler for scheduled tasks or Resource Monitor for network connections. **Copy report** and **Save report** make a text or web-page version to send to whoever is helping. Reports include the computer's name, serial number, accounts and network addresses, but never a BitLocker or product key.
 
+**Copy** copies the report, to paste into an email or a message, or for an AI chat. **Ask an AI what's wrong:** **Copy > Copy for AI...** copies the details with a request to find what is wrong, to paste into Claude, Copilot, ChatGPT or another AI chat. Type what is going wrong first ("the Wi-Fi drops after sleep", "slow since last week"): it helps the most. The request asks for the likely causes with the lines that point to them, steps in a safe order, and no checks the details already show as fine. Personal details are hidden by default: the computer's name, accounts, email and public IP addresses, Wi-Fi names and serial numbers become placeholders such as PC-1 and User-1. **Shorter** fits chats that take less at once, such as Copilot. You see exactly what will be copied before you copy it. Treat the answer as a good place to start, not a sure diagnosis.
+
 ## Another computer on the network
 
 Windows Fix-Up can repair, or look over, another computer on your network over PowerShell remoting. Let whoever uses that computer know first: some fixes close browsers or restart Explorer.

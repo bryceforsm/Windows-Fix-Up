@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.11'
+$ScriptVersion = '2027.01.01.13'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -9215,18 +9215,20 @@ function Show-SystemDetails {
         </ScrollViewer>
       </DockPanel>
     </Border>
-    <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
-      <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
+    <!-- The buttons keep their width; the note takes what is left, and goes when that is too little (see DetailsFooter). -->
+    <Grid x:Name="DetailsFooter" Grid.Row="2" Margin="0,14,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="DetailsFooterNote" Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Left" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330" Margin="0,0,12,0"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+      <StackPanel x:Name="DetailsButtons" Grid.Column="1" Orientation="Horizontal">
         <Button x:Name="DetailsConnect"
                 ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsCopy" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy report" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsCopy" IsEnabled="False" ToolTip="Copy the report, for an email or a message, or for an AI chat to ask what is wrong"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy" VerticalAlignment="Center"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="8,2,0,0" VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
-    </DockPanel>
+    </Grid>
   </Grid>
 </Window>
 '@
@@ -9240,7 +9242,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -9277,10 +9279,27 @@ function Show-SystemDetails {
     $script:Det.GlanceFoldLink.Add_Click({ Switch-DetailFold 'Glance' })
     Update-GlanceFold
     $script:Det.DetailsConnect.Add_Click({ Show-ConnectDialog })
-    $script:Det.DetailsCopy.Add_Click({
-        Copy-Text (Get-DetailReport)
-        $script:Det.DetailsStatus.Text = 'Copied the report. Paste it into an email or a message.'
-    })
+    # Copy: a menu, for a person (the report as it is) or for an AI chat (see Show-AiCopyDialog).
+    $CopyMenu = New-Object System.Windows.Controls.ContextMenu
+    foreach ($Entry in @(
+        @{ Title = 'Copy report'; Text = 'For an email or a message'; Do = { Copy-Text (Get-DetailReport); $script:Det.DetailsStatus.Text = 'Copied the report. Paste it into an email or a message.' } }
+        @{ Title = 'Copy for AI...'; Text = 'To ask Claude, Copilot or ChatGPT what is wrong, with personal details hidden'; Do = { Show-AiCopyDialog } })) {
+        $Header = New-Object System.Windows.Controls.StackPanel
+        $Header.Margin = New-Object System.Windows.Thickness 0, 2, 0, 2
+        $Title = New-Object System.Windows.Controls.TextBlock; $Title.Text = $Entry.Title
+        $Line = New-Object System.Windows.Controls.TextBlock; $Line.Text = $Entry.Text; $Line.FontSize = 12
+        $Line.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Theme6B7280')
+        [void]$Header.Children.Add($Title); [void]$Header.Children.Add($Line)
+        $Item = New-Object System.Windows.Controls.MenuItem
+        $Item.Header = $Header
+        $Item.Add_Click($Entry.Do)
+        [void]$CopyMenu.Items.Add($Item)
+    }
+    $CopyMenu.PlacementTarget = $script:Det.DetailsCopy
+    $CopyMenu.Placement = 'Top'
+    $script:Det.DetailsCopy.ContextMenu = $CopyMenu
+    $script:Det.DetailsCopy.Add_Click({ $this.ContextMenu.IsOpen = $true })
+    $script:Det.DetailsFooter.Add_SizeChanged({ $script:Det.DetailsFooterNote.Visibility = if ($script:Det.DetailsFooter.ActualWidth - $script:Det.DetailsButtons.ActualWidth -lt 200) { 'Collapsed' } else { 'Visible' } })
     $script:Det.DetailsSave.Add_Click({
         $Dialog = New-Object Microsoft.Win32.SaveFileDialog
         $Dialog.FileName = "System-details_$($script:Det.Computer)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
@@ -9411,6 +9430,73 @@ function Show-ConnectDialog($Failure = $null) {
     if (-not $Choice) { return }
     $script:Det.Target = $Choice.Target # ($null: this computer)
     Start-DetailCollection
+}
+
+# System details' "Copy for AI...": what is going wrong, in the user's words, and the details with a request for an AI
+# assistant (see Get-DetailAiReport), shown as they will be copied. Personal details are hidden unless that is
+# switched off; -Short is for chats that take less at once. What was typed is kept for the next time.
+function Show-AiCopyDialog {
+    [xml]$AiXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Fix-Up - Copy for AI" Width="820" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="#F1F4F8"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="20,16,20,16">
+    <StackPanel>
+      <TextBlock Text="Copy for an AI assistant" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold"/>
+      <TextBlock Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"
+                 Text="Copies these details with a request to find what is wrong, to paste into Claude, Copilot, ChatGPT or another AI chat. Its answer is a good place to start, not a sure diagnosis: check what it suggests before you change anything."/>
+      <TextBlock Text="What is going wrong? (optional)" Margin="0,14,0,4"/>
+      <TextBox x:Name="AiProblem" Height="58" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="6,4"
+               Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
+      <TextBlock Foreground="#4B5563" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"
+                 Text="For example: the Wi-Fi drops after sleep; it has been slow since last week; a blue screen when playing games. When it started, and what changed around then, help the most."/>
+      <CheckBox x:Name="AiHide" IsChecked="True" Margin="0,12,0,0" Foreground="#1F2328"
+                Content="Hide personal details: the computer's name, accounts, email and IP addresses, Wi-Fi names, serial numbers"/>
+      <CheckBox x:Name="AiShort" Margin="0,6,0,0" Foreground="#1F2328"
+                Content="Shorter, for chats that take less at once (Copilot takes about 10,000 characters)"/>
+      <DockPanel Margin="0,14,0,4">
+        <TextBlock x:Name="AiSize" DockPanel.Dock="Right" Foreground="#6B7280" FontSize="12" VerticalAlignment="Bottom"/>
+        <TextBlock Text="What will be copied"/>
+      </DockPanel>
+      <TextBox x:Name="AiPreview" Height="260" IsReadOnly="True" TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+               FontFamily="Consolas" FontSize="12" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328"/>
+      <TextBlock Foreground="#4B5563" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"
+                 Text="Read it before you paste it: hiding catches the usual details, but a name can also be part of a program's, a folder's or a printer's name."/>
+      <DockPanel Margin="0,16,0,0" LastChildFill="False">
+        <Button x:Name="AiCopy" DockPanel.Dock="Right" Content="Copy" Style="{StaticResource Primary}" FontSize="13" Padding="18,6" MinWidth="96" Margin="8,0,0,0" IsDefault="True"/>
+        <Button x:Name="AiCancel" DockPanel.Dock="Right" Content="Cancel" IsCancel="True" Margin="0"/>
+      </DockPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $Dialog = New-ThemedWindow $AiXaml
+    $Dialog.Owner = $script:Det.Window
+    $Dialog.Icon = $script:Det.Window.Icon
+    # (The handlers call these through $C: a closure does not see this script's functions.)
+    $C = @{ Dialog = $Dialog; Bodies = @{}; Text = ''; Copied = $false; Body = ${function:Get-DetailAiBody}; Report = ${function:Get-DetailAiReport}; CopyText = ${function:Copy-Text} }
+    foreach ($Name in 'AiProblem', 'AiHide', 'AiShort', 'AiSize', 'AiPreview', 'AiCopy') { $C[$Name] = $Dialog.FindName($Name) }
+    $C.AiProblem.Text = "$($script:Det.AiProblem)"
+    # The details are put together once for each choice of the boxes; what is typed only changes the request.
+    $C.Update = {
+        $Hide = [bool]$C.AiHide.IsChecked; $Short = [bool]$C.AiShort.IsChecked
+        $Key = "$Hide|$Short"
+        if (-not $C.Bodies.ContainsKey($Key)) { $C.Bodies[$Key] = & $C.Body -Hide:$Hide -Short:$Short }
+        $C.Text = & $C.Report $C.AiProblem.Text $C.Bodies[$Key] -Hidden:$Hide
+        $C.AiPreview.Text = $C.Text
+        $C.AiSize.Text = if (-not $Short -and $C.Text.Length -gt 10000) { '{0:N0} characters: too long for some chats (Copilot), so pick Shorter for those' -f $C.Text.Length } else { '{0:N0} characters' -f $C.Text.Length }
+    }.GetNewClosure()
+    $C.AiProblem.Add_TextChanged($C.Update)
+    $C.AiHide.Add_Click($C.Update)
+    $C.AiShort.Add_Click($C.Update)
+    $C.AiCopy.Add_Click({ & $C.CopyText $C.Text; $C.Copied = $true; $C.Dialog.Close() }.GetNewClosure())
+    $Dialog.Add_ContentRendered({ [void]$C.AiProblem.Focus() }.GetNewClosure())
+    & $C.Update
+    [void]$Dialog.ShowDialog()
+    $script:Det.AiProblem = $C.AiProblem.Text
+    if ($C.Copied) { $script:Det.DetailsStatus.Text = 'Copied for AI ({0:N0} characters). Paste it into Claude, Copilot, ChatGPT or another AI chat.' -f $C.Text.Length }
 }
 
 # Asks for another computer: its name and, when its own account is needed, a user name and password. $Target: the one
@@ -10017,6 +10103,7 @@ function Receive-DetailItem {
             $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
             $Warnings = @($script:Det.Items | Where-Object { $_.Level -eq 'Warning' }).Count
             $Tally = if ($Problems -or $Warnings) { "$Problems problem(s) and $Warnings warning(s), listed below." } else { 'Nothing looks wrong.' }
+            $script:Det.CollectedAt = Get-Date
             $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $($script:Det.Computer). $Tally"
             foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
             if (-not $script:Det.Target) {
@@ -12481,6 +12568,160 @@ function Get-DetailReport {
     $Lines.Add('')
     $Lines.Add('[x] problem  [!] warning  [i] note  [+] OK  [-] information')
     return ($Lines -join "`r`n")
+}
+
+# The details for an AI assistant (Claude, Copilot, ChatGPT), the part after the request (see Get-DetailAiReport): the
+# problems and warnings first with their explanations, then the rows that are fine, a line each, so that the assistant
+# does not suggest checking them again, then the timeline without the everyday sign-ins and locks, and every other row
+# in full. -Hide: personal details replaced with placeholders (see Hide-PrivateDetail). -Short: for chats
+# that take less at once (Copilot takes about 10,000 characters): the other rows without their details, and only the
+# timeline's problems and changes (updates, programs, drivers, settings), cut to about $Limit characters: the oldest
+# timeline entries go first, then the rows at the end.
+function Get-DetailAiBody([switch]$Hide, [switch]$Short, [int]$Limit = 9000) {
+    $Lines = New-Object System.Collections.Generic.List[string]
+    $AddItem = { param($I)
+        $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)")
+        if ($I.Tip) { $Lines.Add("        Program file: $($I.Tip -replace "`n", '; ')") }
+        foreach ($F in @($I.Fields)) {
+            $Tip = if ($F.Tip) { " ($($F.Tip))" } else { '' }
+            $Lines.Add($(if ($F.Label) { "        $($F.Label): $($F.Value)$Tip" } else { "        $($F.Value)$Tip" }))
+        }
+        if ($I.Detail) { $Lines.Add("        $($I.Detail)") }
+    }
+    $Items = @($script:Det.Items | ForEach-Object { $_ })
+    $Attention = @($Items | Where-Object { $_.Level -in 'Problem', 'Warning' } | Sort-Object { if ($_.Level -eq 'Problem') { 0 } else { 1 } })
+    $Lines.Add('PROBLEMS AND WARNINGS')
+    if ($Attention) { foreach ($I in $Attention) { & $AddItem $I } } else { $Lines.Add('  None found.') }
+    $Fine = @($Items | Where-Object { $_.Level -eq 'OK' })
+    if ($Fine) {
+        $Lines.Add('')
+        $Lines.Add('CHECKED AND FINE')
+        foreach ($I in $Fine) { $Lines.Add("  [+] $($I.Name): $($I.Value)") }
+    }
+    $Events = @(if ($script:Det.Timeline) { @($script:Det.Timeline.Events) | Where-Object { $_ -and -not ($_.Kind -eq 'Session' -and $_.Level -notin 'Problem', 'Warning') } })
+    if ($Short) { $Events = @($Events | Where-Object { $_.Level -in 'Problem', 'Warning' -or $_.Kind -in 'Update', 'Program', 'Driver', 'Setting', 'Change' }) }
+    if ($Events) {
+        $Lines.Add('')
+        $Lines.Add($(if ($Short) { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems and changes only)' } else { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems, updates, programs, drivers, settings, starts and sleep, network; sign-ins and locks left out)' }))
+        $TimelineAt = $Lines.Count
+        foreach ($E in $Events) {
+            $Mark = switch ("$($E.Level)") { 'Problem' { '[x]' } 'Warning' { '[!]' } default { '   ' } }
+            $When = ([datetime]$E.When).ToString($(if ($E.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' }))
+            $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail) { " ($($E.Detail))" })")
+            $All = Format-EventTimes $E; if ($All) { $Lines.Add("  $(''.PadRight(16))   $All") }
+            if (-not $Short) { foreach ($Part in @($E.Items | Where-Object { $_ })) { $Lines.Add("  $(''.PadRight(16))   - $Part") } }
+        }
+        $TimelineEnd = $Lines.Count
+    }
+    $Section = $null
+    foreach ($I in @($Items | Where-Object { $_.Level -notin 'Problem', 'Warning', 'OK' })) {
+        if ($I.Section -ne $Section) { $Section = $I.Section; $Lines.Add(''); $Lines.Add($Section.ToUpper()) }
+        if ($Short -and $I.Level -ne 'Note') { $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)") } else { & $AddItem $I }
+    }
+    if ($Short -and ($Lines | Measure-Object Length -Sum).Sum + 2 * $Lines.Count -gt $Limit) {
+        $Over = ($Lines | Measure-Object Length -Sum).Sum + 2 * $Lines.Count - $Limit
+        $Cut = 0
+        if ($Events) { while ($Over -gt 0 -and $TimelineEnd - 1 - $Cut -gt $TimelineAt) { $Over -= $Lines[$TimelineEnd - 1 - $Cut].Length + 2; $Cut++ } }
+        if ($Cut) { $Lines.RemoveRange($TimelineEnd - $Cut, $Cut); $Lines.Insert($TimelineEnd - $Cut, "  (older entries left out to keep this short)") }
+        $Tail = $false
+        while ($Over -gt 0 -and $Lines.Count -gt 1) { $Over -= $Lines[$Lines.Count - 1].Length + 2; $Lines.RemoveAt($Lines.Count - 1); $Tail = $true }
+        if ($Tail) { $Lines.Add('  (the rest left out to keep this short)') }
+    }
+    $Text = $Lines -join "`r`n"
+    if ($Hide) { $Text = Hide-PrivateDetail $Text }
+    return $Text
+}
+
+# The request to the assistant, what is wrong in the user's words ($Problem), then $Body (Get-DetailAiBody).
+function Get-DetailAiReport([string]$Problem, [string]$Body, [switch]$Hidden) {
+    $Offset = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date))
+    $Lines = @(
+        'Please help me find out what is wrong with a Windows computer. Below is a read-only snapshot of it from Windows Fix-Up, a repair tool.'
+        "Collected $(($(if ($script:Det.CollectedAt) { $script:Det.CollectedAt } else { Get-Date })).ToString('yyyy-MM-dd HH:mm')) (UTC$(if ($Offset -lt [TimeSpan]::Zero) { '-' } else { '+' })$($Offset.ToString('hh\:mm'))), by Windows Fix-Up $ScriptVersion."
+        ''
+        $(if ($Problem.Trim()) { "What is wrong, in my words: $($Problem.Trim() -replace '\s*\r?\n\s*', ' ')" } else { 'I have not said what is wrong: tell me what looks most likely to cause trouble, and what to do about it.' })
+        ''
+        'Please:'
+        '1. List the likely causes, most likely first, and quote the lines below that point to each one.'
+        '2. For each, give the steps to fix it, easiest and safest first. Say which steps need an administrator, restart the computer or could lose data.'
+        '3. Do not suggest checking what the snapshot already shows as fine (CHECKED AND FINE, and rows marked [+]).'
+        '4. Say what else you would need to know to be sure, and how I can find it out.'
+        ''
+        'Marks: [x] problem  [!] warning  [i] note  [+] OK  [-] information. Times are the computer''s local time.'
+        $(if ($Hidden) { 'Names, accounts, addresses and serial numbers are replaced with placeholders such as PC-1 and User-1; the same placeholder means the same thing throughout.' })
+        ''
+    ) | Where-Object { $null -ne $_ }
+    return (($Lines -join "`r`n") + "`r`n" + $Body)
+}
+
+# $Text with the personal details in System details replaced: the computer's name, accounts, people's names, the
+# domain, organization, email addresses, Wi-Fi network names, servers of shared folders, public IP addresses (private
+# ones, such as 192.168.1.20, stay: they say how the network is set up and point to no one), IPv6 and MAC addresses,
+# account SIDs, the serial number and the product ID. Each becomes a placeholder such as User-1, the same one wherever
+# the same value is. Found by the rows and fields they are in, by their shape and, once found, anywhere else in the text.
+function Hide-PrivateDetail([string]$Text) {
+    $Found = [ordered]@{} # value: placeholder (keys ignore case)
+    $Counts = @{}
+    $Add = { param([string]$Kind, [string]$Value)
+        $Value = "$Value".Trim().Trim('"', '''', ',', ';', '.')
+        if ($Value.Length -lt 2 -or $Found.Contains($Value)) { return }
+        $Counts[$Kind] = 1 + [int]$Counts[$Kind]
+        $Found[$Value] = "$Kind-$($Counts[$Kind])"
+    }
+    # Names Windows gives everyone, which point to no one.
+    $Common = 'Administrator', 'Administrators', 'Guest', 'DefaultAccount', 'WDAGUtilityAccount', 'SYSTEM', 'LOCAL SERVICE', 'NETWORK SERVICE', 'defaultuser0', 'Public', 'Default', 'Default User', 'All Users',
+        'AzureAD', 'MicrosoftAccount', 'NT AUTHORITY', 'BUILTIN', 'NT SERVICE', 'Window Manager', 'Font Driver Host', 'WORKGROUP', 'None', 'Unknown', 'Users', 'Everyone', 'INTERACTIVE'
+    $Account = { param([string]$Name)
+        $Name = "$Name".Trim()
+        if (-not $Name -or $Name -match '^\d+ more') { return }
+        if ($Name -match '@') { & $Add 'Email' $Name; return }
+        $Domain, $User = if ($Name -match '^([^\\]+)\\(.+)$') { $Matches[1], $Matches[2] } else { '', $Name }
+        if ($Domain -and $Common -notcontains $Domain -and $Domain -ne $script:Det.Computer -and $Domain -ne $env:COMPUTERNAME) { & $Add 'Domain' $Domain }
+        if ($User.Length -ge 3 -and $Common -notcontains $User) { & $Add 'User' $User }
+    }
+    foreach ($C in @($script:Det.Computer, $(if (-not $script:Det.Target) { $env:COMPUTERNAME })) | Where-Object { $_ -and $_ -notin 'localhost', '.' }) { & $Add 'PC' $C }
+    foreach ($U in @(if ($script:Det.Timeline) { $script:Det.Timeline.Users })) { & $Account $U }
+    foreach ($I in @($script:Det.Items | ForEach-Object { $_ })) {
+        switch -Regex ($I.Name) {
+            '^Serial number$' { & $Add 'Serial' $I.Value }
+            '^(Signed in|Administrators)$' { foreach ($A in ("$($I.Value)" -split ',\s*')) { & $Account ($A -replace '\s*\(.*$', '') } }
+            '^User (.+)$' { & $Account $Matches[1] }
+        }
+        foreach ($F in @($I.Fields)) {
+            switch -Regex ($F.Label) {
+                '^Computer name$' { & $Add 'PC' $F.Value }
+                '^Account name$' { & $Account $F.Value }
+                '^Full name$' { & $Add 'Person' $F.Value }
+                '^Domain$' { & $Add 'Domain' $F.Value; & $Add 'Domain' ("$($F.Value)" -split '\.')[0] }
+                '^Microsoft Entra ID$' { if ("$($F.Value)" -match '\((.+)\)') { & $Add 'Org' $Matches[1] } }
+                '^(Wi-Fi network|Network)$' { if ("$($F.Value)" -notmatch '^(Unidentified network|Network( \d+)?|None|Not connected)$') { & $Add 'WiFi' (("$($F.Value)" -split ',')[0]) } }
+                '^Product ID$' { & $Add 'ProductID' $F.Value }
+                '^(IPv4|IPv4 address|Gateway|DNS servers)$' { foreach ($Ip in [regex]::Matches("$($F.Value)", '\b(?:\d{1,3}\.){3}\d{1,3}\b')) { & $Add 'IP' $Ip.Value } }
+            }
+        }
+    }
+    # By their shape, anywhere.
+    foreach ($M in [regex]::Matches($Text, '[\w.+-]+@[\w-]+(?:\.[\w-]+)+')) { & $Add 'Email' $M.Value }
+    foreach ($M in [regex]::Matches($Text, '(?i)\\Users\\([^\\\s"'';,)]+)')) { if ($Common -notcontains $M.Groups[1].Value) { & $Account $M.Groups[1].Value } }
+    foreach ($M in [regex]::Matches($Text, '\\\\([A-Za-z0-9][A-Za-z0-9._-]*)\\')) { if ($M.Groups[1].Value -notin 'localhost', '?') { & $Add 'Server' $M.Groups[1].Value } }
+    foreach ($M in [regex]::Matches($Text, '\bS-1-5-21-\d+-\d+-\d+(?:-\d+)?\b')) { & $Add 'SID' $M.Value }
+    foreach ($M in [regex]::Matches($Text, '\b(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}\b')) { & $Add 'MAC' $M.Value }
+    foreach ($M in [regex]::Matches($Text, '(?i)(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?:%\d+)?(?![\w:])')) { if ($M.Value.Length -ge 6 -and $M.Value -match '^[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,}') { & $Add 'IPv6' $M.Value } } # (not "C::", a drive's label and its colon)
+    # IP addresses where the text says it is one ("from 203.0.113.25", "address 198.51.100.7"): version numbers look the same.
+    foreach ($M in [regex]::Matches($Text, '(?i)\b(?:from|address(?:es)?|IP|to|servers?|gateway|router|DNS|via|by)\s*:?\s*((?:\d{1,3}\.){3}\d{1,3})\b')) { & $Add 'IP' $M.Groups[1].Value }
+    # Private and special addresses stay, and so do the best-known public DNS servers.
+    foreach ($Key in @($Found.Keys)) {
+        if ($Found[$Key] -like 'IP-*') {
+            $O = @($Key -split '\.' | ForEach-Object { [int]$_ })
+            if ($O.Count -ne 4 -or @($O | Where-Object { $_ -gt 255 }) -or $O[0] -in 0, 10, 127, 255 -or $O[0] -ge 224 -or ($O[0] -eq 172 -and $O[1] -ge 16 -and $O[1] -le 31) -or ($O[0] -eq 192 -and $O[1] -eq 168) -or
+                ($O[0] -eq 169 -and $O[1] -eq 254) -or ($O[0] -eq 100 -and $O[1] -ge 64 -and $O[1] -le 127) -or $Key -in '8.8.8.8', '8.8.4.4', '1.1.1.1', '1.0.0.1', '9.9.9.9', '149.112.112.112', '208.67.222.222', '208.67.220.220') { $Found.Remove($Key) }
+        }
+    }
+    if (-not $Found.Count) { return $Text }
+    # Longest first, so that an email address goes before the name in it; whole values only ("Maria" is not in "Marias").
+    $Pattern = '(?i)(?<![\w-])(?:' + ((@($Found.Keys) | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')(?![\w-])'
+    $Lookup = @{}; foreach ($Key in $Found.Keys) { $Lookup[$Key] = $Found[$Key] }
+    return [regex]::Replace($Text, $Pattern, { param($M) $Lookup[$M.Value] })
 }
 
 # The same report as a web page that opens in any browser: Worth a look first, a link to each section, every item with
