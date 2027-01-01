@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.9'
+$ScriptVersion = '2027.01.01.10'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4459,10 +4459,11 @@ Invoke-Check 'Timeline' {
     }
 
     # Signing in and out (the session manager's log: who, and from where) and locking (Winlogon's log: notifications 4,
-    # lock, and 5, unlock, which each of its subscribers logs; one is used). A lock and its unlock name the account and say
+    # lock, and 5, unlock, which each of its subscribers logs; one is used; disconnecting, 24, is read for who was using the
+    # computer below). A lock and its unlock name the account and say
     # how long it stayed locked; the lock Windows makes for a moment while signing in is left out. A day with many locks is
     # one entry. Both logs are readable without administrator rights.
-    $Sessions = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 23, 25; StartTime = $Since14 })
+    $Sessions = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 23, 24, 25; StartTime = $Since14 })
     foreach ($E in $Sessions) {
         $Who = "$($E.Properties[0].Value)"
         if ($Who -notmatch '\\') { continue } # (the system's own sessions)
@@ -4477,6 +4478,7 @@ Invoke-Check 'Timeline' {
     $Notes = @(Get-WinEvent -MaxEvents 6000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Winlogon/Operational'; Id = 811; StartTime = $Since14 } |
         Where-Object { "$($_.Properties[0].Value)" -in '4', '5' })
     $By = @($Notes | Group-Object { "$($_.Properties[1].Value)" } | Sort-Object { $_.Name -ne 'Sens' }, { - $_.Count })
+    $LockNotes = @(if ($By) { $By[0].Group }) # (kept for who was using the computer, below: $By is used again)
     $Locks = New-Object System.Collections.Generic.List[object]
     if ($By) {
         # Each event carries the account whose session it is (its user ID), so a lock pairs with the same account's
@@ -5491,8 +5493,70 @@ Invoke-Check 'Timeline' {
             break
         }
     }
+    # Who was using the computer when each event happened. Each account's stretches: in use from signing in,
+    # reconnecting or unlocking; signed in but away from locking or disconnecting, and for everyone signed in when the
+    # computer sleeps, until they unlock; over at signing out, a shutdown or a start of Windows. An account whose first
+    # event in the 14 days ends a stretch was using it from the start. Each event shown gets Using (the accounts using
+    # it then), Away (signed in, but locked or disconnected) and Known (there was something to go by).
+    $Marks = New-Object System.Collections.Generic.List[object]
+    $AccountName = @{} # account (its name without the domain, lowercase): the name shown
+    $AddMark = { param([datetime]$When, [string]$Who, [string]$Change)
+        $Key = if ($Who) { ($Who -split '\\')[-1].ToLowerInvariant() } else { '' }
+        if ($Key -and -not $AccountName.ContainsKey($Key)) { $AccountName[$Key] = $Who }
+        $Marks.Add(@{ When = $When; Key = $Key; Change = $Change })
+    }
+    foreach ($E in $Sessions) {
+        $Who = "$($E.Properties[0].Value)"
+        if ($Who -notmatch '\\') { continue }
+        & $AddMark $E.TimeCreated $Who $(switch ($E.Id) { 21 { 'Use' } 25 { 'Use' } 24 { 'Away' } 23 { 'Out' } })
+    }
+    if ($LockNotes) { foreach ($E in $LockNotes) { $Who = & $NameOf $E.UserId; if ($Who -match '\\') { & $AddMark $E.TimeCreated $Who $(if ("$($E.Properties[0].Value)" -eq '4') { 'Away' } else { 'Use' }) } } }
+    foreach ($E in @($Sleeps | Where-Object { $_.Id -eq 42 })) { & $AddMark $E.TimeCreated '' 'AllAway' }
+    foreach ($E in (& $From 'Microsoft-Windows-Kernel-General')) { & $AddMark $E.TimeCreated '' 'AllOut' }
+    $Ordered = @($Marks | Sort-Object { $_.When })
+    $Spans = New-Object System.Collections.Generic.List[object]
+    $UseState = @{}; $UseFrom = @{}
+    foreach ($Key in @($AccountName.Keys)) {
+        $Own = @($Ordered | Where-Object { $_.Key -eq $Key })[0]
+        $Reset = @($Ordered | Where-Object { $_.Change -eq 'AllOut' -and $_.When -lt $Own.When }).Count
+        if ($Own -and $Own.Change -in 'Away', 'Out' -and -not $Reset) { $UseState[$Key] = 'Use'; $UseFrom[$Key] = $Since14 }
+    }
+    $CloseSpan = { param([string]$Key, [datetime]$At) if ($UseState.ContainsKey($Key)) { $Spans.Add(@{ Key = $Key; From = $UseFrom[$Key]; To = $At; State = $UseState[$Key] }); $UseState.Remove($Key) } }
+    $OpenSpan = { param([string]$Key, [string]$As, [datetime]$At) & $CloseSpan $Key $At; $UseState[$Key] = $As; $UseFrom[$Key] = $At }
+    foreach ($M in $Ordered) {
+        switch ($M.Change) {
+            'Use' { & $OpenSpan $M.Key 'Use' $M.When }
+            'Away' { if ($UseState[$M.Key] -ne 'Away') { & $OpenSpan $M.Key 'Away' $M.When } }
+            'Out' { & $CloseSpan $M.Key $M.When }
+            'AllAway' { foreach ($K in @($UseState.Keys)) { if ($UseState[$K] -eq 'Use') { & $OpenSpan $K 'Away' $M.When } } }
+            'AllOut' { foreach ($K in @($UseState.Keys)) { & $CloseSpan $K $M.When } }
+        }
+    }
+    $Now = Get-Date
+    foreach ($K in @($UseState.Keys)) { & $CloseSpan $K $Now }
+    $SpanList = $Spans.ToArray()
+    $KnownFrom = if ($Ordered) { $Ordered[0].When } else { $null }
+
     $Sorted = @($Events | Sort-Object { $_.When } -Descending | Select-Object -First 400)
-    $Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Sorted; Total = $Events.Count; Since = $Since14 })
+    foreach ($Ev in $Sorted) {
+        if ($Ev.DayOnly -or -not $KnownFrom) { continue }
+        $Using = New-Object System.Collections.Generic.List[string]; $Away = New-Object System.Collections.Generic.List[string]
+        $Known = $false
+        foreach ($T in @(@($Ev.When) + @($Ev.At) | Where-Object { $_ })) {
+            $T = [datetime]$T
+            if ($T -ge $KnownFrom) { $Known = $true }
+            foreach ($S in $SpanList) {
+                if ($T -lt $S.From -or $T -gt $S.To) { continue }
+                $Known = $true
+                if ($S.State -eq 'Use') { if (-not $Using.Contains($S.Key)) { $Using.Add($S.Key) } } elseif (-not $Away.Contains($S.Key)) { $Away.Add($S.Key) }
+            }
+        }
+        $Ev.Known = $Known
+        $Ev.Using = @($Using | ForEach-Object { $AccountName[$_] })
+        $Ev.Away = @($Away | Where-Object { -not $Using.Contains($_) } | ForEach-Object { $AccountName[$_] })
+    }
+    $Users = @($SpanList | Where-Object { $_.State -eq 'Use' } | ForEach-Object { $_.Key } | Select-Object -Unique | ForEach-Object { $AccountName[$_] } | Sort-Object)
+    $Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Sorted; Total = $Events.Count; Since = $Since14; Users = $Users })
 }
 Invoke-Check 'Windows Update' {
     $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
@@ -8907,6 +8971,7 @@ function Show-SystemDetails {
           </DockPanel>
           <Grid x:Name="TimelineStrip" Height="76" Margin="0,12,0,0"/>
           <WrapPanel x:Name="TimelineFilters" Margin="0,12,0,4"/>
+            <WrapPanel x:Name="TimelineUsers" Margin="0,0,0,4"/>
         </StackPanel>
         <Rectangle DockPanel.Dock="Top" Height="1" Fill="#E1E5EB" Margin="0,8,0,0"/>
         <ScrollViewer x:Name="TimelineScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -8939,7 +9004,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -9573,7 +9638,7 @@ function Start-DetailCollection {
     $script:Det.SystemDrive = $env:SystemDrive # (another computer's comes with its Hello)
     $script:Det.Window.Title = if ($Target) { "Windows Fix-Up - System details - $($Target.Name)" } else { 'Windows Fix-Up - System details' }
     Reset-GlanceTiles
-    $script:Det.Timeline = $null; $script:Det.TimelineDay = $null; $script:Det.TimelineLimit = $TimelinePage
+    $script:Det.Timeline = $null; $script:Det.TimelineDay = $null; $script:Det.TimelineUser = $null; $script:Det.TimelineLimit = $TimelinePage
     Update-Timeline
     # Each program's network traffic is counted from now on, for "Using the network now" (this computer only).
     if (-not $Target -and ('FixUpGui.NetTrace' -as [type])) { try { [void][FixUpGui.NetTrace]::Start() } catch { } }
@@ -9702,7 +9767,7 @@ function Receive-DetailItem {
         }
         elseif ($Msg.Kind -eq 'Glance') { $script:Det.RemoteGlance = $Msg; Update-GlanceLive }
         elseif ($Msg.Kind -eq 'Timeline') {
-            $script:Det.Timeline = @{ Events = @($Msg.Events | Where-Object { $_ }); Total = [int]$Msg.Total }
+            $script:Det.Timeline = @{ Events = @($Msg.Events | Where-Object { $_ }); Total = [int]$Msg.Total; Users = @($Msg.Users | Where-Object { $_ }) }
             Update-Timeline
         }
         elseif ($Msg.Kind -eq 'Failed') { Complete-RemoteFailure $Msg; return }
@@ -11686,6 +11751,23 @@ function Get-TimelineLook($Event) {
     }
     if ($Kind) { return $Kind } else { return $TimelineKinds.Change }
 }
+# Who was using the computer when an event happened (the collector's Using, Away and Known). $User: an account's name,
+# 'Nobody' (no one was using it: nobody signed in, or everyone signed in was locked or disconnected), or empty for all.
+function Test-TimelineUser($Event, [string]$User) {
+    if (-not $User) { return $true }
+    if ($User -eq 'Nobody') { return $Event.Known -and -not @($Event.Using | Where-Object { $_ }).Count }
+    return @($Event.Using) -contains $User
+}
+# The line under an event that says who was using the computer then. None for the sign-ins and locks themselves (they
+# say it), and none when there was nothing to go by.
+function Get-TimelineUse($Event) {
+    if (-not $Event.Known -or $Event.Kind -eq 'Session') { return '' }
+    $Using = @($Event.Using | Where-Object { $_ }); $Away = @($Event.Away | Where-Object { $_ })
+    $AwayText = if ($Away) { "$($Away -join ' and ') $(if ($Away.Count -gt 1) { 'were' } else { 'was' }) signed in, but locked or disconnected." } else { '' }
+    if ($Using) { return "While $($Using -join ' and ') $(if ($Using.Count -gt 1) { 'were' } else { 'was' }) using it.$(if ($AwayText) { " $AwayText" })" }
+    if ($Away) { return "Nobody was using it: $AwayText" }
+    'Nobody was signed in.'
+}
 function Test-TimelineKind($Event, [string]$Filter) {
     if ($Filter -eq 'All') { return $true }
     if ($Filter -eq 'Problem') { return $Event.Kind -eq 'Problem' -or $Event.Level -in 'Problem', 'Warning' }
@@ -11735,8 +11817,11 @@ function Update-Timeline {
         "$($All.Count) events in the last 14 days$(if ($Parts) { ': ' + ($Parts -join ', ') })." + $(if ($Data.Total -gt $All.Count) { " The newest $($All.Count) of $($Data.Total) are shown." } else { '' })
     }
     $Query = "$($D.DetailsSearch.Text)".Trim()
-    $Searched = @($All | Where-Object { -not $Query -or (Test-SearchMatch "$($_.What) $($_.Detail)" $Query) })
+    $Found = @($All | Where-Object { -not $Query -or (Test-SearchMatch "$($_.What) $($_.Detail) $(Get-TimelineUse $_)" $Query) })
     $Filter = if ($D.TimelineFilter) { $D.TimelineFilter } else { 'All' }
+    $Users = @($Data.Users | Where-Object { $_ })
+    if ($D.TimelineUser -and $D.TimelineUser -ne 'Nobody' -and $Users -notcontains $D.TimelineUser) { $D.TimelineUser = $null }
+    $Searched = @($Found | Where-Object { Test-TimelineUser $_ $D.TimelineUser })
     $Matching = @($Searched | Where-Object { Test-TimelineKind $_ $Filter })
 
     # A bar for each day, oldest on the left.
@@ -11839,6 +11924,42 @@ function Update-Timeline {
             Update-Timeline
         })
         [void]$D.TimelineFilters.Children.Add($Chip)
+    }
+    $D.TimelineUsers.Children.Clear()
+    if ($Users) {
+        $OfKind = @($Found | Where-Object { Test-TimelineKind $_ $Filter })
+        $Label = New-DetailText 'Who was using it:' '#6B7280' 'Normal' 12
+        $Label.Margin = New-Object System.Windows.Thickness 2, 5, 10, 0
+        $Label.VerticalAlignment = 'Top'
+        [void]$D.TimelineUsers.Children.Add($Label)
+        $People = @(@{ Key = ''; Label = 'Anyone'; Count = $OfKind.Count; Tip = 'Show events whoever was using the computer' })
+        foreach ($U in $Users) { $People += @{ Key = $U; Label = $U; Count = @($OfKind | Where-Object { Test-TimelineUser $_ $U }).Count; Tip = "Show only what happened while $U was using the computer: from signing in or unlocking to locking, signing out or sleep" } }
+        $People += @{ Key = 'Nobody'; Label = 'Nobody'; Count = @($OfKind | Where-Object { Test-TimelineUser $_ 'Nobody' }).Count; Tip = 'Show only what happened while nobody was using the computer: nobody signed in, or locked, disconnected or asleep' }
+        foreach ($P in $People) {
+            $On = "$($P.Key)" -eq "$($D.TimelineUser)"
+            $Chip = New-Object System.Windows.Controls.Border
+            $Chip.CornerRadius = New-Object System.Windows.CornerRadius 14
+            $Chip.Padding = New-Object System.Windows.Thickness 10, 4, 12, 5
+            $Chip.Margin = New-Object System.Windows.Thickness 0, 0, 8, 6
+            $Chip.BorderThickness = New-Object System.Windows.Thickness 1
+            $Chip.Cursor = [System.Windows.Input.Cursors]::Hand
+            $Chip.Background = if ($On) { New-Brush '#FCE7F3' } else { New-Brush '#FFFFFF' }
+            $Chip.BorderBrush = if ($On) { New-Brush '#B4236C' } else { New-Brush '#E1E5EB' }
+            $Chip.Tag = "$($P.Key)"
+            $Line = New-Object System.Windows.Controls.StackPanel
+            $Line.Orientation = 'Horizontal'
+            if ($P.Key -and $P.Key -ne 'Nobody') { $Icon = New-GlyphShape 0xE77B '#B4236C' 11 14; $Icon.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0; [void]$Line.Children.Add($Icon) }
+            [void]$Line.Children.Add((New-DetailText $P.Label $(if ($On) { '#1F2328' } else { '#374151' }) $(if ($On) { 'SemiBold' } else { 'Normal' }) 12))
+            $Num = New-DetailText "$($P.Count)" '#6B7280' 'Normal' 12; $Num.Margin = New-Object System.Windows.Thickness 6, 0, 0, 0; [void]$Line.Children.Add($Num)
+            $Chip.Child = $Line
+            $Chip.ToolTip = $P.Tip
+            $Chip.Add_MouseLeftButtonUp({
+                $script:Det.TimelineUser = if ("$($this.Tag)") { "$($this.Tag)" } else { $null }
+                $script:Det.TimelineLimit = $TimelinePage
+                Update-Timeline
+            })
+            [void]$D.TimelineUsers.Children.Add($Chip)
+        }
     }
 
     # The events by day, newest first.
@@ -11981,6 +12102,9 @@ function Add-TimelineDays {
                 }
                 [void]$Body.Children.Add($Stamps)
             }
+            # Who was using the computer then.
+            $Use = Get-TimelineUse $E
+            if ($Use) { $Who = New-DetailText $Use '#8A9099' 'Normal' 12; $Who.TextWrapping = 'Wrap'; $Who.Margin = New-Object System.Windows.Thickness 0, 1, 0, 0; [void]$Body.Children.Add($Who) }
             # What an entry that stands for several is made of (the devices, the adapters): hidden until asked for.
             $Parts = @($E.Items | Where-Object { $_ })
             if ($Parts.Count) {
@@ -12114,6 +12238,7 @@ function Get-DetailReport {
             $When = ([datetime]$E.When).ToString($(if ($E.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' }))
             $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail) { " ($($E.Detail))" })")
             $All = Format-EventTimes $E; if ($All) { $Lines.Add("  $(''.PadRight(16))   $All") }
+            $Use = Get-TimelineUse $E; if ($Use) { $Lines.Add("  $(''.PadRight(16))   $Use") }
             foreach ($Part in @($E.Items | Where-Object { $_ })) { $Lines.Add("  $(''.PadRight(16))   - $Part") }
         }
     }
@@ -12188,6 +12313,7 @@ function Get-DetailHtmlReport {
             $Time = if ($E.DayOnly) { '' } else { Get-HtmlText $When.ToString('t') }
             $More = if ($E.Detail) { '<div class="detail">' + (Get-HtmlText "$($E.Detail)") + '</div>' } else { '' }
             $All = Format-EventTimes $E; if ($All) { $More += '<div class="detail">' + (Get-HtmlText $All) + '</div>' }
+            $Use = Get-TimelineUse $E; if ($Use) { $More += '<div class="detail">' + (Get-HtmlText $Use) + '</div>' }
             $Parts = @($E.Items | Where-Object { $_ }); if ($Parts.Count) { $More += '<div class="detail">' + (@($Parts | ForEach-Object { Get-HtmlText $_ }) -join '<br>') + '</div>' }
             $Html.Add("<tr$Class><td class=`"time`">$Time</td><td><span class=`"what`">$(Get-HtmlText "$($E.What)")</span>$More</td></tr>")
         }
