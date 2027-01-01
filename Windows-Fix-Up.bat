@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.1'
+$ScriptVersion = '2027.01.01.2'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5027,10 +5027,11 @@ Invoke-Check 'Timeline' {
     }
 
     # New scheduled tasks and Startup folder items: how programs (and adware and malware) start themselves. Windows' own
-    # tasks are left out. Only an administrator can read when a task was added. Odd places are flagged.
+    # tasks are left out: \Microsoft\Windows, and \SoftLanding (made for each account for Windows' tips and
+    # notifications, a few a day). Only an administrator can read when a task was added. Odd places are flagged.
     $Suspicious = '\\(Temp|Users\\Public)\\|\\(mshta|wscript|cscript)\.exe|powershell(\.exe)?\s.*-e(nc|ncodedcommand)?\s|\.(vbs|js|hta)\b'
     $TaskRoot = Join-Path $env:SystemRoot 'System32\Tasks'
-    $Tasks = @(try { Get-ChildItem -LiteralPath $TaskRoot -Recurse -File -ErrorAction Stop | Where-Object { $_.CreationTime -ge $Since14 -and $_.FullName -notmatch '\\Tasks\\Microsoft\\Windows\\' } } catch { })
+    $Tasks = @(try { Get-ChildItem -LiteralPath $TaskRoot -Recurse -File -ErrorAction Stop | Where-Object { $_.CreationTime -ge $Since14 -and $_.FullName -notmatch '\\Tasks\\(Microsoft\\Windows|SoftLanding)\\' } } catch { })
     # A task's details, in words, from its definition file: where it is in Task Scheduler, what it runs, when, as whom,
     # who added it, and when it last and next runs.
     $TaskSpan = { param([string]$Text)
@@ -5057,7 +5058,14 @@ Invoke-Check 'Timeline' {
                 'BootTrigger' { 'when the computer starts' }
                 'IdleTrigger' { 'when the computer is idle' }
                 'RegistrationTrigger' { 'when the task was added or changed' }
-                'EventTrigger' { 'when a certain event is logged' }
+                'EventTrigger' {
+                    # The event, from the trigger's query: the provider and event numbers, or at least the log.
+                    $Query = "$($On.Subscription)"
+                    $Logger = @([regex]::Matches($Query, "Provider\[@Name='([^']+)'\]") | ForEach-Object { $_.Groups[1].Value -replace '^Microsoft-Windows-', '' } | Select-Object -Unique)
+                    $Ids = @([regex]::Matches($Query, 'EventID\s*=\s*(\d+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+                    $InLog = @([regex]::Matches($Query, 'Path="([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+                    if ($Logger -and $Ids) { "when $($Logger -join ' or ') logs event $($Ids -join ' or ')" } elseif ($Ids) { "when event $($Ids -join ' or ') is logged$(if ($InLog) { " in the $($InLog[0]) log" })" } elseif ($InLog) { "when an event is logged in the $($InLog[0]) log" } else { 'when a certain event is logged' }
+                }
                 'SessionStateChangeTrigger' { switch ("$($On.StateChange)") { 'SessionLock' { 'when the computer is locked' } 'SessionUnlock' { 'when the computer is unlocked' } 'RemoteConnect' { 'when someone connects over Remote Desktop' } 'ConsoleConnect' { 'when someone switches to their account' } 'ConsoleDisconnect' { 'when someone switches away from their account' } 'RemoteDisconnect' { 'when someone disconnects from Remote Desktop' } default { "on $_" } } }
                 'WnfStateChangeTrigger' { 'when Windows signals a change it watches for' }
                 'TimeTrigger' { "once, $(try { ([datetime]$On.StartBoundary).ToString('g') } catch { $On.StartBoundary })" }
@@ -5114,10 +5122,14 @@ Invoke-Check 'Timeline' {
     })
     foreach ($G in @($Added | Group-Object { $_.When.ToString('yyyyMMdd') })) {
         $Sorted = @($G.Group | Sort-Object When -Descending)
-        if ($G.Count -gt 6) { Add-Event -At $Sorted $Sorted[0].When 'Setting' "$($G.Count) programs set to start by themselves" $(if ($Sorted | Where-Object { $_.Run -match $Suspicious }) { 'Warning' } else { 'Info' }) 'Scheduled tasks' "$(@($Sorted | Select-Object -First 6 | ForEach-Object { $_.Name -replace '^[^:]+: ', '' }) -join ', '), and more. Usually a program installed that day."; continue }
+        # Many in a day are one entry, listing each with its details.
+        $Each = @(foreach ($Y in @($Sorted | Sort-Object When)) { "$($Y.When.ToString('t')): $($Y.Name)"; foreach ($Line in @($Y.More)) { "    $Line" } })
+        if ($G.Count -gt 6) { Add-Event -At $Sorted -ItemsName 'programs' -Items $Each $Sorted[0].When 'Setting' "$($G.Count) programs set to start by themselves" $(if ($Sorted | Where-Object { $_.Run -match $Suspicious }) { 'Warning' } else { 'Info' }) 'Scheduled tasks' "$(@($Sorted | Select-Object -First 6 | ForEach-Object { $_.Name -replace '^[^:]+: ', '' }) -join ', '), and more. Usually a program installed that day."; continue }
         foreach ($X in $Sorted) {
             $Odd = $X.Run -match $Suspicious
-            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $($X.Name -replace '^[^:]+: ', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } else { 'Usually added by a program when it was installed.' })"
+            # (An account's ID in a task's name, as per-user tasks have, is left out of the title; the details keep it.)
+            $Own = "$($X.More)" -match 'Description: Windows Fix-Up:'
+            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $(($X.Name -replace '^[^:]+: ', '') -replace '[-_ ]?S-1-5-21(-\d+){4}', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } elseif ($Own) { 'Windows Fix-Up''s own watch, set up with the Watch for this button under Network ports in use.' } else { 'Usually added by a program when it was installed.' })"
         }
     }
 
