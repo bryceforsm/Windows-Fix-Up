@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.24'
+$ScriptVersion = '2026.12.31.25'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4103,11 +4103,11 @@ Invoke-Check 'Timeline' {
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12, 13; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'User32'; Id = 1074; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034, 7045; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7000, 7001, 7022, 7023, 7024, 7031, 7034, 7045; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'Microsoft-Windows-Ntfs'; Level = 1, 2, 3; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Tcpip'; Id = 4231, 4266; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Tcpip'; Id = 4199, 4231, 4266; StartTime = $Since14 }
     ))
     $Application = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; Id = 1033, 1034; StartTime = $Since14 }
@@ -4224,7 +4224,7 @@ Invoke-Check 'Timeline' {
             Add-Event $G.Group[0].TimeCreated 'Problem' "$($Kind.Text): $($P[0].Value)" 'Warning' 'Program crashes (7 days)' ((@($Part, $(if ($G.Count -gt 1) { "$($G.Count) times that day." })) | Where-Object { $_ }) -join ' ')
         }
     }
-    foreach ($E in @((& $From 'Service Control Manager') | Where-Object { $_.Id -ne 7045 })) {
+    foreach ($E in @((& $From 'Service Control Manager') | Where-Object { $_.Id -in 7031, 7034 })) {
         if (-not (Test-DuringFixUp $E.TimeCreated)) { Add-Event $E.TimeCreated 'Problem' "Service stopped unexpectedly: $($E.Properties[0].Value)" 'Warning' 'Services that crashed (7 days)' }
     }
     if (Get-Command Get-MpThreatDetection -ErrorAction SilentlyContinue) {
@@ -4774,6 +4774,119 @@ Invoke-Check 'Timeline' {
         $Names = @($G.Group | ForEach-Object { if ($_.For) { Split-Path -Leaf $_.For } else { $_.Rule } } | Where-Object { $_ } | Select-Object -Unique)
         $Odd = @($G.Group | Where-Object { $_.For -match '\\(Temp|Downloads)\\' }).Count
         Add-Event $Last.When 'Change' "Firewall: incoming connections allowed for $($Names -join ', ')" $(if ($Odd) { 'Warning' } else { 'Info' }) 'Firewall' "$(if ($Last.By) { "Added by $($Last.By)$(if (@($G.Group | ForEach-Object Rule | Select-Object -Unique).Count -gt 1) { " ($(@($G.Group | ForEach-Object Rule | Select-Object -Unique).Count) rules)" }). " })$(if ($Odd) { 'The program runs from a temporary or downloads folder, which is unusual: remove the rule in Windows Security > Firewall > Allow an app, unless you know it. ' } else { 'Installers add these for programs that other devices connect to, such as games, chat apps and media sharing.' })"
+    }
+
+    # Services that failed to start, a service a day (the one that depended on it failing is left out, as is the Downloaded
+    # Maps Manager, which fails on many computers). A warning for the ones Windows needs.
+    $Failed = @(foreach ($E in @((& $From 'Service Control Manager') | Where-Object { $_.Id -in 7000, 7001, 7022, 7023, 7024 })) {
+        $Key = ''; try { $Hex = "$(([xml]$E.ToXml()).Event.EventData.Binary)"; if ($Hex) { $Key = [Text.Encoding]::Unicode.GetString([byte[]]@(for ($i = 0; $i -lt $Hex.Length - 1; $i += 2) { [Convert]::ToByte($Hex.Substring($i, 2), 16) })).Trim([char]0, ' ') } } catch { }
+        if ($Key -eq 'MapsBroker') { continue }
+        $Why = switch ($E.Id) { 7022 { 'It hung while starting.' } 7001 { "It needs $($E.Properties[1].Value), which did not start." } 7024 { "It stopped with its own error $($E.Properties[1].Value)." } default { $Text = "$($E.Properties[1].Value)".Trim(); if ($Text -match '^%%(\d+)$') { $Text = ([ComponentModel.Win32Exception][int]$Matches[1]).Message }; $Text } }
+        [pscustomobject]@{ When = $E.TimeCreated; Name = "$($E.Properties[0].Value)"; Key = $Key; Why = $Why }
+    })
+    foreach ($G in @($Failed | Group-Object { "$($_.Name)|$($_.When.ToString('yyyyMMdd'))" })) {
+        $Last = @($G.Group | Sort-Object When -Descending)[0]
+        $Needed = $Last.Key -and $Vital[$Last.Key]
+        Add-Event $Last.When 'Problem' "Service could not start$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" }): $($Last.Name)" $(if ($Needed) { 'Warning' } else { 'Info' }) 'Services not running' "$($Last.Why.TrimEnd('.')).$(if ($Needed) { " Windows needs it for $($Vital[$Last.Key]): restart the computer, then run Windows Fix-Up if it still fails." } else { ' The program it belongs to may not work properly: restart the computer, or reinstall the program if it keeps happening.' })"
+    }
+
+    # The camera failing to start for an app (Windows reports each one), a day at a time, with what the code means.
+    $CameraCodes = @{ '0xC00D3704' = 'it was already in use, usually by another app'; '0xC00D3EA2' = 'it went away while starting: unplugged, switched off, or its driver restarted'
+                      '0xC00D3EA3' = 'another app took it over'; '0x80070005' = 'access was denied: the camera privacy setting, or antivirus, blocked the app' }
+    $Camera = @(try { Get-WinEvent -MaxEvents 300 -ErrorAction Stop -LogName Application -FilterXPath "*[System[Provider[@Name='Windows Error Reporting'] and EventID=1001 and TimeCreated[timediff(@SystemTime) <= 1209600000]] and EventData[Data='CameraStartupFailureEvent']]" } catch { })
+    foreach ($G in @($Camera | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Code = @($G.Group | ForEach-Object { "$($_.Properties[7].Value)" } | Where-Object { $_ -match '^0x' } | Group-Object | Sort-Object Count -Descending | ForEach-Object Name)[0]
+        $Means = if ($Code) { $CameraCodes[$Code.ToUpper() -replace '^0X', '0x'] } else { '' }
+        Add-Event $Last.TimeCreated 'Problem' "Camera could not start$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Info' 'Camera' "$(if ($Code) { "Error $Code$(if ($Means) { ": $Means" }). " })Close other apps that use the camera (meeting apps, browser tabs), check Settings > Privacy and security > Camera, and for a USB camera try another port."
+    }
+
+    # The drive stopped responding and the storage driver reset it: an early sign of a failing drive or loose cable.
+    $Resets = @(try { Get-WinEvent -MaxEvents 300 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'stornvme', 'storahci', 'iaStorA', 'iaStorAC', 'iaStorAVC'; Id = 129; StartTime = $Since14 } } catch { })
+    foreach ($G in @($Resets | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Problem' "Drive stopped responding and was reset$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Warning' 'Disk errors (30 days)' 'The computer froze for a few seconds each time. Back up your files; then check the drive''s health, its cable or connector, and the storage driver and firmware from the computer maker.'
+    }
+
+    # Another device on the network using this computer's address: the connection drops until one of them gets a new one.
+    foreach ($G in @((& $From 'Tcpip') | Where-Object { $_.Id -eq 4199 } | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Vals = @($Last.Properties | ForEach-Object { "$($_.Value)" }) + @("$($Last.Message)" -split '\s+')
+        $Ip = @($Vals | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' })[0]
+        $Other = @($Vals | Where-Object { $_ -match '^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}\.?$' } | ForEach-Object { $_.TrimEnd('.') })[0]
+        Add-Event $Last.TimeCreated 'Network' "Address conflict$(if ($Ip) { " on $Ip" })$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Warning' 'Network adapters' "$(if ($Other) { "The device with network address $Other uses the same address. " } else { 'Another device on the network uses the same address. ' })The connection drops until one gets a new address: restart the router, or remove a fixed address set by hand on one of them."
+    }
+
+    # Defender blocking something: controlled folder access (a program changing protected folders), attack surface
+    # reduction rules, and network protection. A program a day for each.
+    $AsrRules = @{ 'd4f940ab-401b-4efc-aadc-ad5f3c50688a' = 'Office starting other programs'; '3b576869-a4ec-4529-8536-b80a7769e899' = 'Office creating programs'
+                   '75668c1f-73b5-4cf0-bb93-3ecf5cb7cc84' = 'Office injecting code into other programs'; 'd3e037e1-3eb8-44c8-a917-57927947596d' = 'a script starting a downloaded program'
+                   '5beb7efe-fd9a-4556-801d-275e5ffc04cc' = 'a hidden (obfuscated) script'; '92e97fa1-2edf-4476-bdd6-9dd0b4dddc7b' = 'an Office macro calling Windows directly'
+                   '01443614-cd74-433a-b99e-2ecdc07bfc25' = 'a program too new or rare to be trusted'; 'c1db55ab-c21a-4637-bb3f-a12568109d35' = 'ransomware-like behavior'
+                   '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2' = 'reading passwords from Windows (LSASS)'; 'd1e49aac-8f56-4280-b9ba-993a6d77406c' = 'a program started remotely (PsExec or WMI)'
+                   'b2b3f03d-6a65-4f7b-a9c7-1c7ef74a9ba4' = 'an unsigned program on a USB drive'; 'be9ba2d9-53ea-4cdc-84e5-9b1eeee46550' = 'a program from email' }
+    $Blocked = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1121, 1123, 1127, 1126; StartTime = $Since14 })
+    foreach ($G in @($Blocked | Group-Object { "$($_.Id)|$($_.TimeCreated.ToString('yyyyMMdd'))|$($_.Properties[7].Value)$($_.Properties[6].Value)" })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $D = & $EventData $Last
+        $Proc = "$($D['Process Name'])"; $ProcName = if ($Proc) { Split-Path -Leaf $Proc } else { 'a program' }
+        $Times = if ($G.Count -gt 1) { " ($($G.Count) times that day)" } else { '' }
+        switch ($Last.Id) {
+            1126 { Add-Event $Last.TimeCreated 'Problem' "Defender blocked a connection$(if ($D['Destination']) { " to $($D['Destination'])" })$Times" 'Info' 'Microsoft Defender' "From $ProcName. Network protection blocks sites known to be dangerous; a site that should open can be reported as safe to Microsoft." }
+            1121 { $Rule = $AsrRules["$($D['ID'])".ToLower().Trim('{}')]; Add-Event $Last.TimeCreated 'Problem' "Defender blocked $ProcName$Times" 'Info' 'Microsoft Defender' "A protection rule stopped $(if ($Rule) { $Rule } else { 'something it does not allow' })$(if ($D['Path']) { ": $($D['Path'])" }). Set by IT or in Windows Security; a program that stops working because of it may need an exception." }
+            default { Add-Event $Last.TimeCreated 'Problem' "Controlled folder access blocked $ProcName$Times" 'Info' 'Microsoft Defender' "It tried to change $(if ($D['Path']) { $D['Path'] } else { 'a protected folder' }). If you trust it, allow it in Windows Security > Virus and threat protection > Ransomware protection > Allow an app through; otherwise it is doing its job." }
+        }
+    }
+
+    # The hosts file changed (Windows does not log it; the file's date tells). Malware points sites at its own servers
+    # there; ad blockers point them at nothing (0.0.0.0), which is fine.
+    $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    $HostsItem = Get-Item -LiteralPath $HostsFile -ErrorAction SilentlyContinue
+    if ($HostsItem -and $HostsItem.LastWriteTime -ge $Since14) {
+        $Lines = @(Get-Content -LiteralPath $HostsFile -ErrorAction SilentlyContinue | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ })
+        $Elsewhere = @($Lines | Where-Object { ($_ -split '\s+')[0] -notmatch '^(0\.0\.0\.0|127\.\d+\.\d+\.\d+|::1?|::)$' })
+        if ($Elsewhere) { Add-Event $HostsItem.LastWriteTime 'Change' 'Hosts file changed: sends sites to other addresses' 'Warning' 'Hosts file' "$(@($Elsewhere | Select-Object -First 3 | ForEach-Object { $P = $_ -split '\s+'; "$($P[1]) to $($P[0])" }) -join ', ')$(if ($Elsewhere.Count -gt 3) { ', and more' }). Some programs and IT do this, but malware does it to send you to fake sites. Unless you know why, reset it with Windows Fix-Up." }
+        else { Add-Event $HostsItem.LastWriteTime 'Change' 'Hosts file changed' -Row 'Hosts file' -Detail $(if ($Lines) { "It blocks $(@($Lines | Where-Object { ($_ -split '\s+')[1] -ne 'localhost' }).Count) site name(s), as ad blockers and privacy tools do." } else { 'It is back to the default (empty).' }) }
+    }
+
+    # New scheduled tasks and Startup folder items: how programs (and adware and malware) start themselves. Windows' own
+    # tasks are left out. Only an administrator can read when a task was added. Odd places are flagged.
+    $Suspicious = '\\(Temp|Users\\Public)\\|\\(mshta|wscript|cscript)\.exe|powershell(\.exe)?\s.*-e(nc|ncodedcommand)?\s|\.(vbs|js|hta)\b'
+    $Tasks = @(try { Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'System32\Tasks') -Recurse -File -ErrorAction Stop | Where-Object { $_.CreationTime -ge $Since14 -and $_.FullName -notmatch '\\Tasks\\Microsoft\\Windows\\' } } catch { })
+    $Added = @(foreach ($T in $Tasks) {
+        $Run = ''; try { $X = [xml](Get-Content -LiteralPath $T.FullName -Raw -ErrorAction Stop); $Run = "$(@($X.Task.Actions.Exec)[0].Command) $(@($X.Task.Actions.Exec)[0].Arguments)".Trim() } catch { }
+        [pscustomobject]@{ When = $T.CreationTime; Name = "Scheduled task: $($T.Name)"; Run = $Run }
+    })
+    $Startup = [string[]]@((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'), (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp'))
+    $Shell = $null
+    $Added += @(foreach ($Item in @(Get-ChildItem -LiteralPath $Startup -File -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $Since14 -and $_.Name -ne 'desktop.ini' })) {
+        $Run = $Item.FullName
+        if ($Item.Extension -eq '.lnk') { try { if (-not $Shell) { $Shell = New-Object -ComObject WScript.Shell }; $Link = $Shell.CreateShortcut($Item.FullName); $Run = "$($Link.TargetPath) $($Link.Arguments)".Trim() } catch { } }
+        [pscustomobject]@{ When = $Item.CreationTime; Name = "Startup folder: $([IO.Path]::GetFileNameWithoutExtension($Item.Name))"; Run = $Run }
+    })
+    foreach ($G in @($Added | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+        $Sorted = @($G.Group | Sort-Object When -Descending)
+        if ($G.Count -gt 6) { Add-Event $Sorted[0].When 'Change' "$($G.Count) programs set to start by themselves" $(if ($Sorted | Where-Object { $_.Run -match $Suspicious }) { 'Warning' } else { 'Info' }) 'Scheduled tasks' "$(@($Sorted | Select-Object -First 6 | ForEach-Object { $_.Name -replace '^[^:]+: ', '' }) -join ', '), and more. Usually a program installed that day."; continue }
+        foreach ($X in $Sorted) {
+            $Odd = $X.Run -match $Suspicious
+            Add-Event $X.When 'Change' "Set to start by itself: $($X.Name -replace '^[^:]+: ', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } else { 'Usually added by a program when it was installed.' })"
+        }
+    }
+
+    # The power plan changed by a program (to Power saver, everything slows down). More than 3 in a day is one entry.
+    $PlanNames = @{ '381b4222-f694-41f0-9685-ff5bb260df2e' = 'Balanced'; '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' = 'High performance'; 'a1841308-3541-4fab-bc81-f71556f20b4a' = 'Power saver'; 'e9a42b02-d5df-448d-aa00-03f14749eb61' = 'Ultimate Performance' }
+    $PlanName = { param([string]$Guid) $Guid = $Guid.Trim('{}').ToLower(); $Reg = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$Guid" -Name FriendlyName -ErrorAction SilentlyContinue).FriendlyName)"
+        if ($PlanNames[$Guid]) { $PlanNames[$Guid] } elseif ($Reg) { ($Reg -split ',')[-1] } else { 'another plan' } }
+    $Plans = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserModePowerService'; Id = 12; StartTime = $Since14 })
+    foreach ($G in @($Plans | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Sorted = @($G.Group | Sort-Object TimeCreated -Descending)
+        $Show = if ($G.Count -gt 3) { @($Sorted[0]) } else { $Sorted }
+        foreach ($E in $Show) {
+            $By = "$($E.Properties[0].Value)"; $By = if ($By) { Split-Path -Leaf $By } else { '' }
+            $To = & $PlanName "$($E.Properties[3].Value)"; $From2 = & $PlanName "$($E.Properties[2].Value)"
+            if ($To -eq $From2) { continue }
+            Add-Event $E.TimeCreated 'Change' "Power plan changed to $To$(if ($G.Count -gt 3) { " ($($G.Count) changes that day)" })" $(if ($To -eq 'Power saver') { 'Warning' } else { 'Info' }) 'Power plan' "From $From2$(if ($By) { ", by $By" }).$(if ($To -eq 'Power saver') { ' Power saver slows the computer down to save power: choose Balanced in Settings > System > Power.' })"
+        }
     }
 
     # Smaller things that matter when they happen: a drive almost full, backups failing, signing in with a temporary
@@ -7986,7 +8099,6 @@ function Show-SystemDetails {
                 </RadioButton>
                 <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, devices, problems, restarts, sign-ins and locks, the network, and checks and repairs">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
-                    <Border x:Name="TimelineBadge" Background="#B42318" CornerRadius="8" Padding="6,0,6,1" Margin="7,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock x:Name="TimelineBadgeText" Foreground="#FFFFFF" FontSize="11" FontWeight="SemiBold"/></Border>
                   </StackPanel>
                 </RadioButton>
               </StackPanel>
@@ -8082,7 +8194,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'TimelineBadge', 'TimelineBadgeText', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -8717,7 +8829,7 @@ function Start-DetailCollection {
     $script:Det.Window.Title = if ($Target) { "Windows Fix-Up - System details - $($Target.Name)" } else { 'Windows Fix-Up - System details' }
     Reset-GlanceTiles
     $script:Det.Timeline = $null; $script:Det.TimelineDay = $null; $script:Det.TimelineLimit = $TimelinePage
-    Update-TimelineBadge; Update-Timeline
+    Update-Timeline
     # Each program's network traffic is counted from now on, for "Using the network now" (this computer only).
     if (-not $Target -and ('FixUpGui.NetTrace' -as [type])) { try { [void][FixUpGui.NetTrace]::Start() } catch { } }
     foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
@@ -8846,7 +8958,7 @@ function Receive-DetailItem {
         elseif ($Msg.Kind -eq 'Glance') { $script:Det.RemoteGlance = $Msg; Update-GlanceLive }
         elseif ($Msg.Kind -eq 'Timeline') {
             $script:Det.Timeline = @{ Events = @($Msg.Events | Where-Object { $_ }); Total = [int]$Msg.Total }
-            Update-TimelineBadge; Update-Timeline
+            Update-Timeline
         }
         elseif ($Msg.Kind -eq 'Failed') { Complete-RemoteFailure $Msg; return }
         elseif ($Msg.Kind -eq 'Done') {
@@ -10771,14 +10883,6 @@ function Show-DetailView([string]$View) {
     $D.Window.UpdateLayout()
 }
 
-# The timeline's red count on its tab: the problems and warnings in it.
-function Update-TimelineBadge {
-    $D = $script:Det
-    $Count = if ($D.Timeline) { @($D.Timeline.Events | Where-Object { $_.Level -in 'Problem', 'Warning' }).Count } else { 0 }
-    $D.TimelineBadge.Visibility = if ($Count) { 'Visible' } else { 'Collapsed' }
-    $D.TimelineBadgeText.Text = "$Count"
-    $D.TimelineBadge.ToolTip = "$Count problem(s) and warning(s) in the last 14 days"
-}
 
 # Draws the timeline: a summary, a bar for each day (problems red, warnings amber, the rest blue; a click shows only
 # that day), the kinds to choose from with their counts, and the events by day on a line, newest first. Drawn when
