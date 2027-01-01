@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.2'
+$ScriptVersion = '2027.01.01.3'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4983,7 +4983,7 @@ Invoke-Check 'Timeline' {
         $Link = @($_.Properties | ForEach-Object { "$($_.Value)" } | Where-Object { $_ -like '\\?\*' })[0]
         if ($Link -match '^\\\\\?\\([^#]+)#([^#]+)#([^#]+)#') { [pscustomobject]@{ When = $_.TimeCreated; Id = $_.Id; Device = "$($Matches[1])\$($Matches[2])\$($Matches[3])".ToUpper() } }
     } } catch { } })
-    $CameraNames = @{}
+    $CameraNames = @{}; $AllCameras = $null
     $WhichCamera = { param($T)
         $Near = @($Opened | Where-Object { $_.Id -eq 6 -and ($T - $_.When).TotalSeconds -ge -2 -and ($T - $_.When).TotalSeconds -le 15 })
         if (-not $Near) { return $null }
@@ -5004,14 +5004,22 @@ Invoke-Check 'Timeline' {
         $Times = if ($G.Count -gt 1) { " ($($G.Count) times that day)" } else { '' }
         $Which = @($G.Group | ForEach-Object { & $WhichCamera $_.TimeCreated } | Where-Object { $_ })
         $Names = @($Which | ForEach-Object Name | Where-Object { $_ } | Select-Object -Unique)
+        # Not in the camera service's log (the camera was not opened through it): with one camera on the computer it is
+        # that one; with more, they are listed.
+        $Guess = ''
+        if (-not $Names.Count) {
+            if ($null -eq $AllCameras) { $AllCameras = @(try { Get-CimInstance Win32_PnPEntity -ErrorAction Stop -Filter "PNPClass = 'Camera' OR PNPClass = 'Image'" | Where-Object { $_.Name -notmatch 'scanner|printer' -and $_.Present -ne $false } | ForEach-Object Name | Select-Object -Unique } catch { }) }
+            if ($AllCameras.Count -eq 1) { $Names = @($AllCameras); $Guess = ' Windows did not record which camera; this is the only one on the computer.' }
+            elseif ($AllCameras.Count -gt 1) { $Guess = " Windows did not record which camera: one of $($AllCameras -join ', ')." }
+        }
         $Title = if ($Names.Count -eq 1) { $Names[0] } else { 'Camera' }
         $Slow = [int][Math]::Round((@($Which | ForEach-Object Slow) + 0 | Measure-Object -Maximum).Maximum)
         $Took = if ($Slow -ge 2) { " It took up to $Slow s to turn on." } else { '' }
         $Also = if ($Names.Count -gt 1) { " Cameras: $($Names -join ', ')." } else { '' }
         if ($G.Name -like '*|True') {
-            Add-Event -At $G.Group $Last.TimeCreated 'Session' "$Title not ready for Windows Hello after waking$Times" 'Info' 'Camera' "Windows Hello turned the face camera on as the computer woke, before the camera was ready$(if ($Code) { " (error $Code$(if ($Means) { ": $Means" }))" }).$Took$Also Harmless if face sign-in worked a moment later; if you often have to type your PIN after waking, get a newer camera driver from the computer maker."
+            Add-Event -At $G.Group $Last.TimeCreated 'Session' "$Title not ready for Windows Hello after waking$Times" 'Info' 'Camera' "Windows Hello turned the face camera on as the computer woke, before the camera was ready$(if ($Code) { " (error $Code$(if ($Means) { ": $Means" }))" }).$Took$Also$Guess Harmless if face sign-in worked a moment later; if you often have to type your PIN after waking, get a newer camera driver from the computer maker."
         } else {
-            Add-Event -At $G.Group $Last.TimeCreated 'Problem' "$Title could not start$Times" 'Info' 'Camera' "$(if ($Code) { "Error $Code$(if ($Means) { ": $Means" }). " })$(if ($Took -or $Also) { "$($Took + $Also)".Trim() + ' ' })Close other apps that use the camera (meeting apps, browser tabs), check Settings > Privacy and security > Camera, and for a USB camera try another port."
+            Add-Event -At $G.Group $Last.TimeCreated 'Problem' "$Title could not start$Times" 'Info' 'Camera' "$(if ($Code) { "Error $Code$(if ($Means) { ": $Means" }). " })$(if ($Took -or $Also -or $Guess) { "$($Took + $Also + $Guess)".Trim() + ' ' })Close other apps that use the camera (meeting apps, browser tabs), check Settings > Privacy and security > Camera, and for a USB camera try another port."
         }
     }
 
