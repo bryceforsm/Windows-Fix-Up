@@ -55,7 +55,8 @@ Start-Section 'Network'
 Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
 Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
-Add-Item 'Connections' '18 open' 'Info'
+Add-Item 'Connections now' '18 open' 'Info'
+Add-Item 'Network ports in use' '214 of 16,384 TCP ports (1%), 38 of 16,384 UDP (0%)' 'OK' '' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'))
 Start-Section 'Startup and running programs'
 Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'ms-teams 4% (5 processes)' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'msedge 2% (18 processes)' '' 0.2))
 Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB (18 processes)' '' 1.0), (New-Field '' 'ms-teams 1.1 GB (5 processes)' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
@@ -64,4 +65,46 @@ Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' 
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
+# The timeline: the last 14 days, newest first (times relative to now, so it always looks current).
+$Day = (Get-Date).Date
+function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [string[]]$At = @(), [string[]]$Items = @(), [string]$ItemsName = 'items') {
+    @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly; At = [datetime[]]@($At | ForEach-Object { $Day.AddDays(-$Ago).Add([timespan]$_) }); Items = $Items; ItemsName = $ItemsName }
+}
+$Events = @(
+    New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'The last time: asleep 7 h 20 min, woken by HID Keyboard Device.' -At '01:47', '05:31', '09:12'
+    New-Event 0 '12:53' 'Session' 'Unlocked after 48 min: AzureAD\MariaGarcia' 'Info' '' 'Locked since 12:05 PM.'
+    New-Event 0 '12:05' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Unlocked 48 min later, at 12:53 PM.'
+    New-Event 0 '08:41' 'Session' 'Signed in: AzureAD\MariaGarcia' 'Info' 'Signed in' 'At this computer.'
+    New-Event 1 '18:02' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Then signed out at 6:30 PM.'
+    New-Event 3 '21:15' 'Session' 'Signed in: CONTOSO\it-admin' 'Info' 'Signed in' 'Remotely, from 203.0.113.25 (Remote Desktop).'
+    New-Event 2 '16:20' 'Setting' 'Service disabled: Contoso Updater' 'Info' 'Services not running' 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.'
+    New-Event 6 '19:42' 'Network' '6 network adapters removed at once' 'Info' 'Network adapters' 'Intel(R) Wi-Fi 6E AX211 160MHz, Bluetooth Device (Personal Area Network), 4 WAN Miniports (built into Windows, for VPNs). Usually a network reset (in Settings or a repair) or a VPN being uninstalled. Windows sets the adapters up again, after a restart if needed; Wi-Fi passwords have to be entered again.' -ItemsName 'adapters' -Items '7:42 PM: Intel(R) Wi-Fi 6E AX211 160MHz; PCI\VEN_8086&DEV_51F1', '7:42 PM: Bluetooth Device (Personal Area Network); BTH\MS_BTHPAN', '7:42 PM: WAN Miniport (IKEv2); SWD\MSRRAS', '7:42 PM: WAN Miniport (SSTP); SWD\MSRRAS', '7:42 PM: WAN Miniport (L2TP); SWD\MSRRAS', '7:42 PM: WAN Miniport (IP); SWD\MSRRAS'
+    New-Event 0 '08:47' 'Change' 'Windows Fix-Up: checked for problems' 'Info' '' 'Nothing was changed'
+    New-Event 1 '17:32' 'Problem' 'Display driver reset: Intel' 'Warning' 'Display driver resets (30 days)' 'The graphics driver (igfx) stopped responding and Windows restarted it. An updated driver from the computer or graphics card maker usually helps.'
+    New-Event 1 '17:32' 'Problem' 'OUTLOOK stopped responding (2 times that day)' 'Warning' 'Program crashes (7 days)' 'OUTLOOK.EXE 16.0.18129'
+    New-Event 1 '11:05' 'Program' 'Installed Zoom Workplace 6.3.0' 'Info' 'Installed programs' 'Zoom Video Communications, Inc.'
+    New-Event 2 '03:14' 'Update' 'Installed 2026-12 Cumulative Update for Windows 11 Version 24H2 (KB5061203)' 'Info' 'Last update installed'
+    New-Event 2 '03:10' 'Update' 'Installed Security Intelligence Update for Microsoft Defender Antivirus (KB2267602)' 'Info' 'Last update installed'
+    New-Event 2 '03:22' 'Power' 'Restart requested by Windows Update' 'Info' 'Startup time' 'To finish installing updates. Windows had been running 6 day(s) 4 h, since 11:02 PM on Thu 24 Dec.'
+    New-Event 3 '18:20' 'Program' 'Store app installed or updated: WhatsApp Desktop' 'Info' 'Installed programs'
+    New-Event 4 '14:38' 'Security' 'BitLocker suspended on C:' 'Info' 'BitLocker' 'Windows does this for one restart when it updates the firmware or the BIOS, and it resumes by itself.'
+    New-Event 4 '14:41' 'Problem' 'Display driver stopped responding and recovered' 'Warning' 'Display driver resets (30 days)' 'Intel(R) Iris(R) Xe Graphics'
+    New-Event 4 '14:40' 'Driver' 'Installed driver: Intel(R) Iris(R) Xe Graphics 32.0.101.6078' 'Info' 'Devices' 'Intel Corporation'
+    New-Event 3 '10:15' 'Driver' 'USB drive plugged in: SanDisk Ultra (64 GB)'
+    New-Event 5 '09:41' 'Driver' 'New device: Logitech USB Receiver' 'Info' 'Devices' 'Driver from Microsoft.'
+    New-Event 6 '12:30' 'Security' 'Defender full scan finished' 'Info' 'Microsoft Defender' 'It took 1 h 12 min.'
+    New-Event 5 '19:40' 'Network' 'Network disconnected: CONTOSO-Guest' 'Info' 'Internet' 'Wi-Fi "CONTOSO-Guest" on Intel(R) Wi-Fi 6E AX211 160MHz. Why: the network is disconnected by the driver. Back after 14 s. Got address 198.51.100.42 (from the router by DHCP), router 198.51.100.1, DNS 198.51.100.1.'
+    New-Event 7 '21:12' 'Network' 'Ran out of network ports (TCP)' 'Warning' 'Network ports in use' 'Held the most ports at 9:12 PM: VPNClient (15,870 TCP, 4 UDP); msedge (96 TCP, 12 UDP); ms-teams (41 TCP, 8 UDP). A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If the same program shows up each time, it is leaking connections: update it, or ask its maker.'
+    New-Event 4 '15:02' 'Problem' 'Processor slowed down for about 12 min' 'Info' 'Processor slowdowns (7 days)' 'The firmware held the processor below its normal speed, nearly always because of heat or a weak power adapter.'
+    New-Event 8 '09:30' 'Change' 'Memory test: no errors' 'Info' 'Memory test' 'Windows Memory Diagnostic tested the memory and found nothing wrong.'
+    New-Event 6 '22:58' 'Problem' 'Windows shut down unexpectedly' 'Warning' 'Unexpected shutdowns (30 days)' 'The power was lost or the computer stopped responding'
+    New-Event 6 '10:20' 'Change' 'Restore point created: Installed Microsoft Teams' 'Info' 'Restore points'
+    New-Event 8 '00:00' 'Program' 'Installed Adobe Acrobat (64-bit) 25.001.20432' 'Info' 'Installed programs' 'Adobe' -DayOnly
+    New-Event 9 '16:03' 'Problem' 'Blue screen: DRIVER_IRQL_NOT_LESS_OR_EQUAL' 'Problem' 'Blue screens (30 days)' 'Caused by: Netwtw14.sys'
+    New-Event 9 '16:04' 'Power' 'Windows started' 'Info' 'Startup time'
+    New-Event 11 '03:08' 'Update' 'Installed Intel Corporation - Net - 23.110.0.5' 'Info' 'Last update installed'
+    New-Event 12 '13:30' 'Change' 'Windows Fix-Up: repaired Windows files and the Microsoft Store' 'Info' '' 'Run by CONTOSO\it-admin'
+    New-Event 13 '09:00' 'Power' 'Windows started' 'Info' 'Startup time'
+) | Sort-Object { $_.When } -Descending
+$Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Events; Total = $Events.Count; Since = $Day.AddDays(-13) })
 $Queue.Enqueue(@{ Kind = 'Done' })

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Makes the pictures in docs\screenshots: the main window, Choose steps, System details and a run in progress.
+    Makes the pictures in docs\screenshots: the main window, Choose steps, System details, its Timeline and a run in progress.
 
 .DESCRIPTION
     Makes a copy of src\Windows-Fix-Up.ps1 in a temporary folder, with four changes, and opens it:
@@ -8,7 +8,7 @@
     - It acts as if it already runs as administrator, so it never asks for elevation (no UAC prompt).
     - The December holiday touch is off.
     - Start Fix-Up runs MockWorker.ps1 instead of the repairs: it prints the real step names and changes nothing.
-    - ScreenshotHook.ps1 runs just before the window opens. It clicks through the four screens, fills them
+    - ScreenshotHook.ps1 runs just before the window opens. It clicks through the screens, fills them
       with generic sample details (SampleCollector.ps1) and saves a picture of each at 150%.
 
     Nothing on this computer changes, and none of its details appear in the pictures: the computer name, the
@@ -36,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path (Split-Path $PSScriptRoot)
 if (-not $OutputFolder) { $OutputFolder = Join-Path $Root 'docs\screenshots' }
 $OutputFolder = (New-Item -ItemType Directory $OutputFolder -Force).FullName
-$Names = 'setup', 'choose-steps', 'system-details', 'running'
+$Names = 'setup', 'choose-steps', 'system-details', 'timeline', 'running'
 
 $Text = [IO.File]::ReadAllText((Join-Path $Root 'src\Windows-Fix-Up.ps1'))
 function Swap([string]$Old, [string]$New) {
