@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.11'
+$ScriptVersion = '2026.12.31.12'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4240,9 +4240,9 @@ Invoke-Check 'Timeline' {
     }
 
     # Signing in and out (the session manager's log: who, and from where) and locking (Winlogon's log: notifications 4,
-    # lock, and 5, unlock, which each of its subscribers logs; one is used). A lock and the unlock after it are one
-    # entry, with how long the computer stayed locked; the lock Windows makes for a moment while signing in is left
-    # out. A day with many locks is one entry. Both logs are readable without administrator rights.
+    # lock, and 5, unlock, which each of its subscribers logs; one is used). A lock and its unlock each say how long the
+    # computer stayed locked; the lock Windows makes for a moment while signing in is left out. A day with many locks is
+    # one entry. Both logs are readable without administrator rights.
     $Sessions = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 23, 25; StartTime = $Since14 })
     foreach ($E in $Sessions) {
         $Who = "$($E.Properties[0].Value)"
@@ -4273,15 +4273,21 @@ Invoke-Check 'Timeline' {
             if ($Locked) {
                 $Span = $E.TimeCreated - $Locked
                 $Long = if ($Span.TotalDays -ge 1) { '{0} day(s) {1} h' -f [int][Math]::Floor($Span.TotalDays), $Span.Hours } elseif ($Span.TotalHours -ge 1) { '{0} h {1} min' -f [int][Math]::Floor($Span.TotalHours), $Span.Minutes } else { '{0} min' -f [Math]::Max(1, [int][Math]::Floor($Span.TotalMinutes)) }
-                if ($Span.TotalSeconds -ge 15) { $Locks.Add(@{ When = $Locked; What = "Locked for $Long"; Detail = "Unlocked at $($E.TimeCreated.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($E.TimeCreated.ToString('ddd d MMM'))" }).$(if (@($Sleeps | Where-Object { $_.Id -eq 42 -and $_.TimeCreated -gt $Locked -and $_.TimeCreated -lt $E.TimeCreated }).Count) { ' It slept part of that time.' })" }) }
+                if ($Span.TotalSeconds -ge 15) {
+                    $Slept = if (@($Sleeps | Where-Object { $_.Id -eq 42 -and $_.TimeCreated -gt $Locked -and $_.TimeCreated -lt $E.TimeCreated }).Count) { ' It slept part of that time.' } else { '' }
+                    $Locks.Add(@{ When = $Locked; What = 'Locked'; Detail = "Unlocked $Long later, at $($E.TimeCreated.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($E.TimeCreated.ToString('ddd d MMM'))" }).$Slept" })
+                    $Locks.Add(@{ When = $E.TimeCreated; What = "Unlocked after $Long"; Detail = "Locked since $($Locked.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($Locked.ToString('ddd d MMM'))" }).$Slept" })
+                }
             } else { $Locks.Add(@{ When = $E.TimeCreated; What = 'Unlocked'; Detail = '' }) }
             $Locked = $null
         }
         if ($Locked) { & $Unended $Locked $null }
     }
     foreach ($G in @($Locks | Group-Object { $_.When.ToString('yyyyMMdd') })) {
-        if ($G.Count -le 8) { foreach ($L in $G.Group) { Add-Event $L.When 'Session' $L.What -Detail $L.Detail } }
-        else { $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]; Add-Event $Last.When 'Session' "Locked $($G.Count) times that day" -Detail "The last: $($Last.What.ToLower()). $($Last.Detail)" }
+        if ($G.Count -le 12) { foreach ($L in $G.Group) { Add-Event $L.When 'Session' $L.What -Detail $L.Detail }; continue }
+        $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]
+        $Count = @($G.Group | Where-Object { $_.What -eq 'Locked' }).Count
+        Add-Event $Last.When 'Session' "Locked and unlocked $Count times that day" -Detail "The last: $($Last.What.ToLower()) at $($Last.When.ToString('t'))."
     }
 
     # Restore points and Windows Fix-Up's runs.
@@ -9890,7 +9896,10 @@ function Get-TimelineLook($Event) {
         'Warning' { return @{ Glyph = 0xE7BA; Accent = '#B54708'; Tint = '#FEF0C7' } }
     }
     $Kind = $TimelineKinds["$($Event.Kind)"]
-    if ($Event.Kind -eq 'Session' -and "$($Event.What)" -notlike 'Locked*' -and "$($Event.What)" -ne 'Unlocked') { return @{ Glyph = 0xE77B; Accent = $Kind.Accent; Tint = $Kind.Tint } } # (a person: signing in and out)
+    if ($Event.Kind -eq 'Session') {
+        if ("$($Event.What)" -like 'Unlocked*') { return @{ Glyph = 0xE8D7; Accent = $Kind.Accent; Tint = $Kind.Tint } } # (a key)
+        if ("$($Event.What)" -notlike 'Locked*') { return @{ Glyph = 0xE77B; Accent = $Kind.Accent; Tint = $Kind.Tint } } # (a person: signing in and out)
+    }
     if ($Kind) { return $Kind } else { return $TimelineKinds.Change }
 }
 function Test-TimelineKind($Event, [string]$Filter) {
