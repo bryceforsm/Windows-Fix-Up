@@ -28,6 +28,8 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Fixed
 
+- **Optional fixes for work computers show only where they fit.** **Repair Software Center** and **Fix Intune check-in** were listed on every computer until you switched to another one and back; now they show only on a computer with the Configuration Manager client or enrolled in Intune.
+- **Select all switches on every optional fix shown.** It used to leave off the fixes that didn't fit the computer but were still listed, and **Rebuild the recovery partition** and **Clear browser history and autofill**. Their cautions are listed before starting, as always. **-All** on the command line still leaves those two out.
 - **Section names in System details no longer jump to a second line.** The section being read is shown in bold in the list on the left, and a name such as **Computer and Windows** used to wrap onto a second line when it turned bold. Names now keep their place, and the list is a little wider, so most fit on one line. It also widens by its scroll bar when it has one, so a short window no longer pushes names onto a second line.
 
 ## 2026.12.31.3 (2026-12-31)
