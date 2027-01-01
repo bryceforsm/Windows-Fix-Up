@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.26'
+$ScriptVersion = '2026.12.31.27'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -11098,7 +11098,10 @@ function Update-Timeline {
 function Format-EventTimes($E, [int]$Most = 0) {
     $At = @($E.At | Where-Object { $_ } | ForEach-Object { [datetime]$_ } | Sort-Object)
     if ($At.Count -lt 2) { return '' }
-    $Parts = @($At | Group-Object { $_.ToString('t') } | ForEach-Object { "$($_.Name)$(if ($_.Count -gt 1) { " (x$($_.Count))" })" })
+    # (The same minute once, in the order of time: Group-Object sorts its groups by name in PowerShell 7.)
+    $Minutes = New-Object System.Collections.Generic.List[object]
+    foreach ($T in $At) { $Name = $T.ToString('t'); if ($Minutes.Count -and $Minutes[$Minutes.Count - 1].Name -eq $Name) { $Minutes[$Minutes.Count - 1].Count++ } else { $Minutes.Add(@{ Name = $Name; Count = 1 }) } }
+    $Parts = @($Minutes | ForEach-Object { "$($_.Name)$(if ($_.Count -gt 1) { " (x$($_.Count))" })" })
     if ($Parts.Count -lt 2) { return '' } # (all in the same minute: the entry's time says it)
     if ($Most -and $Parts.Count -gt $Most) { return "At $(($Parts | Select-Object -First $Most) -join ', '), and $($Parts.Count - $Most) more" }
     "At $($Parts -join ', ')"
