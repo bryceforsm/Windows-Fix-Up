@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.14'
+$ScriptVersion = '2026.12.31.15'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4074,6 +4074,9 @@ $RemoteTools = [ordered]@{
     'Atera' = '\bAtera'; 'NinjaOne' = 'NinjaOne|NinjaRMM'; 'Action1' = '\bAction1\b'; 'Tactical RMM' = 'Tactical RMM|tacticalrmm'
     'Kaseya' = 'Kaseya'; 'N-able' = '\bN-able|N-central|Take Control Agent|BASupSrvc'
 }
+# Browsers that ask for the Windows password before showing or filling a saved password, which Windows logs as a failed
+# sign-in when it is wrong (the failed sign-ins check and the timeline).
+$Browsers = @{ 'chrome.exe' = 'Chrome'; 'msedge.exe' = 'Edge'; 'firefox.exe' = 'Firefox'; 'brave.exe' = 'Brave'; 'opera.exe' = 'Opera'; 'vivaldi.exe' = 'Vivaldi' }
 Start-Section 'Updates and recent changes'
 # The timeline: what happened in the last 14 days, for System details' Timeline view (its own message, not a row), so
 # what came just before a problem is easy to spot ("it started on Tuesday"). Updates, programs and drivers; problems
@@ -4247,7 +4250,9 @@ Invoke-Check 'Timeline' {
         Add-Event $Last.When 'Session' "Locked and unlocked $Count times that day" -Detail "The last: $($Last.What.ToLower()) at $($Last.When.ToString('t'))."
     }
     # Failed sign-ins (the security log: administrators only), by day: a few are typos, many mean guessing or an old
-    # saved password. An account locked out after too many is its own entry.
+    # saved password. A browser asking for the Windows password before it shows or fills a saved password (when Windows
+    # Hello is not set up or not working) is logged as a failed sign-in too: those are their own entry, a browser a day,
+    # and never a warning. An account locked out after too many is its own entry.
     $Denied = @(Get-WinEvent -MaxEvents 3000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 4625, 4740; StartTime = $Since14 })
     $Reasons = @{ 'C000006A' = 'wrong password'; 'C0000064' = 'no such account'; 'C0000234' = 'account locked'; 'C0000072' = 'account turned off'; 'C0000071' = 'password expired'; 'C000006D' = 'wrong user name or password' }
     $Ways = @{ 2 = 'at the screen'; 3 = 'over the network'; 7 = 'unlocking'; 8 = 'over the network'; 10 = 'Remote Desktop'; 11 = 'at the screen' }
@@ -4256,17 +4261,25 @@ Invoke-Check 'Timeline' {
         $Raw = try { [int64]$P[9].Value } catch { [int64]0 }; if (-not $Raw) { $Raw = try { [int64]$P[7].Value } catch { [int64]0 } }
         $Code = '{0:X8}' -f ($Raw -band 0xFFFFFFFFL)
         $Ip = "$($P[19].Value)"
-        @{ When = $E.TimeCreated; Account = $(if ("$($P[6].Value)" -and "$($P[6].Value)" -ne '-') { "$($P[6].Value)\$($P[5].Value)" } else { "$($P[5].Value)" })
+        $User = "$($P[5].Value)" -replace '^-$', ''; $Domain = "$($P[6].Value)" -replace '^-$', ''
+        $Program = "$($P[18].Value)"; $Program = if ($Program -and $Program -ne '-') { Split-Path $Program -Leaf } else { '' }
+        @{ When = $E.TimeCreated; Account = $(if (-not $User) { 'no account name' } elseif ($Domain) { "$Domain\$User" } else { $User }); Program = $Program
            Why = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" }); How = $Ways[[int]$P[10].Value]
            From = $(if ($Ip -and $Ip -notin '-', '127.0.0.1', '::1') { $Ip } else { '' }) }
     })
-    foreach ($G in @($Fails | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+    foreach ($G in @($Fails | Where-Object { $Browsers.ContainsKey("$($_.Program)".ToLower()) } | Group-Object { "$($_.When.ToString('yyyyMMdd'))|$("$($_.Program)".ToLower())" })) {
+        $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]
+        $Browser = $Browsers["$($Last.Program)".ToLower()]
+        Add-Event $Last.When 'Session' "Wrong Windows password typed in $Browser$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" -Row 'Failed sign-ins (7 days)' -Detail "$Browser asks for the Windows password before it shows or fills a saved password or card. Not someone signing in to Windows. If Windows Hello (face, fingerprint or PIN) usually does this, it may not have been working."
+    }
+    foreach ($G in @($Fails | Where-Object { -not $Browsers.ContainsKey("$($_.Program)".ToLower()) } | Group-Object { $_.When.ToString('yyyyMMdd') })) {
         $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]
         $Who = @($G.Group | Group-Object { $_.Account } | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name)$(if ($_.Count -gt 1) { " x$($_.Count)" })" }) -join ', '
         $How = @($G.Group | Where-Object { $_.How } | ForEach-Object { $_.How } | Select-Object -Unique) -join ', '
         $Addresses = @($G.Group | Where-Object { $_.From } | ForEach-Object { $_.From } | Select-Object -Unique | Select-Object -First 3) -join ', '
         $What = if ($G.Count -eq 1) { "Failed sign-in: $($Last.Account) ($($Last.Why))" } else { "$($G.Count) failed sign-ins that day" }
-        $Detail = @($(if ($G.Count -gt 1) { "$Who." }), $(if ($How) { "$(([string]$How).Substring(0, 1).ToUpper())$(([string]$How).Substring(1))." }), $(if ($Addresses) { "From $Addresses." }) | Where-Object { $_ }) -join ' '
+        $Programs = @($G.Group | Where-Object { $_.Program } | ForEach-Object { $_.Program } | Select-Object -Unique | Select-Object -First 3) -join ', '
+        $Detail = @($(if ($G.Count -gt 1) { "$Who." }), $(if ($How) { "$(([string]$How).Substring(0, 1).ToUpper())$(([string]$How).Substring(1))." }), $(if ($Addresses) { "From $Addresses." }), $(if ($Programs) { "By $Programs." }) | Where-Object { $_ }) -join ' '
         Add-Event $Last.When 'Session' $What $(if ($G.Count -ge 5) { 'Warning' } else { 'Info' }) 'Failed sign-ins (7 days)' $Detail.Trim()
     }
     foreach ($E in @($Denied | Where-Object Id -eq 4740)) { Add-Event $E.TimeCreated 'Session' "Account locked out: $($E.Properties[0].Value)" 'Warning' 'Failed sign-ins (7 days)' 'Too many wrong passwords in a row, so Windows blocked the account for a while.' }
@@ -4388,7 +4401,8 @@ Invoke-Check 'Timeline' {
     }
     $Sorted = @($Events | Sort-Object { $_.When } -Descending | Select-Object -First 400)
     $Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Sorted; Total = $Events.Count; Since = $Since14 })
-}Invoke-Check 'Windows Update' {
+}
+Invoke-Check 'Windows Update' {
     $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
     $Count = $Searcher.GetTotalHistoryCount()
     $History = @()
@@ -5976,7 +5990,8 @@ Invoke-Check 'Failed sign-ins (7 days)' {
         $From = if ($Ip -and $Ip -notin '-', '127.0.0.1', '::1') { $Ip } elseif ($Station -and $Station -ne '-' -and $Station -ne $env:COMPUTERNAME) { $Station } else { '' }
         [PSCustomObject]@{
             Account = if ($Domain -and $Domain -ne '-') { "$Domain\$User" } else { $User }; Time = $E.TimeCreated; From = $From
-            Reason = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" }); Type = $Types[[int]$P[10].Value]
+            Reason = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" })
+            Type = $(if ($Browsers.ContainsKey(("$($P[18].Value)" -replace '^.*\\', '').ToLower())) { "$($Browsers[("$($P[18].Value)" -replace '^.*\\', '').ToLower()]) asking for the Windows password (to show a saved password)" } else { $Types[[int]$P[10].Value] })
         }
     })
     $Locked = @($Ev | Where-Object Id -eq 4740 | ForEach-Object { "$($_.Properties[0].Value)" } | Select-Object -Unique)
