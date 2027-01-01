@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.29'
+$ScriptVersion = '2026.12.31.30'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -9228,6 +9228,32 @@ function New-DetailText([string]$Text, [string]$Color = '#1F2328', [string]$Weig
     return $T
 }
 
+# An icon font glyph as a shape filling a $Box-wide square, with its outline's middle at the square's exact middle:
+# centered by its ink, not by the font's line box, and not rounded to whole pixels (which puts a glyph with an odd
+# width half a pixel off, a whole pixel at 150%).
+$GlyphShapes = @{}
+function New-GlyphShape([int]$Code, [string]$Color, [double]$Size = 11, [double]$Box = 22) {
+    $Key = "$Code/$Size/$Box"
+    if (-not $GlyphShapes.ContainsKey($Key)) {
+        $Text = New-Object System.Windows.Media.FormattedText ([string][char]$Code, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
+            (New-Object System.Windows.Media.Typeface 'Segoe MDL2 Assets'), $Size, [System.Windows.Media.Brushes]::Black, 1.0)
+        $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
+        $Bounds = $Shape.Bounds
+        if ($Bounds.IsEmpty) { $GlyphShapes[$Key] = $null } else {
+            $Shape.Transform = New-Object System.Windows.Media.TranslateTransform ((($Box - $Bounds.Width) / 2) - $Bounds.X), ((($Box - $Bounds.Height) / 2) - $Bounds.Y)
+            $Shape.Freeze()
+            $GlyphShapes[$Key] = $Shape
+        }
+    }
+    $Path = New-Object System.Windows.Shapes.Path
+    $Path.Data = $GlyphShapes[$Key]
+    $Path.Fill = New-Brush $Color
+    $Path.Width = $Box; $Path.Height = $Box
+    $Path.SnapsToDevicePixels = $false; $Path.UseLayoutRounding = $false
+    $Path.HorizontalAlignment = 'Center'; $Path.VerticalAlignment = 'Center'
+    return $Path
+}
+
 function New-DetailIcon([string]$Level) {
     $Look = $DetailLook[$Level]
     $I = New-Object System.Windows.Controls.TextBlock
@@ -11290,9 +11316,8 @@ function Update-Timeline {
         $Chip.Tag = $C.Key
         $Line = New-Object System.Windows.Controls.StackPanel
         $Line.Orientation = 'Horizontal'
-        $Icon = New-DetailText ([string][char]$C.Glyph) $C.Accent 'Normal' 11
-        $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
-        $Icon.Margin = New-Object System.Windows.Thickness 0, 2, 7, 0
+        $Icon = New-GlyphShape $C.Glyph $C.Accent 11 14
+        $Icon.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0
         [void]$Line.Children.Add($Icon)
         [void]$Line.Children.Add((New-DetailText $C.Label $(if ($On) { '#1F2328' } else { '#374151' }) $(if ($On) { 'SemiBold' } else { 'Normal' }) 12))
         if ($null -ne $C.Count) { $Num = New-DetailText "$($C.Count)" '#6B7280' 'Normal' 12; $Num.Margin = New-Object System.Windows.Thickness 6, 0, 0, 0; [void]$Line.Children.Add($Num) }
@@ -11419,10 +11444,7 @@ function Add-TimelineDays {
             $Dot.Background = New-Brush $Look.Tint
             $Dot.BorderBrush = New-Brush '#FFFFFF'
             $Dot.BorderThickness = New-Object System.Windows.Thickness 2
-            $Glyph = New-DetailText ([string][char]$Look.Glyph) $Look.Accent 'Normal' 11
-            $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
-            $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
-            $Dot.Child = $Glyph
+            $Dot.Child = New-GlyphShape $Look.Glyph $Look.Accent 11
             [void]$Rail.Children.Add($Dot)
             [void]$Grid.Children.Add($Rail)
             # What happened, and more about it.
