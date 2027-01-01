@@ -8,10 +8,10 @@ function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [strin
     $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $Name; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail; Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = ''; Probe = $null; Usage = $Usage; Tip = ''; Action = $null })
 }
 Start-Section 'Computer and Windows'
-Add-Item 'Computer' 'Dell Inc. Latitude 7440' 'Info' '' @((New-Field 'Computer name' 'DESKTOP-7Q2M4KD'), (New-Field 'Joined to' 'Microsoft Entra ID (Contoso)'), (New-Field 'BIOS' '1.14.1 from 2025-06-10 (1.5 years ago)'))
+Add-Item 'Computer' 'Dell Inc. Latitude 7440' 'Info' '' @((New-Field 'Computer name' 'DESKTOP-7Q2M4KD'), (New-Field 'Workgroup' 'WORKGROUP'), (New-Field 'BIOS' '1.14.1 from 2025-06-10 (1.5 years ago)'))
 Add-Item 'Serial number' '5CD1234XYZ' 'Info' 'Also called the service tag. The computer maker asks for it for warranty, repairs and drivers.'
-Add-Item 'Windows' 'Microsoft Windows 11 Pro 25H2 (build 26200.7462, 64-bit)' 'Info' '' @((New-Field 'Installed' '2025-03-14 (21 months ago)'), (New-Field 'Activation' 'Activated with a digital license'))
-Add-Item 'Windows support' 'Security updates until 2027-10-12' 'OK' 'Windows 11 25H2 Home and Pro get security updates until 12 October 2027.'
+Add-Item 'Windows' 'Microsoft Windows 11 Pro 25H2 (build 26200.7462, 64-bit)' 'OK' '' @((New-Field 'Edition' 'Windows 11 Pro'), (New-Field 'Version' '25H2'), (New-Field 'Installed' '2025-03-14 (21 months ago)'), (New-Field 'Activation' 'Activated'), (New-Field 'Security updates until' '2027-10-12'))
+Add-Item 'Management' 'Managed by an organization (Microsoft Intune)' 'Info' 'A work or school organization controls some settings, which is why they cannot be changed here. Resets of policies, network or Windows Update may be undone by it, or may cut off its access: check with its IT first.' @((New-Field 'Microsoft Entra ID' 'Joined (Contoso)'), (New-Field 'Device management' 'Microsoft Intune (MariaGarcia@contoso.com)'))
 Add-Item 'Time since restart' '23 days 4 hours (since 12/8/2026 8:12 AM)' 'Warning' 'Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down: with Fast Startup on, shutting down does not fully restart Windows.'
 Start-Section 'Windows 11 compatibility'
 Add-Item 'Windows 11 requirements' 'All met' 'OK' 'Processor, memory, TPM 2.0, Secure Boot and UEFI all meet Microsoft''s requirements.'
