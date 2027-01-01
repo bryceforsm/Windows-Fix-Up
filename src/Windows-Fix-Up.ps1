@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.18'
+$ScriptVersion = '2026.12.31.19'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4096,7 +4096,7 @@ Invoke-Check 'Timeline' {
     # Each log read once, for all its kinds of events (opening a log is what takes the time).
     $System = @(Get-WinEvent -MaxEvents 8000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001, 20003; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41, 42, 86, 88, 107, 109; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $Since14 }
@@ -4116,13 +4116,40 @@ Invoke-Check 'Timeline' {
     ))
     $From = { param([string]$Provider) @($System | Where-Object { $_.ProviderName -eq $Provider }) }
 
-    # Updates. Defender's daily definition updates and Store app updates are left out.
+    # Updates. Defender's daily definition updates and Store app updates are left out. A failed update is one entry a
+    # day for each update and error, with what the error usually means.
     $Routine = 'Security Intelligence Update|Definition Update|KB2267602'
+    $UpdateErrors = @{
+        '80073D02' = 'The app was open, so it could not be replaced. Windows tries again later; closing the app lets it finish.'
+        '80070643' = 'The installer failed. For KB5034441 the recovery partition is too small; for .NET or Office, running the update again or repairing the program usually fixes it.'
+        '800F0922' = 'Not enough room in the System Reserved partition, or no connection to the update servers while it installed.'
+        '80070002' = 'Update files went missing. Repairing Windows Update (clearing its download folder) fixes it.'
+        '80070003' = 'Update files went missing. Repairing Windows Update (clearing its download folder) fixes it.'
+        '800F081F' = 'Windows files the update needs are missing or damaged. Repairing Windows files (DISM) fixes it.'
+        '800F0831' = 'Windows files the update needs are missing or damaged. Repairing Windows files (DISM) fixes it.'
+        '80073712' = 'Windows files the update needs are missing or damaged. Repairing Windows files (DISM) fixes it.'
+        '80070070' = 'Not enough free space on the drive.'
+        '80070005' = 'Access was denied: security software, or damaged permissions, blocked it.'
+        '8007000E' = 'Windows ran out of memory while installing.'
+        '80240017' = 'The update does not apply to this computer.'
+        '8024402C' = 'Could not reach the update servers (the connection, a proxy or a firewall). It tries again.'
+        '80072EE2' = 'Could not reach the update servers (the connection timed out). It tries again.'
+        '80072EFD' = 'Could not reach the update servers. It tries again.'
+        '80244022' = 'The update servers were busy. It tries again.'
+    }
+    $Failed = @{}
     foreach ($E in (& $From 'Microsoft-Windows-WindowsUpdateClient')) {
         $Title = if ($E.Id -eq 19) { "$($E.Properties[0].Value)" } else { "$($E.Properties[1].Value)" }
         if (-not $Title -or $Title -match $Routine -or $Title -match '^[0-9A-Z]{12}-') { continue }
-        if ($E.Id -eq 19) { Add-Event $E.TimeCreated 'Update' "Update installed: $Title" -Row 'Last update installed' }
-        else { Add-Event $E.TimeCreated 'Update' "Update failed: $Title" 'Warning' 'Failed updates (30 days)' ('Error 0x{0:X8}' -f ([int64]$E.Properties[0].Value -band 4294967295)) }
+        if ($E.Id -eq 19) { Add-Event $E.TimeCreated 'Update' "Update installed: $Title" -Row 'Last update installed'; continue }
+        $Code = '{0:X8}' -f ([int64]$E.Properties[0].Value -band 4294967295)
+        $Key = "$($E.TimeCreated.ToString('yyyyMMdd'))|$Code|$Title"
+        if (-not $Failed.ContainsKey($Key)) { $Failed[$Key] = @{ When = $E.TimeCreated; Code = $Code; Title = $Title; Count = 0 } }
+        $Failed[$Key].Count++; if ($E.TimeCreated -gt $Failed[$Key].When) { $Failed[$Key].When = $E.TimeCreated }
+    }
+    foreach ($F in $Failed.Values) {
+        $Mild = $F.Code -in '80073D02', '80240017', '8024402C', '80072EE2', '80072EFD', '80244022'
+        Add-Event $F.When 'Update' "Update failed: $($F.Title)$(if ($F.Count -gt 1) { " ($($F.Count) times that day)" })" $(if ($Mild) { 'Info' } else { 'Warning' }) 'Failed updates (30 days)' "Error 0x$($F.Code).$(if ($UpdateErrors[$F.Code]) { " $($UpdateErrors[$F.Code])" })"
     }
     # Programs: Windows Installer logs each install and removal; other installers leave only the day, in the list of
     # installed programs (the signed-in person's too).
@@ -4210,17 +4237,27 @@ Invoke-Check 'Timeline' {
     }
 
     # Starts, restarts, shutdowns and sleep. A restart or shutdown a program asked for (event 1074: who, and why) stands
-    # for the shutdown that follows it.
+    # for the shutdown that follows it. Each says how long Windows had been running: since it last started, sleep
+    # included (with Fast Startup on, a shutdown does not end it: only a restart does). The start can be older than 14 days.
+    $Starts = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12 } | ForEach-Object TimeCreated)
+    $UpFor = { param([datetime]$At)
+        $Began = @($Starts | Where-Object { $_ -lt $At } | Sort-Object -Descending)[0]
+        if (-not $Began) { return '' }
+        $S = $At - $Began
+        $Long = if ($S.TotalDays -ge 1) { '{0} day(s) {1} h' -f [int][Math]::Floor($S.TotalDays), $S.Hours } elseif ($S.TotalHours -ge 1) { '{0} h {1} min' -f [int][Math]::Floor($S.TotalHours), $S.Minutes } else { '{0} min' -f [Math]::Max(1, [int][Math]::Floor($S.TotalMinutes)) }
+        "Windows had been running $Long, since $($Began.ToString('t'))$(if ($Began.Date -ne $At.Date) { " on $($Began.ToString('ddd d MMM'))" })."
+    }
     $Asked = @((& $From 'User32') | ForEach-Object {
         $Who = ("$($_.Properties[0].Value)" -replace '\s*\(.*$', '' | Split-Path -Leaf)
         $Type = "$($_.Properties[4].Value)"
         $Why = "$($_.Properties[2].Value)"
-        Add-Event $_.TimeCreated 'Power' "$(if ($Type -match 'restart|neu') { 'Restart' } else { 'Shutdown' }) requested by $Who" -Detail $Why
+        $Up = & $UpFor $_.TimeCreated
+        Add-Event $_.TimeCreated 'Power' "$(if ($Type -match 'restart|neu') { 'Restart' } else { 'Shutdown' }) requested by $Who" -Detail ((@($(if ($Why) { "$($Why.TrimEnd('.'))." }), $Up) | Where-Object { $_ }) -join ' ')
         $_.TimeCreated
     })
     foreach ($E in (& $From 'Microsoft-Windows-Kernel-General')) {
         if ($E.Id -eq 12) { Add-Event $E.TimeCreated 'Power' 'Windows started' -Row 'Startup time' }
-        elseif (-not @($Asked | Where-Object { $E.TimeCreated -ge $_ -and ($E.TimeCreated - $_).TotalMinutes -lt 10 }).Count) { Add-Event $E.TimeCreated 'Power' 'Windows shut down' }
+        elseif (-not @($Asked | Where-Object { $E.TimeCreated -ge $_ -and ($E.TimeCreated - $_).TotalMinutes -lt 10 }).Count) { Add-Event $E.TimeCreated 'Power' 'Windows shut down' -Detail (& $UpFor $E.TimeCreated) }
     }
     $Sleeps = @(@((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 42 }) + @(& $From 'Microsoft-Windows-Power-Troubleshooter'))
     foreach ($G in @($Sleeps | Where-Object { $_.Id -eq 1 } | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
@@ -4379,6 +4416,124 @@ Invoke-Check 'Timeline' {
         $Nets = @($(if ($Mask -band 1) { 'work (domain)' }), $(if ($Mask -band 2) { 'private' }), $(if ($Mask -band 4) { 'public' }) | Where-Object { $_ }) -join ', '
         if ($On) { Add-Event $E.TimeCreated 'Problem' "Firewall turned back on$(if ($Nets) { " ($Nets networks)" })" -Row 'Firewall' }
         else { Add-Event $E.TimeCreated 'Problem' "Firewall turned off$(if ($Nets) { " ($Nets networks)" })" 'Warning' 'Firewall' 'Other computers on the network can reach this one more easily. Turn it back on in Windows Security unless another security program handles it.' }
+    }
+
+    # Defender not getting new virus definitions (it then misses new threats), a day at a time.
+    $Stale = @(Get-WinEvent -MaxEvents 200 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 2001, 2003, 2004; StartTime = $Since14 })
+    foreach ($G in @($Stale | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Why = if ("$($Last.Message)" -match '(?m)Error description:\s*(.+)$') { " The error: $($Matches[1].Trim().TrimEnd('.'))." } else { '' }
+        Add-Event $Last.TimeCreated 'Problem' "Defender could not update$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Warning' 'Microsoft Defender' "Without new definitions it misses new viruses.$Why Check the internet connection, then update it in Windows Security > Virus and threat protection."
+    }
+
+    # BitLocker (drive encryption): turned on or off, suspended and resumed (Windows suspends it for one restart when it
+    # updates the firmware), its keys changed, and a start that needed the recovery key.
+    $Locker = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 768, 770, 773, 774, 775, 776, 785; StartTime = $Since14 })
+    foreach ($E in $Locker) {
+        $Volume = if ("$($E.Message)" -match 'volume ([A-Z]:|\\\\\?\\[^ .]+)') { " on $($Matches[1])" } else { '' }
+        switch ($E.Id) {
+            768 { Add-Event $E.TimeCreated 'Change' "BitLocker turned on$Volume" -Row 'BitLocker' -Detail 'The drive started encrypting. Keep the recovery key somewhere safe (it is in the Microsoft account or at work, or was printed or saved).' }
+            770 { Add-Event $E.TimeCreated 'Change' "BitLocker turned off$Volume" 'Warning' 'BitLocker' 'The drive is being decrypted: anyone with the computer can read it.' }
+            773 { Add-Event $E.TimeCreated 'Change' "BitLocker suspended$Volume" 'Info' 'BitLocker' 'Windows does this for one restart when it updates the firmware or the BIOS, and it resumes by itself. If it stays suspended, resume it in Control Panel > BitLocker Drive Encryption.' }
+            774 { Add-Event $E.TimeCreated 'Change' "BitLocker resumed$Volume" -Row 'BitLocker' }
+            775 { Add-Event $E.TimeCreated 'Change' 'BitLocker key added' -Row 'BitLocker' -Detail 'A new way to unlock the drive, or a new recovery key. A new recovery key needs saving again.' }
+            776 { Add-Event $E.TimeCreated 'Change' 'BitLocker key removed' -Row 'BitLocker' }
+            785 { Add-Event $E.TimeCreated 'Problem' 'BitLocker recovery key not saved to the domain' 'Warning' 'BitLocker' 'The recovery key could not be backed up to the organization. Tell IT.' }
+        }
+    }
+    foreach ($E in @(try { Get-WinEvent -MaxEvents 50 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-BitLocker-Driver'; Id = 24652, 24654; StartTime = $Since14 } } catch { })) {
+        Add-Event $E.TimeCreated 'Problem' 'Started with the BitLocker recovery key' 'Warning' 'BitLocker' 'Windows asked for the recovery key at start. It does after a firmware, BIOS or Secure Boot change, a new drive or board, or too many wrong PINs. If nobody changed anything, find out why: it can mean someone tampered with the computer.'
+    }
+
+    # The clock: changed by hand or by a program (a wrong clock makes websites show certificate errors and sign-ins
+    # fail), corrected a lot by time sync (it drifts: often a weak motherboard battery), and time sync failing. Setting
+    # the clock from the hardware clock after sleep, and small corrections, are left out.
+    $Clock = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 1; StartTime = $Since14 })
+    foreach ($E in $Clock) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')" } } catch { }
+        if ($Data['Reason'] -eq '2') { continue }
+        $Shift = try { ([datetime]$Data['NewTime'] - [datetime]$Data['OldTime']) } catch { $null }
+        if (-not $Shift -or [Math]::Abs($Shift.TotalSeconds) -lt 60) { continue }
+        $Program = if ($Data['ProcessName']) { Split-Path $Data['ProcessName'] -Leaf } else { '' }
+        $Size = [Math]::Abs($Shift.TotalMinutes)
+        $By = if ($Size -ge 1440) { '{0:0.#} days' -f ($Size / 1440) } elseif ($Size -ge 60) { '{0} h {1} min' -f [int][Math]::Floor($Size / 60), [int][Math]::Floor($Size % 60) } else { '{0} min' -f [int][Math]::Round($Size) }
+        $Way = if ($Shift.TotalSeconds -gt 0) { 'forward' } else { 'back' }
+        if ($Program -eq 'svchost.exe') {
+            if ($Size -ge 5) { Add-Event $E.TimeCreated 'Change' "Clock corrected by time sync: $By $Way" -Row 'Clock' -Detail 'The clock had drifted that far. If it keeps happening after the computer is off, the motherboard battery may be weak.' }
+        } else {
+            Add-Event $E.TimeCreated 'Change' "Clock changed: $By $Way" $(if ($Size -ge 60) { 'Warning' } else { 'Info' }) 'Clock' "$(if ($Program) { "By $Program. " })A wrong clock makes websites show certificate errors and sign-ins fail."
+        }
+    }
+    $NoSync = @(try { Get-WinEvent -MaxEvents 200 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Time-Service'; Id = 24, 36, 47, 129, 134; StartTime = $Since14 } } catch { })
+    foreach ($G in @($NoSync | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Problem' 'Clock could not sync with the time server' $(if (@($G.Group | Where-Object { $_.Id -eq 36 }).Count) { 'Warning' } else { 'Info' }) 'Clock' "$((("$($Last.Message)" -split "`r?`n")[0]).Trim()) Check the internet connection; at work, the connection to the organization's network."
+    }
+
+    # Event logs cleared: it erases their history, which Windows does not do by itself (some programs clear their own
+    # logs, which are left out). The security log needs administrator rights to read.
+    $Cleared = @(@(Get-WinEvent -MaxEvents 50 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Eventlog'; Id = 104; StartTime = $Since14 }) +
+        @(Get-WinEvent -MaxEvents 50 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $Since14 }))
+    foreach ($E in @($Cleared | Where-Object { $_ })) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).SelectNodes('//*[local-name()="SubjectUserName" or local-name()="SubjectDomainName" or local-name()="Channel" or local-name()="Data"]')) { $N = if ($D.Name -eq 'Data') { $D.GetAttribute('Name') } else { $D.LocalName }; if ($N) { $Data[$N] = $D.InnerText } } } catch { }
+        $Log = if ($E.Id -eq 1102) { 'Security' } else { "$($Data['Channel'])" }
+        if ($Log -notin 'System', 'Application', 'Security', 'Setup', 'Windows PowerShell', 'Microsoft-Windows-PowerShell/Operational') { continue }
+        $Who = if ($Data['SubjectUserName']) { "$(if ($Data['SubjectDomainName']) { "$($Data['SubjectDomainName'])\" })$($Data['SubjectUserName'])" } else { '' }
+        Add-Event $E.TimeCreated 'Problem' "The $Log event log was cleared$(if ($Who) { " by $Who" })" 'Warning' '' 'Its history before then is gone, including what this timeline reads from it. Unless you or IT did it, someone may have been hiding what they did.'
+    }
+
+    # Accounts created or deleted, and added to or removed from Administrators or Remote Desktop Users (the security
+    # log: administrators only). A new administrator nobody expected deserves a look.
+    $Changed = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 4720, 4726, 4732, 4733; StartTime = $Since14 })
+    $SidName = @{}
+    foreach ($E in $Changed) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')" } } catch { }
+        $By = if ($Data['SubjectUserName'] -and $Data['SubjectUserName'] -notmatch '\$$') { " By $($Data['SubjectDomainName'])\$($Data['SubjectUserName'])." } else { '' }
+        $Account = if ($Data['TargetDomainName']) { "$($Data['TargetDomainName'])\$($Data['TargetUserName'])" } else { "$($Data['TargetUserName'])" }
+        switch ($E.Id) {
+            4720 { Add-Event $E.TimeCreated 'Change' "Account created: $Account" 'Warning' "User $($Data['TargetUserName'])" "A new user account on this computer.$By Check that someone you know made it." }
+            4726 { Add-Event $E.TimeCreated 'Change' "Account deleted: $Account" -Detail "$($By.Trim())" }
+            { $_ -in 4732, 4733 } {
+                $Group = "$($Data['TargetUserName'])"; $GroupSid = "$($Data['TargetSid'])"
+                if ($GroupSid -notin 'S-1-5-32-544', 'S-1-5-32-555') { break }
+                $MemberSid = "$($Data['MemberSid'])"
+                if ($MemberSid -and -not $SidName.ContainsKey($MemberSid)) { $SidName[$MemberSid] = try { ([Security.Principal.SecurityIdentifier]$MemberSid).Translate([Security.Principal.NTAccount]).Value } catch { $MemberSid } }
+                $Member = if ($Data['MemberName'] -and $Data['MemberName'] -ne '-') { ($Data['MemberName'] -split ',')[0] -replace '^CN=', '' } elseif ($MemberSid) { $SidName[$MemberSid] } else { 'an account' }
+                if ($E.Id -eq 4732) { Add-Event $E.TimeCreated 'Change' "Added to $($Group): $Member" 'Warning' "Group $Group" "$(if ($GroupSid -eq 'S-1-5-32-544') { 'It can now change anything on this computer.' } else { 'It can now sign in from another computer with Remote Desktop.' })$By Check that this was meant." }
+                else { Add-Event $E.TimeCreated 'Change' "Removed from $($Group): $Member" -Row "Group $Group" -Detail "$($By.Trim())" }
+            }
+        }
+    }
+
+    # Store apps installed or updated, and removed (their own log; Windows registers apps again at each sign-in, and
+    # frameworks many apps share come and go: both are left out). Failed installs too, a day for each app.
+    $Appx = @(Get-WinEvent -MaxEvents 3000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; Id = 400, 401; StartTime = $Since14 })
+    $Framework = 'VCLibs|UI\.Xaml|NET\.Native|WindowsAppRuntime|WinAppRuntime|Services\.Store\.Engagement|DirectX|Framework|LanguageExperiencePack|\.Resources\.|_neutral_split'
+    $AppName = { param($Package) (($Package -split '_')[0] -replace '^[^.]+\.(?=.)', '') -creplace '(?<=[a-z])(?=[A-Z])', ' ' }
+    $Apps = @(foreach ($E in $Appx) {
+        if ("$($E.Message)" -notmatch '^Deployment (Add|Remove) operation .*?Package (\S+)') { continue }
+        if ($Matches[2] -match $Framework) { continue }
+        [pscustomobject]@{ When = $E.TimeCreated; Op = $Matches[1]; Name = (& $AppName $Matches[2]); Failed = ($E.Id -eq 401); Code = $(if ("$($E.Message)" -match 'error (0x[0-9A-Fa-f]{8})') { $Matches[1] } else { '' }) }
+    })
+    foreach ($G in @($Apps | Group-Object { "$($_.When.ToString('yyyyMMdd'))|$($_.Name)|$($_.Op)|$($_.Failed)" })) {
+        $Last = @($G.Group | Sort-Object When -Descending)[0]
+        if ($Last.Failed) { if ($Last.Op -eq 'Add') { Add-Event $Last.When 'Program' "Store app failed to install: $($Last.Name)" 'Info' 'Installed programs' "$(if ($Last.Code) { "Error $($Last.Code). " })The Store tries again; if it keeps failing, reset the Microsoft Store (an option of Windows Fix-Up)." }; continue }
+        if ($Last.Op -eq 'Remove' -and @($Apps | Where-Object { $_.Name -eq $Last.Name -and $_.Op -eq 'Add' -and -not $_.Failed -and [Math]::Abs(($_.When - $Last.When).TotalMinutes) -le 10 }).Count) { continue } # (an update)
+        Add-Event $Last.When 'Program' "$(if ($Last.Op -eq 'Add') { 'Store app installed or updated' } else { 'Store app removed' }): $($Last.Name)" -Row 'Installed programs'
+    }
+
+    # Drivers that failed to install (Windows logs each driver service it adds, with a status: 0 is success).
+    foreach ($E in @((& $From 'Microsoft-Windows-UserPnp') | Where-Object { $_.Id -eq 20003 })) {
+        if ("$($E.Message)" -notmatch 'add Service (\S+) for Device Instance ID (\S+) with the following status: (-?\w+)') { continue }
+        $Status = $Matches[3]; if ($Status -eq '0') { continue }
+        Add-Event $E.TimeCreated 'Driver' "Driver failed to install: $($Matches[1])" 'Warning' 'Devices' "Status $Status, for device $($Matches[2]). The device may not work until its driver installs: try the maker's driver, or Windows Update > Optional updates."
+    }
+
+    # Group Policy (work and school computers) failing to apply: settings from the organization may be missing.
+    $Policy = @(try { Get-WinEvent -MaxEvents 200 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-GroupPolicy'; Id = 1053, 1054, 1055, 1058, 1085, 1096, 1125, 1129; StartTime = $Since14 } } catch { })
+    foreach ($G in @($Policy | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Problem' "Group Policy could not be applied$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Info' 'Group Policy' "$((("$($Last.Message)" -split "`r?`n")[0]).Trim()) Settings from the organization may be missing until it works again: usually it cannot reach the organization's network (connect to it or the VPN)."
     }
 
     # Windows upgraded to a new version (or reinstalled in place): Windows keeps the old version's details under
