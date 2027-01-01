@@ -78,6 +78,7 @@ $Events = @(
     New-Event 1 '18:02' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Then signed out at 6:30 PM.'
     New-Event 3 '21:15' 'Session' 'Signed in: CONTOSO\it-admin' 'Info' 'Signed in' 'Remotely, from 203.0.113.25 (Remote Desktop).'
     New-Event 0 '08:47' 'Change' 'Windows Fix-Up: checked for problems' 'Info' '' 'Nothing was changed'
+    New-Event 1 '17:32' 'Problem' 'Display driver reset: Intel' 'Warning' 'Display driver resets (30 days)' 'The graphics driver (igfx) stopped responding and Windows restarted it. An updated driver from the computer or graphics card maker usually helps.'
     New-Event 1 '17:32' 'Problem' 'OUTLOOK stopped responding (2 times that day)' 'Warning' 'Program crashes (7 days)' 'OUTLOOK.EXE 16.0.18129'
     New-Event 1 '11:05' 'Program' 'Installed Zoom Workplace 6.3.0' 'Info' 'Installed programs' 'Zoom Video Communications, Inc.'
     New-Event 2 '03:14' 'Update' 'Installed 2026-12 Cumulative Update for Windows 11 Version 24H2 (KB5061203)' 'Info' 'Last update installed'

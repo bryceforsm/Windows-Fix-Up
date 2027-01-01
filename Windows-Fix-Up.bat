@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.22'
+$ScriptVersion = '2026.12.31.23'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -10892,9 +10892,15 @@ function Add-TimelineDays {
         [void]$Head.Children.Add($Title)
         [void]$D.TimelineList.Children.Add($Head)
         $Items = @($Group.Group)
+        # Events in the same minute (next to each other, newest first) are joined: the time once, how many, and a bracket.
+        $Minute = @($Items | ForEach-Object { if ($_.DayOnly) { '' } else { ([datetime]$_.When).ToString('HHmm') } })
         for ($j = 0; $j -lt $Items.Count; $j++) {
             $E = $Items[$j]
             $Look = Get-TimelineLook $E
+            $Joined = [bool]$Minute[$j]
+            $First = -not ($Joined -and $j -gt 0 -and $Minute[$j - 1] -eq $Minute[$j])
+            $Last = -not ($Joined -and $j -lt $Items.Count - 1 -and $Minute[$j + 1] -eq $Minute[$j])
+            $Joined = $Joined -and -not ($First -and $Last)
             $Entry = New-Object System.Windows.Controls.Border
             $Entry.CornerRadius = New-Object System.Windows.CornerRadius 6
             $Entry.Background = [System.Windows.Media.Brushes]::Transparent
@@ -10902,10 +10908,31 @@ function Add-TimelineDays {
             foreach ($W in 78, 40) { $Col = New-Object System.Windows.Controls.ColumnDefinition; $Col.Width = New-Object System.Windows.GridLength $W; [void]$Grid.ColumnDefinitions.Add($Col) }
             [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
             # The time (none for a program whose installer records only the day).
-            $Time = New-DetailText $(if ($E.DayOnly) { '' } else { ([datetime]$E.When).ToString('t') }) '#6B7280' 'Normal' 12
+            $Time = New-DetailText $(if ($E.DayOnly -or -not $First) { '' } else { ([datetime]$E.When).ToString('t') }) '#6B7280' 'Normal' 12
             $Time.HorizontalAlignment = 'Right'
             $Time.Margin = New-Object System.Windows.Thickness 0, 5, 12, 0
             [void]$Grid.Children.Add($Time)
+            if ($Joined) {
+                $Bracket = New-Object System.Windows.Shapes.Rectangle
+                $Bracket.Width = 2
+                $Bracket.Fill = New-Brush '#8DB8E3'
+                $Bracket.HorizontalAlignment = 'Right'
+                $Bracket.Margin = New-Object System.Windows.Thickness 0, $(if ($First) { 7 } else { 0 }), 4, 0
+                if ($Last) { $Bracket.VerticalAlignment = 'Top'; $Bracket.Height = 20 - $(if ($First) { 7 } else { 0 }) }
+                [void]$Grid.Children.Add($Bracket)
+                if ($First) {
+                    $Size = 1; while ($j + $Size -lt $Items.Count -and $Minute[$j + $Size] -eq $Minute[$j]) { $Size++ }
+                    $Tag = New-Object System.Windows.Controls.Border
+                    $Tag.CornerRadius = New-Object System.Windows.CornerRadius 7
+                    $Tag.Background = New-Brush '#E8F1FB'
+                    $Tag.Padding = New-Object System.Windows.Thickness 6, 0, 6, 1
+                    $Tag.HorizontalAlignment = 'Right'; $Tag.VerticalAlignment = 'Top'
+                    $Tag.Margin = New-Object System.Windows.Thickness 0, 24, 10, 0
+                    $Tag.Child = New-DetailText "$Size at once" '#0067C0' 'Normal' 11
+                    $Tag.ToolTip = "These $Size happened in the same minute, so they may be connected: one may have caused the others."
+                    [void]$Grid.Children.Add($Tag)
+                }
+            }
             # The line through the day, and the event's circle on it.
             $Rail = New-Object System.Windows.Controls.Grid
             [System.Windows.Controls.Grid]::SetColumn($Rail, 1)
