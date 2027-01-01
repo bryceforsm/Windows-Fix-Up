@@ -70,11 +70,11 @@ function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [stri
     @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly }
 }
 $Events = @(
-    New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'Last woken by the keyboard'
-    New-Event 0 '12:53' 'Session' 'Unlocked after 48 min' 'Info' '' 'Locked since 12:05 PM.'
-    New-Event 0 '12:05' 'Session' 'Locked' 'Info' '' 'Unlocked 48 min later, at 12:53 PM.'
+    New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'The last time: asleep 7 h 20 min, woken by HID Keyboard Device.'
+    New-Event 0 '12:53' 'Session' 'Unlocked after 48 min: AzureAD\MariaGarcia' 'Info' '' 'Locked since 12:05 PM.'
+    New-Event 0 '12:05' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Unlocked 48 min later, at 12:53 PM.'
     New-Event 0 '08:41' 'Session' 'Signed in: AzureAD\MariaGarcia' 'Info' 'Signed in' 'At this computer.'
-    New-Event 1 '18:02' 'Session' 'Locked' 'Info' '' 'Then signed out at 6:30 PM.'
+    New-Event 1 '18:02' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Then signed out at 6:30 PM.'
     New-Event 3 '21:15' 'Session' 'Signed in: CONTOSO\it-admin' 'Info' 'Signed in' 'Remotely, from 203.0.113.25 (Remote Desktop).'
     New-Event 0 '08:47' 'Change' 'Windows Fix-Up: checked for problems' 'Info' '' 'Nothing was changed'
     New-Event 1 '17:32' 'Problem' 'OUTLOOK stopped responding (2 times that day)' 'Warning' 'Program crashes (7 days)' 'OUTLOOK.EXE 16.0.18129'
@@ -85,7 +85,7 @@ $Events = @(
     New-Event 4 '14:41' 'Problem' 'Display driver stopped responding and recovered' 'Warning' 'Display driver resets (30 days)' 'Intel(R) Iris(R) Xe Graphics'
     New-Event 4 '14:40' 'Driver' 'Installed driver: Intel(R) Iris(R) Xe Graphics 32.0.101.6078' 'Info' 'Devices' 'Intel Corporation'
     New-Event 3 '10:15' 'Driver' 'USB drive plugged in: SanDisk Ultra (64 GB)'
-    New-Event 5 '19:40' 'Network' 'Network disconnected 4 times that day' 'Info' 'Internet' 'From CONTOSO-Guest.'
+    New-Event 5 '19:40' 'Network' 'Network disconnected: CONTOSO-Guest' 'Info' 'Internet' 'Wi-Fi "CONTOSO-Guest" on Intel(R) Wi-Fi 6E AX211 160MHz. Why: the network is disconnected by the driver. Back after 14 s.'
     New-Event 4 '15:02' 'Problem' 'Processor slowed down for about 12 min' 'Info' 'Processor slowdowns (7 days)' 'The firmware held the processor below its normal speed, nearly always because of heat or a weak power adapter.'
     New-Event 8 '09:30' 'Change' 'Memory test: no errors' 'Info' 'Memory test' 'Windows Memory Diagnostic tested the memory and found nothing wrong.'
     New-Event 6 '22:58' 'Problem' 'Windows shut down unexpectedly' 'Warning' 'Unexpected shutdowns (30 days)' 'The power was lost or the computer stopped responding'

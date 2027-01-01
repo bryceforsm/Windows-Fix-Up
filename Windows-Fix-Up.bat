@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.15'
+$ScriptVersion = '2026.12.31.16'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4167,6 +4167,7 @@ Invoke-Check 'Timeline' {
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'Microsoft-Windows-Ntfs'; Level = 1, 2, 3; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Tcpip'; Id = 4231, 4266; StartTime = $Since14 }
     ))
     $Application = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; Id = 1033, 1034; StartTime = $Since14 }
@@ -4212,20 +4213,48 @@ Invoke-Check 'Timeline' {
     }
 
     # Problems.
+    # The usual stop codes by name, and what they most often mean.
+    $StopCodes = @{ 0x0A = 'IRQL_NOT_LESS_OR_EQUAL (usually a driver)'; 0x1A = 'MEMORY_MANAGEMENT (often failing memory)'; 0x1E = 'KMODE_EXCEPTION_NOT_HANDLED (usually a driver)'
+                    0x3B = 'SYSTEM_SERVICE_EXCEPTION (usually a driver)'; 0x50 = 'PAGE_FAULT_IN_NONPAGED_AREA (a driver or memory)'; 0x7A = 'KERNEL_DATA_INPAGE_ERROR (the drive or its cable)'
+                    0x7E = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (usually a driver)'; 0x9F = 'DRIVER_POWER_STATE_FAILURE (a driver, around sleep)'; 0xC2 = 'BAD_POOL_CALLER (a driver)'
+                    0xD1 = 'DRIVER_IRQL_NOT_LESS_OR_EQUAL (a driver)'; 0xEF = 'CRITICAL_PROCESS_DIED (damaged system files or the drive)'; 0x116 = 'VIDEO_TDR_FAILURE (the graphics driver or card)'
+                    0x119 = 'VIDEO_SCHEDULER_INTERNAL_ERROR (the graphics driver)'; 0x124 = 'WHEA_UNCORRECTABLE_ERROR (hardware: processor, memory, overheating)'; 0x133 = 'DPC_WATCHDOG_VIOLATION (a driver or the drive firmware)'
+                    0x139 = 'KERNEL_SECURITY_CHECK_FAILURE (a driver or memory)'; 0x154 = 'UNEXPECTED_STORE_EXCEPTION (the drive)'; 0x19 = 'BAD_POOL_HEADER (a driver or memory)'; 0x1000007E = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (usually a driver)' }
     foreach ($E in (& $From 'Microsoft-Windows-WER-SystemErrorReporting')) {
-        Add-Event $E.TimeCreated 'Problem' 'Blue screen' 'Problem' 'Blue screens (30 days)' $(if ($E.Message -match '(0x[0-9a-fA-F]{8})') { "Stop code $($Matches[1])" })
+        $Code = if ($E.Message -match '(0x[0-9a-fA-F]{8})') { $Matches[1] } else { '' }
+        $Known = if ($Code) { $StopCodes[[int64]$Code -band 0xFFFFFFFFL] } else { $null }
+        Add-Event $E.TimeCreated 'Problem' "Blue screen$(if ($Known) { ": $(($Known -split ' ')[0])" })" 'Problem' 'Blue screens (30 days)' $(if ($Code) { "Stop code $Code$(if ($Known) { ", $Known" })." })
     }
-    foreach ($E in @((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 41 })) { Add-Event $E.TimeCreated 'Problem' 'Unexpected shutdown' 'Warning' 'Unexpected shutdowns (30 days)' 'Windows did not shut down cleanly: a freeze, a power cut or the power button.' }
+    foreach ($E in @((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 41 })) {
+        # Its fields by name (their order differs between versions of Windows).
+        $F = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $F["$($D.Name)"] = "$($D.'#text')" } } catch { }
+        $Bug = try { [int64]$F.BugcheckCode } catch { 0 }
+        $Why = if ($Bug) { "A blue screen stopped it (stop code 0x{0:X8})." -f $Bug }
+               elseif ($F.LongPowerButtonPressDetected -eq 'true' -or ($F.PowerButtonTimestamp -and $F.PowerButtonTimestamp -ne '0')) { 'The power button was held down to turn it off.' }
+               elseif ($F.SleepInProgress -and $F.SleepInProgress -ne '0' -and $F.SleepInProgress -ne 'false') { 'It stopped while going to sleep or waking up: often a driver, or the battery or power supply.' }
+               else { 'It lost power or froze: a power cut, a loose power cable, the battery, or a freeze that needed a hard reset.' }
+        Add-Event $E.TimeCreated 'Problem' 'Unexpected shutdown' 'Warning' 'Unexpected shutdowns (30 days)' "Windows did not shut down cleanly. $Why"
+    }
     foreach ($E in (& $From 'Microsoft-Windows-WHEA-Logger')) { Add-Event $E.TimeCreated 'Problem' 'Serious hardware error' 'Problem' 'Hardware errors (30 days)' 'The processor, memory or an expansion card reported an error it could not correct.' }
     foreach ($E in @($System | Where-Object { ($_.ProviderName -eq 'disk' -and $_.Id -in 7, 51, 153) -or ($_.ProviderName -like '*Ntfs' -and $_.Id -in 55, 98, 137, 140) })) {
         $What = switch ($E.Id) { 7 { 'bad block' } 51 { 'paging error' } 153 { 'retried read or write' } 55 { 'file system damage' } 98 { 'volume needs repair' } default { "event $($E.Id)" } }
         Add-Event $E.TimeCreated 'Problem' "Disk error: $What" $(if ($E.Id -in 7, 51, 55) { 'Problem' } else { 'Warning' }) 'Disk errors (30 days)' $(if ($E.Message -match '\\Harddisk(\d+)\\') { "On disk $($Matches[1])." })
     }
-    foreach ($E in (& $From 'Display')) { Add-Event $E.TimeCreated 'Problem' 'Display driver reset' 'Warning' 'Display driver resets (30 days)' 'The graphics driver stopped responding and Windows restarted it.' }
+    foreach ($E in (& $From 'Display')) {
+        $Driver = if ("$($E.Properties[0].Value)") { "$($E.Properties[0].Value)" } elseif ($E.Message -match 'driver (\S+)') { $Matches[1] } else { '' }
+        $Maker = switch -Regex ($Driver) { '^nvlddmkm' { 'NVIDIA' } '^(amdkmdag|atikmdag|amdwddmg)' { 'AMD' } '^igfx|^iigd' { 'Intel' } default { '' } }
+        Add-Event $E.TimeCreated 'Problem' "Display driver reset$(if ($Maker) { ": $Maker" })" 'Warning' 'Display driver resets (30 days)' "The graphics driver$(if ($Driver) { " ($Driver)" }) stopped responding and Windows restarted it. An updated driver from the computer or graphics card maker usually helps."
+    }
     foreach ($Kind in @(@{ Provider = 'Application Error'; Text = 'Crashed' }, @{ Provider = 'Application Hang'; Text = 'Stopped responding' })) {
         $Ev = @($Application | Where-Object { $_.ProviderName -eq $Kind.Provider })
         foreach ($G in @($Ev | Group-Object { "$($_.Properties[0].Value)|$($_.TimeCreated.ToString('yyyyMMdd'))" })) {
-            Add-Event $G.Group[0].TimeCreated 'Problem' "$($Kind.Text): $($G.Group[0].Properties[0].Value)" 'Warning' 'Program crashes (7 days)' $(if ($G.Count -gt 1) { "$($G.Count) times that day." })
+            $P = $G.Group[0].Properties
+            $Part = if ($Kind.Provider -eq 'Application Error' -and $P.Count -gt 6) {
+                $Module = "$($P[3].Value)"; $Ex = try { '0x{0:X8}' -f ([int64]"0x$("$($P[6].Value)" -replace '^0x', '')" -band 0xFFFFFFFFL) } catch { "$($P[6].Value)" }
+                $ExText = switch ($Ex) { '0xC0000005' { ', a memory access error' } '0xC0000409' { ', a safety check in the program' } '0xC0000374' { ', damaged memory in the program' } '0xE0434352' { ', an error in a .NET program' } '0x80000003' { ', a breakpoint' } default { '' } }
+                "In $(if ($Module -and $Module -ne 'unknown') { $Module } else { 'an unknown part' }) (exception $Ex$ExText)$(if ($Module -and $Module -ne "$($P[0].Value)" -and $Module -match '\.dll$') { '; a shared part the program uses, so a repair or update of the program, or of what installed that part, may help' })."
+            } else { '' }
+            Add-Event $G.Group[0].TimeCreated 'Problem' "$($Kind.Text): $($P[0].Value)" 'Warning' 'Program crashes (7 days)' ((@($Part, $(if ($G.Count -gt 1) { "$($G.Count) times that day." })) | Where-Object { $_ }) -join ' ')
         }
     }
     foreach ($E in @((& $From 'Service Control Manager') | Where-Object { $_.Id -ne 7045 })) {
@@ -4256,12 +4285,16 @@ Invoke-Check 'Timeline' {
     $Sleeps = @(@((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 42 }) + @(& $From 'Microsoft-Windows-Power-Troubleshooter'))
     foreach ($G in @($Sleeps | Where-Object { $_.Id -eq 1 } | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
         $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
-        Add-Event $Last.TimeCreated 'Power' "Woke from sleep$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" -Row 'Waking up'
+        $Slept = try { $Last.Properties[1].Value - $Last.Properties[0].Value } catch { $null }
+        $Long = if ($Slept -and $Slept.TotalMinutes -ge 1) { if ($Slept.TotalHours -ge 1) { '{0} h {1} min' -f [int][Math]::Floor($Slept.TotalHours), $Slept.Minutes } else { '{0} min' -f [int][Math]::Floor($Slept.TotalMinutes) } } else { '' }
+        $WokeBy = "$($Last.Properties[14].Value)".Trim()
+        $WokeBy = if ($WokeBy -and $WokeBy -notmatch '^(Unknown|Wake Source:\s*Unknown)$') { $WokeBy -replace '^Device\s*-\s*', '' } else { '' }
+        Add-Event $Last.TimeCreated 'Power' "Woke from sleep$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" -Row 'Waking up' -Detail ((@($(if ($G.Count -gt 1) { 'The last time:' }), $(if ($Long) { "asleep $Long," }), $(if ($WokeBy) { "woken by $WokeBy." } else { 'woken by an unknown source.' })) | Where-Object { $_ }) -join ' ')
     }
 
     # Signing in and out (the session manager's log: who, and from where) and locking (Winlogon's log: notifications 4,
-    # lock, and 5, unlock, which each of its subscribers logs; one is used). A lock and its unlock each say how long the
-    # computer stayed locked; the lock Windows makes for a moment while signing in is left out. A day with many locks is
+    # lock, and 5, unlock, which each of its subscribers logs; one is used). A lock and its unlock name the account and say
+    # how long it stayed locked; the lock Windows makes for a moment while signing in is left out. A day with many locks is
     # one entry. Both logs are readable without administrator rights.
     $Sessions = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 23, 25; StartTime = $Since14 })
     foreach ($E in $Sessions) {
@@ -4280,34 +4313,48 @@ Invoke-Check 'Timeline' {
     $By = @($Notes | Group-Object { "$($_.Properties[1].Value)" } | Sort-Object { $_.Name -ne 'Sens' }, { - $_.Count })
     $Locks = New-Object System.Collections.Generic.List[object]
     if ($By) {
-        # A lock ends with its unlock, or without one at a sign-out, a start of Windows or the next lock.
-        $Ends = @(@($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object { @{ When = $_.TimeCreated; Why = 'signed out' } }) + @((& $From 'Microsoft-Windows-Kernel-General') | Where-Object { $_.Id -eq 12 } | ForEach-Object { @{ When = $_.TimeCreated; Why = 'Windows restarted' } }))
-        $Unended = { param($At, $Until)
-            $End = @($Ends | Where-Object { $_.When -gt $At -and (-not $Until -or $_.When -lt $Until) } | Sort-Object { $_.When })[0]
-            $Locks.Add(@{ When = $At; What = 'Locked'; Detail = $(if ($End) { "Then $($End.Why) at $($End.When.ToString('t'))$(if ($End.When.Date -ne $At.Date) { ", $($End.When.ToString('ddd d MMM'))" })." } else { 'Not unlocked since: still locked, or it was signed out or shut down.' }) })
+        # Each event carries the account whose session it is (its user ID), so a lock pairs with the same account's
+        # unlock. A lock ends with its unlock, or without one at that account's sign-out, a start of Windows or its next
+        # lock.
+        $Accounts = @{}
+        $NameOf = { param($Sid)
+            $Id = "$Sid"; if (-not $Id) { return '' }
+            if (-not $Accounts.ContainsKey($Id)) { $Accounts[$Id] = try { ([Security.Principal.SecurityIdentifier]$Id).Translate([Security.Principal.NTAccount]).Value } catch { $Id } }
+            $Accounts[$Id]
         }
-        $Locked = $null
+        $Same = { param($A, $B) -not $A -or -not $B -or ($A -split '\\')[-1] -eq ($B -split '\\')[-1] }
+        $Ends = @(@($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object { @{ When = $_.TimeCreated; Why = 'signed out'; Who = "$($_.Properties[0].Value)" } }) + @((& $From 'Microsoft-Windows-Kernel-General') | Where-Object { $_.Id -eq 12 } | ForEach-Object { @{ When = $_.TimeCreated; Why = 'Windows restarted'; Who = '' } }))
+        $Unended = { param($At, $Until, $Who)
+            $End = @($Ends | Where-Object { $_.When -gt $At -and (-not $Until -or $_.When -lt $Until) -and (& $Same $_.Who $Who) } | Sort-Object { $_.When })[0]
+            $Locks.Add(@{ When = $At; Who = $Who; What = "Locked$(if ($Who) { ": $Who" })"; Detail = $(if ($End) { "Then $($End.Why) at $($End.When.ToString('t'))$(if ($End.When.Date -ne $At.Date) { ", $($End.When.ToString('ddd d MMM'))" })." } else { 'Not unlocked since: still locked, or it was signed out or shut down.' }) })
+        }
+        $Open = @{} # account: when it was locked
         foreach ($E in @($By[0].Group | Sort-Object TimeCreated)) {
-            if ($Locked -and @($Ends | Where-Object { $_.When -gt $Locked -and $_.When -lt $E.TimeCreated }).Count) { & $Unended $Locked $E.TimeCreated; $Locked = $null }
-            if ("$($E.Properties[0].Value)" -eq '4') { if ($Locked) { & $Unended $Locked $E.TimeCreated }; $Locked = $E.TimeCreated; continue }
+            $Who = & $NameOf $E.UserId
+            $Slot = if ($Who) { $Who } else { '?' }
+            $Locked = $Open[$Slot]
+            if ($Locked -and @($Ends | Where-Object { $_.When -gt $Locked -and $_.When -lt $E.TimeCreated -and (& $Same $_.Who $Who) }).Count) { & $Unended $Locked $E.TimeCreated $Who; $Locked = $null; $Open.Remove($Slot) }
+            if ("$($E.Properties[0].Value)" -eq '4') { if ($Locked) { & $Unended $Locked $E.TimeCreated $Who }; $Open[$Slot] = $E.TimeCreated; continue }
+            $Open.Remove($Slot)
+            $Tag = if ($Who) { ": $Who" } else { '' }
             if ($Locked) {
                 $Span = $E.TimeCreated - $Locked
                 $Long = if ($Span.TotalDays -ge 1) { '{0} day(s) {1} h' -f [int][Math]::Floor($Span.TotalDays), $Span.Hours } elseif ($Span.TotalHours -ge 1) { '{0} h {1} min' -f [int][Math]::Floor($Span.TotalHours), $Span.Minutes } else { '{0} min' -f [Math]::Max(1, [int][Math]::Floor($Span.TotalMinutes)) }
                 if ($Span.TotalSeconds -ge 15) {
                     $Slept = if (@($Sleeps | Where-Object { $_.Id -eq 42 -and $_.TimeCreated -gt $Locked -and $_.TimeCreated -lt $E.TimeCreated }).Count) { ' It slept part of that time.' } else { '' }
-                    $Locks.Add(@{ When = $Locked; What = 'Locked'; Detail = "Unlocked $Long later, at $($E.TimeCreated.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($E.TimeCreated.ToString('ddd d MMM'))" }).$Slept" })
-                    $Locks.Add(@{ When = $E.TimeCreated; What = "Unlocked after $Long"; Detail = "Locked since $($Locked.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($Locked.ToString('ddd d MMM'))" }).$Slept" })
+                    $Locks.Add(@{ When = $Locked; Who = $Who; What = "Locked$Tag"; Detail = "Unlocked $Long later, at $($E.TimeCreated.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($E.TimeCreated.ToString('ddd d MMM'))" }).$Slept" })
+                    $Locks.Add(@{ When = $E.TimeCreated; Who = $Who; What = "Unlocked after $Long$Tag"; Detail = "Locked since $($Locked.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($Locked.ToString('ddd d MMM'))" }).$Slept" })
                 }
-            } else { $Locks.Add(@{ When = $E.TimeCreated; What = 'Unlocked'; Detail = '' }) }
-            $Locked = $null
+            } else { $Locks.Add(@{ When = $E.TimeCreated; Who = $Who; What = "Unlocked$Tag"; Detail = '' }) }
         }
-        if ($Locked) { & $Unended $Locked $null }
+        foreach ($Slot in @($Open.Keys)) { & $Unended $Open[$Slot] $null $(if ($Slot -ne '?') { $Slot } else { '' }) }
     }
     foreach ($G in @($Locks | Group-Object { $_.When.ToString('yyyyMMdd') })) {
         if ($G.Count -le 12) { foreach ($L in $G.Group) { Add-Event $L.When 'Session' $L.What -Detail $L.Detail }; continue }
         $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]
-        $Count = @($G.Group | Where-Object { $_.What -eq 'Locked' }).Count
-        Add-Event $Last.When 'Session' "Locked and unlocked $Count times that day" -Detail "The last: $($Last.What.ToLower()) at $($Last.When.ToString('t'))."
+        $Count = @($G.Group | Where-Object { $_.What -like 'Locked*' }).Count
+        $Whose = @($G.Group | ForEach-Object { $_.Who } | Where-Object { $_ } | Select-Object -Unique) -join ', '
+        Add-Event $Last.When 'Session' "Locked and unlocked $Count times that day$(if ($Whose) { ": $Whose" })" -Detail "The last, at $($Last.When.ToString('t')): $($Last.What)."
     }
     # Failed sign-ins (the security log: administrators only), by day: a few are typos, many mean guessing or an old
     # saved password. A browser asking for the Windows password before it shows or fills a saved password (when Windows
@@ -4427,18 +4474,70 @@ Invoke-Check 'Timeline' {
         Add-Event $E.TimeCreated 'Driver' "USB drive plugged in: $(if ($Model) { $Model } else { 'unnamed' }) ($Gb)" -Detail $(if ($G.Count -gt 1) { "$($G.Count) times that day." })
     }
 
-    # The network dropping: a disconnect not within 3 minutes of sleep, waking, a shutdown or a start (those are
-    # expected), by day.
-    $Quiet = @($System | Where-Object { ($_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $_.Id -in 42, 107, 109) -or ($_.ProviderName -eq 'Microsoft-Windows-Kernel-General') -or $_.ProviderName -eq 'Microsoft-Windows-Power-Troubleshooter' } | ForEach-Object TimeCreated)
-    $Drops = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10001; StartTime = $Since14 } |
-        Where-Object { $At = $_.TimeCreated; -not @($Quiet | Where-Object { [Math]::Abs(($_ - $At).TotalMinutes) -le 3 }).Count })
-    foreach ($G in @($Drops | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
-        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
-        $Names = @($G.Group | ForEach-Object { "$($_.Properties[0].Value)" } | Where-Object { $_ } | Select-Object -Unique)
-        $What = if ($G.Count -eq 1) { "Network disconnected$(if ($Names) { ": $($Names[0])" })" } else { "Network disconnected $($G.Count) times that day" }
-        Add-Event $Last.TimeCreated 'Network' $What $(if ($G.Count -ge 5) { 'Warning' } else { 'Info' }) 'Internet' $(if ($G.Count -gt 1 -and $Names) { "From $($Names -join ', ')." } elseif ($G.Count -ge 5) { 'It keeps dropping: restart the router, and update the network driver.' })
+    # The network dropping: a disconnect not within 3 minutes of sleep, waking, a shutdown, a start or a sign-out (those
+    # are expected). Each says which network and adapter, and why where Windows knows: the Wi-Fi log has its reason
+    # (and the network's name, SSID), a network card's driver logs its cable link going down, and the internet check
+    # (NCSI) names the adapter. Then when it came back. Up to 4 a day are listed one by one, more are one entry.
+    $Quiet = @(@($System | Where-Object { ($_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $_.Id -in 42, 107, 109) -or ($_.ProviderName -eq 'Microsoft-Windows-Kernel-General') -or $_.ProviderName -eq 'Microsoft-Windows-Power-Troubleshooter' } | ForEach-Object TimeCreated) +
+        @($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object TimeCreated))
+    $NetLog = @(Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10000, 10001; StartTime = $Since14 })
+    $Drops = @($NetLog | Where-Object { $_.Id -eq 10001 } | Where-Object { $At = $_.TimeCreated; -not @($Quiet | Where-Object { [Math]::Abs(($_ - $At).TotalMinutes) -le 3 }).Count })
+    if ($Drops) {
+        $Wlan = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8001, 8003; StartTime = $Since14 })
+        $Ncsi = @(Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NCSI/Operational'; Id = 4042; StartTime = $Since14 })
+        $Adapters = @(Get-CimInstance Win32_NetworkAdapter -Property GUID, Name, NetConnectionID, ServiceName -ErrorAction SilentlyContinue | Where-Object { $_.GUID })
+        $AdapterOf = @{}; foreach ($A in $Adapters) { $AdapterOf["$($A.GUID)".Trim('{}').ToUpper()] = $A }
+        $Services = @($Adapters | ForEach-Object { "$($_.ServiceName)" } | Where-Object { $_ } | Select-Object -Unique)
+        $Links = @(if ($Services) { Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = $Services; StartTime = $Since14 } })
+        $Kinds = @{ 6 = 'wired'; 71 = 'Wi-Fi'; 243 = 'mobile broadband'; 23 = 'VPN' }
+        $Span = { param([timespan]$S) if ($S.TotalSeconds -lt 90) { '{0} s' -f [int]$S.TotalSeconds } elseif ($S.TotalHours -lt 1) { '{0} min' -f [int][Math]::Round($S.TotalMinutes) } else { '{0} h {1} min' -f [int][Math]::Floor($S.TotalHours), $S.Minutes } }
+        $Dropped = foreach ($D in $Drops) {
+            $At = $D.TimeCreated; $Net = "$($D.Properties[0].Value)"; $Id = "$($D.Properties[2].Value)".Trim('{}').ToUpper()
+            $Near = { param($List) @($List | Where-Object { [Math]::Abs(($_.TimeCreated - $At).TotalSeconds) -le 60 } | Sort-Object { [Math]::Abs(($_.TimeCreated - $At).TotalSeconds) }) }
+            $Wifi = @(& $Near @($Wlan | Where-Object { $_.Id -eq 8003 }))[0]
+            $Link = @(& $Near @($Links | Where-Object { "$($_.Message)" -match 'link.*(disconnect|down|lost)|disconnected' }))[0]
+            $Check = @(& $Near $Ncsi)[0]
+            $Type = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles\{$Id}" -ErrorAction SilentlyContinue).NameType
+            $How = ''; $Why = ''
+            if ($Wifi) {
+                $Ssid = "$($Wifi.Properties[4].Value)"
+                $How = 'Wi-Fi ' + $(if ($Ssid) { '"' + $Ssid + '" ' } else { '' }) + 'on ' + "$($Wifi.Properties[1].Value)"
+                $Why = "$($Wifi.Properties[6].Value)".Trim().TrimEnd('.')
+            } elseif ($Link) {
+                $Card = @($Adapters | Where-Object { $_.ServiceName -eq $Link.ProviderName })[0]
+                $How = "Wired, on $(if ($Card) { "$($Card.Name)$(if ($Card.NetConnectionID) { " ($($Card.NetConnectionID))" })" } else { $Link.ProviderName })"
+                $Why = 'the cable link went down: the cable was unplugged or loose, or the router or switch restarted or dropped it'
+            } elseif ($Check) {
+                $Card = $AdapterOf["$($Check.Properties[0].Value)".Trim('{}').ToUpper()]
+                if ($Card) { $How = "On $($Card.Name)$(if ($Card.NetConnectionID) { " ($($Card.NetConnectionID))" })" }
+            }
+            if (-not $How -and $Kinds.ContainsKey([int]$Type)) { $How = "A $($Kinds[[int]$Type]) network" }
+            # When it came back: the same network connected again, or for Wi-Fi the next connection.
+            $Back = @($NetLog | Where-Object { $_.Id -eq 10000 -and $_.TimeCreated -gt $At -and "$($_.Properties[2].Value)".Trim('{}').ToUpper() -eq $Id } | Sort-Object TimeCreated)[0]
+            if (-not $Back -and $Wifi) { $Back = @($Wlan | Where-Object { $_.Id -eq 8001 -and $_.TimeCreated -gt $At } | Sort-Object TimeCreated)[0] }
+            [pscustomobject]@{ When = $At; Net = $Net; How = $How; Why = $Why; Back = $(if ($Back) { "Back after $(& $Span ($Back.TimeCreated - $At))." } else { 'It did not connect again before the next sleep, restart or now.' }) }
+        }
+        foreach ($G in @($Dropped | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+            if ($G.Count -le 4) {
+                foreach ($X in $G.Group) {
+                    Add-Event $X.When 'Network' "Network disconnected$(if ($X.Net) { ": $($X.Net)" })" -Row 'Internet' -Detail ((@($(if ($X.How) { "$($X.How)." }), $(if ($X.Why) { "Why: $($X.Why)." }), $X.Back) | Where-Object { $_ }) -join ' ')
+                }
+                continue
+            }
+            $Last = @($G.Group | Sort-Object When -Descending)[0]
+            $Nets = @($G.Group | ForEach-Object { $_.Net } | Where-Object { $_ } | Select-Object -Unique) -join ', '
+            $Whys = @($G.Group | Where-Object { $_.Why } | Group-Object Why | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name) (x$($_.Count))" }) -join '; '
+            Add-Event $Last.When 'Network' "Network disconnected $($G.Count) times that day" 'Warning' 'Internet' ((@($(if ($Nets) { "From $Nets." }), $(if ($Whys) { "Why: $Whys." }), 'It keeps dropping: restart the router, check the cable or Wi-Fi signal, and update the network driver.') | Where-Object { $_ }) -join ' ')
+        }
     }
-
+    # Running out of network ports: a program opened more connections than Windows allows at once, so new connections
+    # (web pages, apps) failed for a while, which feels like the internet stopping. By day.
+    $Ports = @($System | Where-Object { $_.ProviderName -eq 'Tcpip' -and $_.Id -in 4231, 4266 })
+    foreach ($G in @($Ports | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Which = @($G.Group | ForEach-Object { if ($_.Id -eq 4231) { 'TCP' } else { 'UDP' } } | Select-Object -Unique) -join ' and '
+        Add-Event $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Connections' 'A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If it keeps happening, a program is leaking connections: often a VPN, a game launcher, a download or torrent program, or security software.'
+    }
     # Restore points and Windows Fix-Up's runs.
     try {
         foreach ($R in @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction Stop)) {

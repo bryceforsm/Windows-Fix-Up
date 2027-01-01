@@ -3,7 +3,9 @@
     Checks the repository before a commit or a release.
 
 .DESCRIPTION
-    1. Every .ps1 file parses without errors in PowerShell 7 (when installed) and in Windows PowerShell 5.1.
+    1. Every .ps1 file parses without errors in PowerShell 7 (when installed) and in Windows PowerShell 5.1, and so
+       does each script kept as text inside one ($Name = @'...'@ where the name ends in Script, Function or Wrapper,
+       such as the System details checks): nothing parses those until they run.
     2. The scripts in src and tools are plain ASCII (Windows PowerShell reads a file without a byte order mark
        in the system code page, so any other character could change meaning).
     3. Windows-Fix-Up.bat is the build of src\Windows-Fix-Up.ps1 (tools\Build-WindowsFixUp.ps1 -Check).
@@ -23,6 +25,18 @@ if ($ParseOnly) {
         $Errors = $null
         [void][System.Management.Automation.Language.Parser]::ParseFile($File.FullName, [ref]$null, [ref]$Errors)
         foreach ($E in $Errors) { Write-Output "$($File.FullName.Substring($Root.Length + 1)):$($E.Extent.StartLineNumber): $($E.Message)" }
+        if ($Errors) { continue }
+        # Scripts kept as text: an error is reported at its line in the file.
+        $Ast = [System.Management.Automation.Language.Parser]::ParseFile($File.FullName, [ref]$null, [ref]$null)
+        $Kept = $Ast.FindAll({ param($N)
+            $N -is [System.Management.Automation.Language.AssignmentStatementAst] -and $N.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $N.Left.VariablePath.UserPath -match '(Script|Function|Wrapper)$' -and $N.Right.Expression -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $N.Right.Expression.StringConstantType -eq 'SingleQuotedHereString' }, $true)
+        foreach ($A in $Kept) {
+            $Inner = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($A.Right.Expression.Value, [ref]$null, [ref]$Inner)
+            foreach ($E in $Inner) { Write-Output "$($File.FullName.Substring($Root.Length + 1)):$($A.Right.Extent.StartLineNumber + $E.Extent.StartLineNumber): in `$$($A.Left.VariablePath.UserPath): $($E.Message)" }
+        }
     }
     exit 0
 }
