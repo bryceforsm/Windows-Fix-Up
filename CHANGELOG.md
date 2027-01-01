@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### Fixed
+
+- **Section names in System details no longer jump to a second line.** The section being read is shown in bold in the list on the left, and a name such as **Computer and Windows** used to wrap onto a second line when it turned bold. Names now keep their place, and the list is a little wider, so most fit on one line.
+
 ## 2026.12.31.3 (2026-12-31)
 
 System details now looks much more closely at security and accounts: how long Windows keeps getting security updates, failed sign-ins, Remote Desktop, shared folders, passwords and every user profile on the computer. It also explains hardware errors and crashes better, telling apart those that come from a card or from a Windows Fix-Up run. Clearing the browser cache no longer leaves extensions half working or makes the browser say it crashed.

@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.3'
+$ScriptVersion = '2026.12.31.4'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -6914,7 +6914,7 @@ function Show-SystemDetails {
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
       <!-- The sections, on the left: a click scrolls to one; the one being read is highlighted. -->
-      <Border x:Name="SectionNav" Grid.Column="0" Width="196" Margin="0,0,12,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="6,10,6,10" Visibility="Collapsed">
+      <Border x:Name="SectionNav" Grid.Column="0" Width="210" Margin="0,0,12,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="6,10,6,10" Visibility="Collapsed">
         <DockPanel>
           <TextBlock DockPanel.Dock="Top" Text="Sections" Foreground="#6B7280" FontSize="12" Margin="10,0,0,6"/>
           <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -8085,8 +8085,15 @@ function Add-SectionLink([string]$Name, $Card) {
     $Badge.Child = New-DetailText '' '#FFFFFF' 'SemiBold' 11
     [System.Windows.Controls.DockPanel]::SetDock($Badge, 'Right')
     [void]$Row.Children.Add($Badge)
+    # The name takes the room it needs in semibold, as when its section is the one being read, so highlighting it
+    # never moves it to a second line. A hidden semibold copy under it keeps that room.
     $Text = New-DetailText $Name '#374151' 'Normal' 13
-    [void]$Row.Children.Add($Text)
+    $Room = New-DetailText $Name '#374151' 'SemiBold' 13
+    $Room.Visibility = 'Hidden'
+    $Names = New-Object System.Windows.Controls.Grid
+    [void]$Names.Children.Add($Room)
+    [void]$Names.Children.Add($Text)
+    [void]$Row.Children.Add($Names)
     $Link.Child = $Row
     $Link.Resources['Text'] = $Text
     $Link.Resources['Icon'] = $Icon
