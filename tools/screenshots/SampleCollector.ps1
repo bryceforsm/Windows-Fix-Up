@@ -59,6 +59,8 @@ Add-Item 'Connections' '18 open' 'Info'
 Start-Section 'Startup and running programs'
 Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'ms-teams 4% (5 processes)' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'msedge 2% (18 processes)' '' 0.2))
 Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB (18 processes)' '' 1.0), (New-Field '' 'ms-teams 1.1 GB (5 processes)' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
+Add-Item 'Reading and writing the most' '14.2 MB/s for these 4' 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' @((New-Field '' 'MsMpEng 9.8 MB/s' '' 1.0), (New-Field '' 'SearchIndexer 2.6 MB/s' '' 0.27), (New-Field '' 'OneDrive 1.3 MB/s' '' 0.13), (New-Field '' 'msedge 0.5 MB/s (18 processes)' '' 0.05))
+Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' '' @((New-Field '' 'msedge 1.9 Mbps in, 180 Kbps out (18 processes)' '' 1.0), (New-Field '' 'ms-teams 420 Kbps in, 110 Kbps out (5 processes)' '' 0.25), (New-Field '' 'OneDrive 80 Kbps in, 20 Kbps out' '' 0.05))
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
