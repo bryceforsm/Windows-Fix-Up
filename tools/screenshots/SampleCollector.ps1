@@ -84,6 +84,10 @@ $Events = @(
     New-Event 2 '03:22' 'Power' 'Restart requested by Windows Update' 'Info' 'Startup time' 'To finish installing updates'
     New-Event 4 '14:41' 'Problem' 'Display driver stopped responding and recovered' 'Warning' 'Display driver resets (30 days)' 'Intel(R) Iris(R) Xe Graphics'
     New-Event 4 '14:40' 'Driver' 'Installed driver: Intel(R) Iris(R) Xe Graphics 32.0.101.6078' 'Info' 'Devices' 'Intel Corporation'
+    New-Event 3 '10:15' 'Driver' 'USB drive plugged in: SanDisk Ultra (64 GB)'
+    New-Event 5 '19:40' 'Network' 'Network disconnected 4 times that day' 'Info' 'Internet' 'From CONTOSO-Guest.'
+    New-Event 4 '15:02' 'Problem' 'Processor slowed down for about 12 min' 'Info' 'Processor slowdowns (7 days)' 'The firmware held the processor below its normal speed, nearly always because of heat or a weak power adapter.'
+    New-Event 8 '09:30' 'Change' 'Memory test: no errors' 'Info' 'Memory test' 'Windows Memory Diagnostic tested the memory and found nothing wrong.'
     New-Event 6 '22:58' 'Problem' 'Windows shut down unexpectedly' 'Warning' 'Unexpected shutdowns (30 days)' 'The power was lost or the computer stopped responding'
     New-Event 6 '10:20' 'Change' 'Restore point created: Installed Microsoft Teams' 'Info' 'Restore points'
     New-Event 8 '00:00' 'Program' 'Installed Adobe Acrobat (64-bit) 25.001.20432' 'Info' 'Installed programs' 'Adobe' -DayOnly

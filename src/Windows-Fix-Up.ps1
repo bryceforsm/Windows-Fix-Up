@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.12'
+$ScriptVersion = '2026.12.31.13'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1225,6 +1225,8 @@ $ThemePalette = [ordered]@{
     'F1EBFB' = 'F1EBFB', '2B2338'
     'B4236C' = 'B4236C', 'F28DB8'   # magenta (the timeline's sign-ins and locks)
     'FCE7F3' = 'FCE7F3', '3A2230'
+    '4F46E5' = '4F46E5', 'A5B4FC'   # indigo (the timeline's network)
+    'EEF2FF' = 'EEF2FF', '262A40'
     '0E7490' = '0E7490', '5FC9DE'   # teal (the timeline's drivers)
     'E6F4F7' = 'E6F4F7', '1B2E33'
 }
@@ -4059,12 +4061,26 @@ Invoke-Check 'System errors (7 days)' {
 }
 
 # ---------------------------------------------------------------------------
+# Remote access programs by name (a pattern for each), for the Remote access programs check and the timeline.
+$RemoteTools = [ordered]@{
+    'TeamViewer' = 'TeamViewer'; 'AnyDesk' = 'AnyDesk'; 'ScreenConnect' = 'ScreenConnect|ConnectWise Control'
+    'UltraViewer' = 'UltraViewer'; 'RustDesk' = 'RustDesk'; 'Splashtop' = 'Splashtop'; 'LogMeIn' = 'LogMeIn'
+    'GoTo' = '\bGoTo (Resolve|Assist|Opener)|GoToAssist'; 'RemotePC' = 'RemotePC'; 'Supremo' = 'Supremo'
+    'Zoho Assist' = 'Zoho Assist|ZohoMeeting|Zoho\.?Assist'; 'Chrome Remote Desktop' = 'Chrome Remote Desktop|remoting_host|chromoting'
+    'AeroAdmin' = 'AeroAdmin'; 'Ammyy Admin' = 'Ammyy'; 'Remote Utilities' = 'Remote Utilities|rutserv|rfusclient'
+    'VNC' = 'RealVNC|TightVNC|UltraVNC|TigerVNC|winvnc|vncserver'; 'Radmin' = '\bRadmin'; 'NoMachine' = 'NoMachine|nxservice'
+    'ISL Online' = 'ISL Light|ISL AlwaysOn'; 'BeyondTrust' = 'BeyondTrust|Bomgar'; 'SimpleHelp' = 'SimpleHelp'
+    'NetSupport' = 'NetSupport|\\client32\.exe'; 'MeshCentral' = 'MeshCentral|Mesh Agent|MeshAgent'; 'DWService' = 'DWService|DWAgent'
+    'Atera' = '\bAtera'; 'NinjaOne' = 'NinjaOne|NinjaRMM'; 'Action1' = '\bAction1\b'; 'Tactical RMM' = 'Tactical RMM|tacticalrmm'
+    'Kaseya' = 'Kaseya'; 'N-able' = '\bN-able|N-central|Take Control Agent|BASupSrvc'
+}
 Start-Section 'Updates and recent changes'
 # The timeline: what happened in the last 14 days, for System details' Timeline view (its own message, not a row), so
 # what came just before a problem is easy to spot ("it started on Tuesday"). Updates, programs and drivers; problems
 # (blue screens, unexpected shutdowns, hardware and disk errors, program crashes and freezes, services that stopped,
-# display driver resets, threats); starts, restarts, shutdowns and sleep; signing in and out and locking; restore points
-# and Windows Fix-Up's runs.
+# display driver resets, threats, overheating, the memory test and disk checks, security turned off); starts, restarts,
+# shutdowns and sleep; signing in and out, locking and failed sign-ins; Windows upgrades, new services, USB drives and
+# network drops; restore points and Windows Fix-Up's runs.
 # Crashes of one program on one day, and the times it slept on one day, are one entry each. Each entry names the row
 # with its details (Row), where a click on it goes. Newest first, at most 400 (each one costs the window time to draw).
 Invoke-Check 'Timeline' {
@@ -4079,12 +4095,13 @@ Invoke-Check 'Timeline' {
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41, 42; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41, 42, 86, 88, 107, 109; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12, 13; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'User32'; Id = 1074; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034, 7045; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'Microsoft-Windows-Ntfs'; Level = 1, 2, 3; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since14 }
     ))
@@ -4148,7 +4165,7 @@ Invoke-Check 'Timeline' {
             Add-Event $G.Group[0].TimeCreated 'Problem' "$($Kind.Text): $($G.Group[0].Properties[0].Value)" 'Warning' 'Program crashes (7 days)' $(if ($G.Count -gt 1) { "$($G.Count) times that day." })
         }
     }
-    foreach ($E in (& $From 'Service Control Manager')) {
+    foreach ($E in @((& $From 'Service Control Manager') | Where-Object { $_.Id -ne 7045 })) {
         if (-not (Test-DuringFixUp $E.TimeCreated)) { Add-Event $E.TimeCreated 'Problem' "Service stopped unexpectedly: $($E.Properties[0].Value)" 'Warning' 'Services that crashed (7 days)' }
     }
     if (Get-Command Get-MpThreatDetection -ErrorAction SilentlyContinue) {
@@ -4229,6 +4246,125 @@ Invoke-Check 'Timeline' {
         $Count = @($G.Group | Where-Object { $_.What -eq 'Locked' }).Count
         Add-Event $Last.When 'Session' "Locked and unlocked $Count times that day" -Detail "The last: $($Last.What.ToLower()) at $($Last.When.ToString('t'))."
     }
+    # Failed sign-ins (the security log: administrators only), by day: a few are typos, many mean guessing or an old
+    # saved password. An account locked out after too many is its own entry.
+    $Denied = @(Get-WinEvent -MaxEvents 3000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 4625, 4740; StartTime = $Since14 })
+    $Reasons = @{ 'C000006A' = 'wrong password'; 'C0000064' = 'no such account'; 'C0000234' = 'account locked'; 'C0000072' = 'account turned off'; 'C0000071' = 'password expired'; 'C000006D' = 'wrong user name or password' }
+    $Ways = @{ 2 = 'at the screen'; 3 = 'over the network'; 7 = 'unlocking'; 8 = 'over the network'; 10 = 'Remote Desktop'; 11 = 'at the screen' }
+    $Fails = @(foreach ($E in @($Denied | Where-Object Id -eq 4625)) {
+        $P = $E.Properties
+        $Raw = try { [int64]$P[9].Value } catch { [int64]0 }; if (-not $Raw) { $Raw = try { [int64]$P[7].Value } catch { [int64]0 } }
+        $Code = '{0:X8}' -f ($Raw -band 0xFFFFFFFFL)
+        $Ip = "$($P[19].Value)"
+        @{ When = $E.TimeCreated; Account = $(if ("$($P[6].Value)" -and "$($P[6].Value)" -ne '-') { "$($P[6].Value)\$($P[5].Value)" } else { "$($P[5].Value)" })
+           Why = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" }); How = $Ways[[int]$P[10].Value]
+           From = $(if ($Ip -and $Ip -notin '-', '127.0.0.1', '::1') { $Ip } else { '' }) }
+    })
+    foreach ($G in @($Fails | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]
+        $Who = @($G.Group | Group-Object { $_.Account } | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name)$(if ($_.Count -gt 1) { " x$($_.Count)" })" }) -join ', '
+        $How = @($G.Group | Where-Object { $_.How } | ForEach-Object { $_.How } | Select-Object -Unique) -join ', '
+        $From = @($G.Group | Where-Object { $_.From } | ForEach-Object { $_.From } | Select-Object -Unique | Select-Object -First 3) -join ', '
+        $What = if ($G.Count -eq 1) { "Failed sign-in: $($Last.Account) ($($Last.Why))" } else { "$($G.Count) failed sign-ins that day" }
+        $Detail = @($(if ($G.Count -gt 1) { "$Who. " }), $(if ($How) { "$(([string]$How).Substring(0, 1).ToUpper())$(([string]$How).Substring(1))." }), $(if ($From) { "From $From." })) -join ' '
+        Add-Event $Last.When 'Session' $What $(if ($G.Count -ge 5) { 'Warning' } else { 'Info' }) 'Failed sign-ins (7 days)' $Detail.Trim()
+    }
+    foreach ($E in @($Denied | Where-Object Id -eq 4740)) { Add-Event $E.TimeCreated 'Session' "Account locked out: $($E.Properties[0].Value)" 'Warning' 'Failed sign-ins (7 days)' 'Too many wrong passwords in a row, so Windows blocked the account for a while.' }
+
+    # More problems: the memory test, a drive warning that it will fail, overheating, the processor held back (nearly
+    # always heat), and the disk check.
+    foreach ($E in (& $From 'Microsoft-Windows-MemoryDiagnostics-Results')) {
+        if ($E.Id -eq 1202) { Add-Event $E.TimeCreated 'Problem' 'Memory test found errors' 'Problem' 'Memory test' 'Windows Memory Diagnostic found errors: a memory module is failing and needs replacing.' }
+        else { Add-Event $E.TimeCreated 'Change' 'Memory test: no errors' -Row 'Memory test' -Detail 'Windows Memory Diagnostic tested the memory and found nothing wrong.' }
+    }
+    foreach ($E in @((& $From 'disk') | Where-Object { $_.Id -eq 52 })) {
+        Add-Event $E.TimeCreated 'Problem' 'A drive warned that it is about to fail' 'Problem' 'Disk errors (30 days)' "$(if ($E.Message -match '\\Harddisk(\d+)\\') { "Disk $($Matches[1]). " })Back up your files now and replace the drive."
+    }
+    foreach ($E in @((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -in 86, 88 })) {
+        Add-Event $E.TimeCreated 'Problem' "$(if ($E.Id -eq 86) { 'Shut down' } else { 'Hibernated' }) because it overheated" 'Problem' 'Processor slowdowns (7 days)' 'It got too hot to keep running: dust in the vents, a failing fan, or a laptop on a bed or a lap.'
+    }
+    $Slow = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = $Since14 })
+    foreach ($G in @($Slow | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        # Each processor reports its own seconds: the sum divided by the processors seen is the time for each.
+        $Cpus = [Math]::Max(1, @($G.Group | ForEach-Object { "$($_.Properties[0].Value)/$($_.Properties[1].Value)" } | Select-Object -Unique).Count)
+        $Minutes = [Math]::Max(1, [Math]::Round(($G.Group | ForEach-Object { [double]$_.Properties[2].Value } | Measure-Object -Sum).Sum / $Cpus / 60))
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Problem' "Processor slowed down for about $Minutes min" $(if ($Minutes -ge 30) { 'Warning' } else { 'Info' }) 'Processor slowdowns (7 days)' 'The firmware held the processor below its normal speed, nearly always because of heat or a weak power adapter.'
+    }
+    $Checks = @(Get-WinEvent -MaxEvents 200 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Chkdsk'; StartTime = $Since14 }) +
+        @(try { Get-WinEvent -MaxEvents 50 -ErrorAction Stop -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Wininit'; Id = 1001; StartTime = $Since14 } } catch { })
+    foreach ($E in @($Checks | Where-Object { $_ })) {
+        $Text = "$($E.Message)"
+        $Drive = if ($Text -match '\bon ([A-Z]:)') { " on $($Matches[1])" } else { '' }
+        if ($Text -match 'made corrections|has made|fixed|repaired|corrected') { Add-Event $E.TimeCreated 'Problem' "Disk check fixed problems$Drive" 'Warning' 'Disk errors (30 days)' 'Check disk found and fixed damage to the file system. If it happens again, the drive may be failing.' }
+        elseif ($Text -match 'found problems|found errors|corruption|further action is required') { Add-Event $E.TimeCreated 'Problem' "Disk check found problems$Drive" 'Problem' 'Disk errors (30 days)' 'Check disk found damage it did not fix: back up your files, then run "Check and repair disks".' }
+        elseif ($Text -match 'no problems|found no|no further action') { Add-Event $E.TimeCreated 'Change' "Disk check: no problems$Drive" -Row 'Disk errors (30 days)' }
+    }
+
+    # Security turned off: Defender's real-time protection or scanning, and the firewall (each network type).
+    $Defender = @(Get-WinEvent -MaxEvents 200 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5000, 5001, 5010, 5012; StartTime = $Since14 })
+    $AnyOff = @($Defender | Where-Object { $_.Id -ne 5000 }).Count
+    foreach ($E in $Defender) {
+        switch ($E.Id) {
+            5001 { Add-Event $E.TimeCreated 'Problem' 'Defender real-time protection turned off' 'Warning' 'Microsoft Defender' 'Another antivirus may have taken over, or it was turned off by hand or by a program.' }
+            { $_ -in 5010, 5012 } { Add-Event $E.TimeCreated 'Problem' 'Defender scanning turned off' 'Warning' 'Microsoft Defender' 'Defender stopped checking files for viruses.' }
+            5000 { if ($AnyOff) { Add-Event $E.TimeCreated 'Problem' 'Defender real-time protection turned back on' -Row 'Microsoft Defender' } }
+        }
+    }
+    $Walls = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Firewall With Advanced Security/Firewall'; Id = 2003; StartTime = $Since14 })
+    foreach ($E in @($Walls | Where-Object { [int]$_.Properties[1].Value -eq 1 })) { # (setting 1: the firewall on or off)
+        $Bytes = $E.Properties[3].Value
+        $On = if ($Bytes -is [byte[]] -and $Bytes.Length) { $Bytes[0] -ne 0 } else { "$($E.Properties[4].Value)" -notmatch '^(No|0|False)$' }
+        $Mask = [int]$E.Properties[0].Value
+        $Nets = @($(if ($Mask -band 1) { 'work (domain)' }), $(if ($Mask -band 2) { 'private' }), $(if ($Mask -band 4) { 'public' }) | Where-Object { $_ }) -join ', '
+        if ($On) { Add-Event $E.TimeCreated 'Problem' "Firewall turned back on$(if ($Nets) { " ($Nets networks)" })" -Row 'Firewall' }
+        else { Add-Event $E.TimeCreated 'Problem' "Firewall turned off$(if ($Nets) { " ($Nets networks)" })" 'Warning' 'Firewall' 'Other computers on the network can reach this one more easily. Turn it back on in Windows Security unless another security program handles it.' }
+    }
+
+    # Windows upgraded to a new version (or reinstalled in place): Windows keeps the old version's details under
+    # HKLM\SYSTEM\Setup\Source OS, and its install date becomes the upgrade's.
+    $Now = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+    if ($Now.InstallDate) {
+        $Upgraded = [DateTimeOffset]::FromUnixTimeSeconds([int64]$Now.InstallDate).LocalDateTime
+        $Old = @(Get-ChildItem 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Source OS*' } | ForEach-Object { Get-ItemProperty $_.PSPath } | Sort-Object { [int64]$_.InstallDate } -Descending)[0]
+        if ($Old -and $Upgraded -gt $Since14) {
+            $Version = "$(if ($Now.DisplayVersion) { $Now.DisplayVersion } else { $Now.ReleaseId }) (build $($Now.CurrentBuild))"
+            if ("$($Old.CurrentBuild)" -eq "$($Now.CurrentBuild)") { Add-Event $Upgraded 'Update' "Windows reinstalled in place: $Version" -Row 'Windows' -Detail 'The same version again, as a repair install does.' }
+            else { Add-Event $Upgraded 'Update' "Windows upgraded to $Version" -Row 'Windows' -Detail "From $(if ($Old.DisplayVersion) { $Old.DisplayVersion } else { $Old.ReleaseId }) (build $($Old.CurrentBuild))." }
+        }
+    }
+
+    # New services (a program that runs in the background, or a driver). Malware often adds one; so do many ordinary
+    # programs. One whose file is in a user's or a temporary folder is a warning.
+    foreach ($E in @((& $From 'Service Control Manager') | Where-Object { $_.Id -eq 7045 })) {
+        $Name = "$($E.Properties[0].Value)"; $File = "$($E.Properties[1].Value)".Trim()
+        $Odd = $File -match '\\(Users|Temp|AppData|ProgramData)\\|\\Windows\\Temp\\'
+        $Driver = $File -match '\.sys"?\s*$'
+        Add-Event $E.TimeCreated $(if ($Driver) { 'Driver' } else { 'Program' }) "$(if ($Driver) { 'Driver service' } else { 'Service' }) installed: $Name" $(if ($Odd) { 'Warning' } else { 'Info' }) -Detail "$File$(if ($Odd) { ' It runs from a user or temporary folder, which ordinary programs rarely do: check that you know what it is.' })"
+    }
+
+    # USB drives plugged in (each disk Windows sees is logged; bus type 7 is USB), one entry a drive a day.
+    $Disks = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Partition/Diagnostic'; Id = 1006; StartTime = $Since14 } |
+        Where-Object { $_.Properties.Count -gt 15 -and "$($_.Properties[13].Value)" -eq '7' -and [uint64]$_.Properties[12].Value -gt 0 })
+    foreach ($G in @($Disks | Group-Object { "$($_.TimeCreated.ToString('yyyyMMdd'))|$($_.Properties[14].Value)|$($_.Properties[15].Value)" })) {
+        $E = @($G.Group | Sort-Object TimeCreated)[0]
+        $Model = ("$($E.Properties[14].Value) $($E.Properties[15].Value)" -replace '\s+', ' ').Trim()
+        $Size = [uint64]$E.Properties[12].Value
+        $Gb = if ($Size -ge 1TB) { '{0:0.#} TB' -f ($Size / 1TB) } else { '{0:0} GB' -f ($Size / 1GB) }
+        Add-Event $E.TimeCreated 'Driver' "USB drive plugged in: $(if ($Model) { $Model } else { 'unnamed' }) ($Gb)" -Detail $(if ($G.Count -gt 1) { "$($G.Count) times that day." })
+    }
+
+    # The network dropping: a disconnect not within 3 minutes of sleep, waking, a shutdown or a start (those are
+    # expected), by day.
+    $Quiet = @($System | Where-Object { ($_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $_.Id -in 42, 107, 109) -or ($_.ProviderName -eq 'Microsoft-Windows-Kernel-General') -or $_.ProviderName -eq 'Microsoft-Windows-Power-Troubleshooter' } | ForEach-Object TimeCreated)
+    $Drops = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10001; StartTime = $Since14 } |
+        Where-Object { $At = $_.TimeCreated; -not @($Quiet | Where-Object { [Math]::Abs(($_ - $At).TotalMinutes) -le 3 }).Count })
+    foreach ($G in @($Drops | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Names = @($G.Group | ForEach-Object { "$($_.Properties[0].Value)" } | Where-Object { $_ } | Select-Object -Unique)
+        $What = if ($G.Count -eq 1) { "Network disconnected$(if ($Names) { ": $($Names[0])" })" } else { "Network disconnected $($G.Count) times that day" }
+        Add-Event $Last.TimeCreated 'Network' $What $(if ($G.Count -ge 5) { 'Warning' } else { 'Info' }) 'Internet' $(if ($G.Count -gt 1 -and $Names) { "From $($Names -join ', ')." } elseif ($G.Count -ge 5) { 'It keeps dropping: restart the router, and update the network driver.' })
+    }
 
     # Restore points and Windows Fix-Up's runs.
     try {
@@ -4239,6 +4375,17 @@ Invoke-Check 'Timeline' {
     } catch { } # (administrators only)
     foreach ($Run in @($FixUpRuns | Where-Object { $_.Start -gt $Since14 })) { Add-Event $Run.Start 'Change' 'Windows Fix-Up ran' }
 
+    # A remote access program installed (as a program or a service) is a warning: scammers who call pretending to be
+    # support install one.
+    foreach ($Ev in $Events) {
+        if (-not ($Ev.Kind -eq 'Program' -and $Ev.What -match '^(Installed|Service installed)')) { continue }
+        foreach ($Tool in $RemoteTools.Keys) {
+            if ($Ev.What -notmatch $RemoteTools[$Tool]) { continue }
+            $Ev.Level = 'Warning'; $Ev.Row = 'Remote access programs'
+            $Ev.Detail = "A remote access program ($Tool): it lets someone else control this computer. If you do not know why it is here, or someone called or messaged offering help, see Remote access programs."
+            break
+        }
+    }
     $Sorted = @($Events | Sort-Object { $_.When } -Descending | Select-Object -First 400)
     $Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Sorted; Total = $Events.Count; Since = $Since14 })
 }Invoke-Check 'Windows Update' {
@@ -5991,18 +6138,7 @@ Invoke-Check 'Secure Boot and TPM' {
 # they can stay behind afterwards. Installed programs, services and running programs are matched by name. Quick Assist
 # and Remote Desktop are part of Windows and only work while someone lets them in, so they are not listed.
 Invoke-Check 'Remote access programs' {
-    $Known = [ordered]@{
-        'TeamViewer' = 'TeamViewer'; 'AnyDesk' = 'AnyDesk'; 'ScreenConnect' = 'ScreenConnect|ConnectWise Control'
-        'UltraViewer' = 'UltraViewer'; 'RustDesk' = 'RustDesk'; 'Splashtop' = 'Splashtop'; 'LogMeIn' = 'LogMeIn'
-        'GoTo' = '\bGoTo (Resolve|Assist|Opener)|GoToAssist'; 'RemotePC' = 'RemotePC'; 'Supremo' = 'Supremo'
-        'Zoho Assist' = 'Zoho Assist|ZohoMeeting|Zoho\.?Assist'; 'Chrome Remote Desktop' = 'Chrome Remote Desktop|remoting_host|chromoting'
-        'AeroAdmin' = 'AeroAdmin'; 'Ammyy Admin' = 'Ammyy'; 'Remote Utilities' = 'Remote Utilities|rutserv|rfusclient'
-        'VNC' = 'RealVNC|TightVNC|UltraVNC|TigerVNC|winvnc|vncserver'; 'Radmin' = '\bRadmin'; 'NoMachine' = 'NoMachine|nxservice'
-        'ISL Online' = 'ISL Light|ISL AlwaysOn'; 'BeyondTrust' = 'BeyondTrust|Bomgar'; 'SimpleHelp' = 'SimpleHelp'
-        'NetSupport' = 'NetSupport|\\client32\.exe'; 'MeshCentral' = 'MeshCentral|Mesh Agent|MeshAgent'; 'DWService' = 'DWService|DWAgent'
-        'Atera' = '\bAtera'; 'NinjaOne' = 'NinjaOne|NinjaRMM'; 'Action1' = '\bAction1\b'; 'Tactical RMM' = 'Tactical RMM|tacticalrmm'
-        'Kaseya' = 'Kaseya'; 'N-able' = '\bN-able|N-central|Take Control Agent|BASupSrvc'
-    }
+    $Known = $RemoteTools
     $Uninstall = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') +
         @(if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall" })
     $Installed = @(foreach ($K in $Uninstall) { Get-ChildItem -LiteralPath $K -ErrorAction SilentlyContinue | ForEach-Object { $I = Get-ItemProperty -LiteralPath $_.PSPath; if ($I.DisplayName) { [pscustomobject]@{ Text = "$($I.DisplayName)"; Path = "$($I.InstallLocation)".Trim('"').TrimEnd('\') } } } })
@@ -7229,7 +7365,7 @@ function Show-SystemDetails {
                 <RadioButton x:Name="ViewDetails" GroupName="DetailView" IsChecked="True" Style="{StaticResource ViewTab}" ToolTip="Everything about the computer, by section">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
-                <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, drivers, problems, restarts, sign-ins and locks, and repairs">
+                <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, devices, problems, restarts, sign-ins and locks, the network, and checks and repairs">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
                     <Border x:Name="TimelineBadge" Background="#B42318" CornerRadius="8" Padding="6,0,6,1" Margin="7,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock x:Name="TimelineBadgeText" Foreground="#FFFFFF" FontSize="11" FontWeight="SemiBold"/></Border>
                   </StackPanel>
@@ -9823,10 +9959,11 @@ $TimelineKinds = [ordered]@{
     Problem = @{ Label = 'Problems'; Glyph = 0xE7BA; Accent = '#B54708'; Tint = '#FEF0C7' }
     Update  = @{ Label = 'Updates'; Glyph = 0xE895; Accent = '#0067C0'; Tint = '#E8F1FB' }
     Program = @{ Label = 'Programs'; Glyph = 0xE71D; Accent = '#6E3FC4'; Tint = '#F1EBFB' }
-    Driver  = @{ Label = 'Drivers'; Glyph = 0xE772; Accent = '#0E7490'; Tint = '#E6F4F7' }
+    Driver  = @{ Label = 'Devices and drivers'; Glyph = 0xE772; Accent = '#0E7490'; Tint = '#E6F4F7' }
     Power   = @{ Label = 'Starts and sleep'; Glyph = 0xE7E8; Accent = '#4B5563'; Tint = '#F1F2F4' }
     Session = @{ Label = 'Sign-ins and locks'; Glyph = 0xE72E; Accent = '#B4236C'; Tint = '#FCE7F3' }
-    Change  = @{ Label = 'Repairs and restore points'; Glyph = 0xE90F; Accent = '#107C10'; Tint = '#E7F4E7' }
+    Network = @{ Label = 'Network'; Glyph = 0xE701; Accent = '#4F46E5'; Tint = '#EEF2FF' }
+    Change  = @{ Label = 'Checks and repairs'; Glyph = 0xE90F; Accent = '#107C10'; Tint = '#E7F4E7' }
 }
 $TimelinePage = 150 # events drawn at a time (each costs the window time); "Show more" adds as many again
 
@@ -9890,7 +10027,7 @@ function Update-Timeline {
     $Bad = @($All | Where-Object { $_.Level -in 'Problem', 'Warning' }).Count
     $Parts = @(
         if ($Bad) { "$Bad problem(s) and warning(s)" }
-        foreach ($K in 'Update', 'Program', 'Driver') { $N = @($All | Where-Object { $_.Kind -eq $K -and $_.Level -notin 'Problem', 'Warning' }).Count; if ($N) { "$N $($K.ToLower())$(if ($N -ne 1) { 's' })" } }
+        foreach ($K in 'Update', 'Program') { $N = @($All | Where-Object { $_.Kind -eq $K -and $_.Level -notin 'Problem', 'Warning' }).Count; if ($N) { "$N $($K.ToLower())$(if ($N -ne 1) { 's' })" } }
     )
     $D.TimelineSummary.Text = if (-not $All) { 'Nothing was logged in the last 14 days.' } else {
         "$($All.Count) events in the last 14 days$(if ($Parts) { ': ' + ($Parts -join ', ') })." + $(if ($Data.Total -gt $All.Count) { " The newest $($All.Count) of $($Data.Total) are shown." } else { '' })
