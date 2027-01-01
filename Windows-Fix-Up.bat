@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.19'
+$ScriptVersion = '2026.12.31.20'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -7872,14 +7872,16 @@ function Show-SystemDetails {
     $script:Det.ViewTimeline.Add_Checked({ Show-DetailView 'Timeline' })
     $script:Det.TimelineScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     # The list of sections is wider by its scroll bar while it has one, so the names keep the room they have without it
-    # (a name that fits on one line does not wrap because the scroll bar took some of its width).
+    # (a name that fits on one line does not wrap because the scroll bar took some of its width). It only widens until
+    # the window changes size or the details are collected again: the wider list can fit without its scroll bar, and
+    # narrowing again would bring the bar back, over and over, freezing the window.
     # A short window: compact tiles, and Worth a look in a smaller scroll area of its own.
-    $Details.Add_SizeChanged({ Update-DetailTopFit })
+    $Details.Add_SizeChanged({ $script:Det.SectionNav.Width = 210; Update-DetailTopFit })
     $script:Det.DetailsTop.Add_SizeChanged({ Update-DetailTopFit })
     $Details.Add_Closing({ Save-DetailWindowSize $this })
     $script:Det.SectionScroll.Add_ScrollChanged({
         $Width = 210 + [Math]::Max([double]0, [Math]::Round($this.ActualWidth - $this.ViewportWidth))
-        if ($script:Det.SectionNav.Width -ne $Width) { $script:Det.SectionNav.Width = $Width }
+        if ($Width -gt $script:Det.SectionNav.Width) { $script:Det.SectionNav.Width = $Width }
     })
     $script:Det.Poll = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.Poll.Interval = [TimeSpan]::FromMilliseconds(150)
@@ -7916,14 +7918,14 @@ function Show-SystemDetails {
     Initialize-GlanceTiles
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
     $Details.Add_Closed({ Stop-DetailCollection; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
+    # The collection starts once the window has drawn itself: starting it takes a moment, and the window would stay blank.
+    $Details.Add_ContentRendered({ Start-DetailCollection })
     if ($DetailsOnly -and -not $Window.IsVisible) {
         # -Details: this is the only window, and closing it ends Windows Fix-Up.
-        $Details.Add_ContentRendered({ Start-DetailCollection })
         [void]$Details.ShowDialog()
         return
     }
     $Details.Show()
-    Start-DetailCollection
 }
 
 # The collector with the functions it borrows from this script put in front.
@@ -8384,11 +8386,11 @@ function Set-DetailRowText($Row, $New) {
         if ($Line -isnot [System.Windows.Controls.Border] -or $Line.Child -isnot [System.Windows.Controls.Grid]) { return $null }
         $Kids = @($Line.Child.Children)
         $Box = @($Kids | Where-Object { $_ -is [System.Windows.Controls.TextBox] })
-        $Button = @($Kids | Where-Object { $_ -is [System.Windows.Controls.Button] -and $_.Tag -is [hashtable] })
+        $State = $Line.Tag # (what its copy button copies: see New-FieldRow)
         $Label = @($Kids | Where-Object { $_ -is [System.Windows.Controls.TextBlock] })
-        if ($Box.Count -ne 1 -or $Button.Count -ne 1 -or $Label.Count -ne [int]$WithLabel -or $Box[0].Text -cne "$($Field.Value)") { return $null }
+        if ($Box.Count -ne 1 -or $State -isnot [hashtable] -or -not $State.ContainsKey('Copied') -or $Label.Count -ne [int]$WithLabel -or $Box[0].Text -cne "$($Field.Value)") { return $null }
         if ($WithLabel -and $Label[0].Text -cne "$($Field.Label)") { return $null }
-        @{ Line = $Line; Box = $Box[0]; Button = $Button[0]; Label = $(if ($WithLabel) { $Label[0] }) }
+        @{ Line = $Line; Box = $Box[0]; State = $State; Label = $(if ($WithLabel) { $Label[0] }) }
     }
     $Right = @($Row.Children | Where-Object { [System.Windows.Controls.Grid]::GetColumn($_) -eq 2 -and $_ -is [System.Windows.Controls.StackPanel] })
     if ($Right.Count -ne 1) { return $false }
@@ -8418,7 +8420,7 @@ function Set-DetailRowText($Row, $New) {
     # line costs little. A labeled line keeps its place in the label column and gets the new text.
     $SetLine = {
         param($P, $Label, $Value, $Tip, [string]$Color = '#1F2328', [double]$Share = -1)
-        if (-not $P.Label -and ($P.Box.Text -cne $Value -or [double]$P.Button.Tag.Share -ne $Share)) {
+        if (-not $P.Label -and ($P.Box.Text -cne $Value -or [double]$P.State.Share -ne $Share)) {
             $Panel = $P.Line.Parent
             $Index = $Panel.Children.IndexOf($P.Line)
             $Line = New-FieldRow '' $Value $Color 13 -NoLabel -Tip $Tip -Share $Share
@@ -8428,8 +8430,8 @@ function Set-DetailRowText($Row, $New) {
             return
         }
         if ($P.Box.Text -cne $Value) { $P.Box.Text = $Value }
-        $P.Button.Tag.Value = $Value # what its copy button copies
-        if ($P.Label -and $P.Label.Text -cne $Label) { $P.Label.Text = $Label; $P.Button.ToolTip = "Copy $Label" }
+        $P.State.Value = $Value # what its copy button copies
+        if ($P.Label -and $P.Label.Text -cne $Label) { $P.Label.Text = $Label; $P.State.Tip = "Copy $Label"; if ($P.State.Icon -and -not $P.State.Copied) { $P.State.Icon.ToolTip = $P.State.Tip } }
         if ("$($P.Line.ToolTip)" -cne $Tip) { $P.Line.ToolTip = $(if ($Tip) { $Tip } else { $null }) }
     }
     $ValueColor = if ($New.Level -in 'Problem', 'Warning') { $DetailLook[$New.Level].Color } else { '#1F2328' }
@@ -8482,6 +8484,7 @@ function Start-DetailCollection {
     $script:Det.SectionsPanel.Children.Clear()
     $script:Det.SectionLinks.Children.Clear()
     $script:Det.SectionNav.Visibility = 'Collapsed'
+    $script:Det.SectionNav.Width = 210
     $script:Det.CurrentLink = $null
     $script:Det.AttentionList.Children.Clear()
     $script:Det.AttentionPanel.Visibility = 'Collapsed'
@@ -8593,9 +8596,16 @@ function Complete-DetailOrder {
     Update-AttentionList
 }
 
+# Rows are made for about 40 ms at a time, then the window draws and answers the mouse before the next ones: rows
+# come in bursts (a check can send dozens at once), and making them all at once froze the window for up to a second.
+# While more wait, it comes back after 15 ms, not the usual 150.
 function Receive-DetailItem {
     $Msg = $null
-    while ($script:Det.Queue.TryDequeue([ref]$Msg)) {
+    $Budget = [System.Diagnostics.Stopwatch]::StartNew()
+    $More = $false
+    while ($true) {
+        if ($Budget.ElapsedMilliseconds -ge 40) { $More = -not $script:Det.Queue.IsEmpty; break }
+        if (-not $script:Det.Queue.TryDequeue([ref]$Msg)) { break }
         $Where = if ($script:Det.Target) { " on $($script:Det.Computer)" } else { '' }
         if ($Msg.Kind -eq 'Section') { if ($script:Det.Workers -eq 1) { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." } }
         elseif ($Msg.Kind -eq 'Item') {
@@ -8637,6 +8647,8 @@ function Receive-DetailItem {
             }
         }
     }
+    $Wait = [TimeSpan]::FromMilliseconds($(if ($More) { 15 } else { 150 }))
+    if ($script:Det.Poll.Interval -ne $Wait) { $script:Det.Poll.Interval = $Wait }
 }
 
 function New-DetailText([string]$Text, [string]$Color = '#1F2328', [string]$Weight = 'Normal', [double]$Size = 13) {
@@ -10046,10 +10058,13 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
         $TextColumn.MinWidth = 190
         [void]$Grid.ColumnDefinitions.Add($TextColumn)
     }
-    [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
-    $IconColumn = New-Object System.Windows.Controls.ColumnDefinition
-    $IconColumn.Width = [System.Windows.GridLength]::Auto
+    [void]$Grid.ColumnDefinitions.Add([System.Windows.Controls.ColumnDefinition]::new())
+    # Room for the copy button (24 wide and its margins, see CopyIcon), which is made the first time the mouse is over
+    # the line (Get-FieldCopyButton): a window has hundreds of lines, and each button costs it time as it is made.
+    $IconColumn = [System.Windows.Controls.ColumnDefinition]::new()
+    $IconColumn.Width = [System.Windows.GridLength]::new(32)
     [void]$Grid.ColumnDefinitions.Add($IconColumn)
+    $Grid.MinHeight = 18 # (the button's height, so the line does not grow when it comes)
     $Text = New-SelectableText $Value $Color $Size
     [System.Windows.Controls.Grid]::SetColumn($Text, $Column)
     [void]$Grid.Children.Add($Text)
@@ -10072,27 +10087,36 @@ function New-FieldRow([string]$Label, [string]$Value, [string]$Color = '#1F2328'
         [System.Windows.Controls.Grid]::SetColumn($Bar, $Column)
         [void]$Grid.Children.Add($Bar)
     }
-    $Icon = New-Object System.Windows.Controls.Button
+    $Line.Child = $Grid
+    # What the copy button copies and shows, kept on the line (the button, once made, has the same table as its Tag).
+    $Line.Tag = @{ Value = $(if ($Copy) { $Copy } else { $Value }); Tip = $(if ($CopyTip) { $CopyTip } elseif ($Label) { "Copy $Label" } else { 'Copy' })
+                   Share = $Share; Copied = $false; Line = $Line; Grid = $Grid; Column = $Column + 1; Icon = $null; Glyph = $null }
+    if ($Tip) { $Line.ToolTip = $Tip } # a program's file; the copy button keeps its own
+    $Line.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA'; (Get-FieldCopyButton $this.Tag).Opacity = 1 })
+    $Line.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent; $State = $this.Tag; if ($State.Icon -and -not $State.Copied) { $State.Icon.Opacity = 0 } })
+    return $Line
+}
+# A field line's copy button, made the first time it is needed.
+function Get-FieldCopyButton($State) {
+    if ($State.Icon) { return $State.Icon }
+    $Icon = [System.Windows.Controls.Button]::new()
     $Icon.Style = $Window.FindResource('CopyIcon')
-    $Glyph = New-Object System.Windows.Controls.TextBlock
-    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph = [System.Windows.Controls.TextBlock]::new()
+    if (-not $script:IconFont) { $script:IconFont = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets') }
+    $Glyph.FontFamily = $script:IconFont
     $Glyph.FontSize = 12
     $Glyph.Text = [string][char]0xE8C8 # Copy
     $Icon.Content = $Glyph
-    $Icon.ToolTip = if ($CopyTip) { $CopyTip } elseif ($Label) { "Copy $Label" } else { 'Copy' }
+    $Icon.ToolTip = $State.Tip
     $Icon.Opacity = 0
     $Icon.VerticalAlignment = 'Top'
-    $Icon.Margin = New-Object System.Windows.Thickness 6, -1, 2, -1
-    $Icon.Tag = @{ Value = $(if ($Copy) { $Copy } else { $Value }); Glyph = $Glyph; Line = $Line; Copied = $false; Share = $Share; Tip = $Icon.ToolTip }
+    $Icon.Margin = [System.Windows.Thickness]::new(6, -1, 2, -1)
+    $Icon.Tag = $State
     $Icon.Add_Click({ Copy-FieldValue $this })
-    [System.Windows.Controls.Grid]::SetColumn($Icon, $Column + 1)
-    [void]$Grid.Children.Add($Icon)
-    $Line.Child = $Grid
-    $Line.Tag = $Icon
-    if ($Tip) { $Line.ToolTip = $Tip } # a program's file; the copy button keeps its own
-    $Line.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA'; $this.Tag.Opacity = 1 })
-    $Line.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent; if (-not $this.Tag.Tag.Copied) { $this.Tag.Opacity = 0 } })
-    return $Line
+    [System.Windows.Controls.Grid]::SetColumn($Icon, $State.Column)
+    [void]$State.Grid.Children.Add($Icon)
+    $State.Icon = $Icon; $State.Glyph = $Glyph
+    return $Icon
 }
 
 # The fields of a row, one per line. -Section: the labels line up with those of the other rows of the section
@@ -10541,6 +10565,7 @@ function Update-TimelineBadge {
 # shown, and again when the kind, the day or the words in Find change.
 function Update-Timeline {
     $D = $script:Det
+    if ($D) { $D.TimelineWork = $null; if ($D.TimelineTimer) { $D.TimelineTimer.Stop() } } # (days still to draw from before)
     if (-not $D -or $D.View -ne 'Timeline') { return }
     $D.TimelineStrip.Children.Clear(); $D.TimelineStrip.ColumnDefinitions.Clear()
     $D.TimelineFilters.Children.Clear(); $D.TimelineList.Children.Clear()
@@ -10677,7 +10702,21 @@ function Update-Timeline {
     }
     $Limit = if ($D.TimelineLimit) { $D.TimelineLimit } else { $TimelinePage }
     $Page = @($Shown | Select-Object -First $Limit)
-    foreach ($Group in @($Page | Group-Object { ([datetime]$_.When).Date.ToString('yyyyMMdd') } | Sort-Object Name -Descending)) {
+    # The days are drawn a few at a time (Add-TimelineDays): drawing 150 events at once froze the window for half a second.
+    $D.TimelineWork = @{ Days = [System.Collections.Queue]::new([object[]]@($Page | Group-Object { ([datetime]$_.When).Date.ToString('yyyyMMdd') } | Sort-Object Name -Descending)); Shown = $Shown; Page = $Page; Today = $Today }
+    Add-TimelineDays
+}
+
+# Draws the timeline's days, newest first, for about 50 ms, then lets the window draw and answer before the next ones;
+# the last adds "Show more" when there is more.
+function Add-TimelineDays {
+    $D = $script:Det
+    $Work = $D.TimelineWork
+    if (-not $Work) { return }
+    $Shown = $Work.Shown; $Page = $Work.Page; $Today = $Work.Today
+    $Budget = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($Work.Days.Count -and $Budget.ElapsedMilliseconds -lt 50) {
+        $Group = $Work.Days.Dequeue()
         $Day = ([datetime]$Group.Group[0].When).Date
         $Head = New-Object System.Windows.Controls.DockPanel
         $Head.Margin = New-Object System.Windows.Thickness 0, 14, 0, 6
@@ -10754,6 +10793,16 @@ function Update-Timeline {
             [void]$D.TimelineList.Children.Add($Entry)
         }
     }
+    if ($Work.Days.Count) {
+        if (-not $D.TimelineTimer) {
+            $D.TimelineTimer = New-Object System.Windows.Threading.DispatcherTimer
+            $D.TimelineTimer.Interval = [TimeSpan]::FromMilliseconds(1)
+            $D.TimelineTimer.Add_Tick({ $this.Stop(); Add-TimelineDays })
+        }
+        $D.TimelineTimer.Start()
+        return
+    }
+    $D.TimelineWork = $null
     if ($Shown.Count -gt $Page.Count) {
         $Next = New-Object System.Windows.Controls.Button
         $Next.Content = "Show $([Math]::Min($TimelinePage, $Shown.Count - $Page.Count)) more ($($Shown.Count - $Page.Count) left)"
