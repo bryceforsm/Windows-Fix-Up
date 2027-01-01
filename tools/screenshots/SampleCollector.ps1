@@ -1,0 +1,65 @@
+$Queue = $args[0]
+# Part of tools\screenshots\New-Screenshots.ps1. Stands in for the System details collector in the screenshot
+# copy: generic sample rows (Contoso, documentation IP addresses), none of them read from this computer.
+$script:Section = ''
+function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(@{ Kind = 'Section'; Section = $Name }) }
+function New-Field([string]$Label, [string]$Value, [string]$Tip = '', [double]$Share = -1) { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip) { $F.Tip = $Tip }; if ($Share -ge 0) { $F.Share = $Share }; $F } }
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, $Usage = $null) {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $Name; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail; Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = ''; Probe = $null; Usage = $Usage; Tip = ''; Action = $null })
+}
+Start-Section 'Computer and Windows'
+Add-Item 'Computer' 'Dell Inc. Latitude 7440' 'Info' '' @((New-Field 'Computer name' 'DESKTOP-7Q2M4KD'), (New-Field 'Joined to' 'Microsoft Entra ID (Contoso)'), (New-Field 'BIOS' '1.14.1 from 2025-06-10 (1.5 years ago)'))
+Add-Item 'Serial number' '5CD1234XYZ' 'Info' 'Also called the service tag. The computer maker asks for it for warranty, repairs and drivers.'
+Add-Item 'Windows' 'Microsoft Windows 11 Pro 25H2 (build 26200.7462, 64-bit)' 'Info' '' @((New-Field 'Installed' '2025-03-14 (21 months ago)'), (New-Field 'Activation' 'Activated with a digital license'))
+Add-Item 'Windows support' 'Security updates until 2027-10-12' 'OK' 'Windows 11 25H2 Home and Pro get security updates until 12 October 2027.'
+Add-Item 'Time since restart' '23 days 4 hours (since 12/8/2026 8:12 AM)' 'Warning' 'Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down: with Fast Startup on, shutting down does not fully restart Windows.'
+Start-Section 'Windows 11 compatibility'
+Add-Item 'Windows 11 requirements' 'All met' 'OK' 'Processor, memory, TPM 2.0, Secure Boot and UEFI all meet Microsoft''s requirements.'
+Start-Section 'Processor and memory'
+Add-Item 'Processor' '13th Gen Intel(R) Core(TM) i7-1365U' 'Info' '' @((New-Field 'Cores' '10'), (New-Field 'Threads' '12'), (New-Field 'Base speed' '1.80 GHz'), (New-Field 'Virtualization' 'On'))
+Add-Item 'Memory (RAM)' '16.0 GB' 'OK' '48% in use, 8.3 GB free.' @((New-Field 'Slots used' '2 of 2'), (New-Field 'DIMM A' '8.0 GB, DDR5, 5200 MT/s'), (New-Field 'DIMM B' '8.0 GB, DDR5, 5200 MT/s'))
+Start-Section 'Power and sleep'
+Add-Item 'Battery' '81% of its original capacity' 'OK' '' @((New-Field 'Charged' '64%, plugged in'), (New-Field 'Charge cycles' '212'))
+Add-Item 'Screen and sleep' 'Screen off after 10 minutes, sleeps after 30 minutes (plugged in)' 'Info'
+Start-Section 'Drives'
+Add-Item 'Drive C: (Windows)' '61.2 GB free of 475.8 GB (13%)' 'Warning' 'Getting full. "Clean up junk files" and "Remove old Windows upgrade folders" can free space.' @((New-Field 'File system' 'NTFS')) -Usage @{ Size = 475.8GB; Free = 61.2GB }
+$Map = @{ Size = 476.9GB; Parts = @(
+    @{ Kind = 'System'; Title = 'EFI system'; Size = 260MB }
+    @{ Kind = 'System'; Title = 'Reserved'; Size = 16MB }
+    @{ Kind = 'Data'; Title = 'C:'; Label = 'Windows'; Size = 475.8GB; Free = 61.2GB; FileSystem = 'NTFS' }
+    @{ Kind = 'Recovery'; Title = 'Recovery'; Size = 990MB }) }
+Add-Item 'Disk 0 partitions' 'Samsung PM9A1 NVMe 512GB, 476.9 GB, GPT' 'Info' '' @((New-Field 'EFI system' '260 MB'), (New-Field 'C:' 'Windows, NTFS, 475.8 GB, 61.2 GB free'), (New-Field 'Recovery' '990 MB')) -Map $Map
+Add-Item 'Disk health' 'Samsung PM9A1 NVMe 512GB: healthy, 4% worn' 'OK'
+Start-Section 'Crashes and stability'
+Add-Item 'Blue screens (30 days)' 'None' 'OK'
+Add-Item 'Program crashes (7 days)' 'Photos.exe x3, OneDrive.exe x1' 'Warning' 'A program that crashes again and again may need an update or a reinstall.' @((New-Field 'Photos.exe' 'C:\Program Files\WindowsApps\Microsoft.Windows.Photos\Photos.exe'))
+Add-Item 'Hardware errors (30 days)' 'None' 'OK'
+Start-Section 'Updates and recent changes'
+Add-Item 'Last update installed' '2026-12-09 (22 days ago)' 'OK' '' @((New-Field '2026-12-09' '2026-12 Cumulative Update for Windows 11 Version 25H2'))
+Add-Item 'Failed updates (30 days)' 'None' 'OK'
+Start-Section 'Devices and drivers'
+Add-Item 'Devices with a problem' 'None' 'OK'
+Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%' 'OK'
+Add-Item 'Printers' 'Default: HP LaserJet Pro M404 (ready)' 'OK'
+Start-Section 'Security'
+Add-Item 'Antivirus' 'Microsoft Defender Antivirus' 'OK' '' @((New-Field 'Definitions' 'Updated today'))
+Add-Item 'Firewall' 'On for all networks' 'OK'
+Add-Item 'Microsoft Defender' 'Real-time protection on, quick scan today' 'OK' '' @((New-Field 'Last quick scan' 'Today'), (New-Field 'Last full scan' '2026-11-02 (2 months ago)'), (New-Field 'Tamper protection' 'On'))
+Add-Item 'Windows Hello' 'Set up by MariaGarcia' 'Info' '' @((New-Field 'Face recognition' 'Available (a Windows Hello camera)'), (New-Field 'Fingerprint' 'Available'))
+Start-Section 'Accounts and groups'
+Add-Item 'Signed in' 'AzureAD\MariaGarcia' 'Info'
+Add-Item 'Administrators' 'AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info'
+Start-Section 'BitLocker drive encryption'
+Add-Item 'Drive C:' 'Encrypted, protection on' 'OK' 'A copy of the recovery key is saved to the work or school account.'
+Start-Section 'Network'
+Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
+Add-Item 'Internet' 'Working' 'OK'
+Start-Section 'Network connections'
+Add-Item 'Connections' '18 open' 'Info'
+Start-Section 'Startup and running programs'
+Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'Teams 4%' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'Edge 2%' '' 0.2))
+Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB' '' 1.0), (New-Field '' 'Teams 1.1 GB' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
+Start-Section 'Apps, Office and Search'
+Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
+Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
+$Queue.Enqueue(@{ Kind = 'Done' })
