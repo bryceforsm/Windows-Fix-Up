@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.13'
+$ScriptVersion = '2026.12.31.14'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4324,9 +4324,9 @@ Invoke-Check 'Timeline' {
         $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]
         $Who = @($G.Group | Group-Object { $_.Account } | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name)$(if ($_.Count -gt 1) { " x$($_.Count)" })" }) -join ', '
         $How = @($G.Group | Where-Object { $_.How } | ForEach-Object { $_.How } | Select-Object -Unique) -join ', '
-        $From = @($G.Group | Where-Object { $_.From } | ForEach-Object { $_.From } | Select-Object -Unique | Select-Object -First 3) -join ', '
+        $Addresses = @($G.Group | Where-Object { $_.From } | ForEach-Object { $_.From } | Select-Object -Unique | Select-Object -First 3) -join ', '
         $What = if ($G.Count -eq 1) { "Failed sign-in: $($Last.Account) ($($Last.Why))" } else { "$($G.Count) failed sign-ins that day" }
-        $Detail = @($(if ($G.Count -gt 1) { "$Who. " }), $(if ($How) { "$(([string]$How).Substring(0, 1).ToUpper())$(([string]$How).Substring(1))." }), $(if ($From) { "From $From." })) -join ' '
+        $Detail = @($(if ($G.Count -gt 1) { "$Who." }), $(if ($How) { "$(([string]$How).Substring(0, 1).ToUpper())$(([string]$How).Substring(1))." }), $(if ($Addresses) { "From $Addresses." }) | Where-Object { $_ }) -join ' '
         Add-Event $Last.When 'Session' $What $(if ($G.Count -ge 5) { 'Warning' } else { 'Info' }) 'Failed sign-ins (7 days)' $Detail.Trim()
     }
     foreach ($E in @($Denied | Where-Object Id -eq 4740)) { Add-Event $E.TimeCreated 'Session' "Account locked out: $($E.Properties[0].Value)" 'Warning' 'Failed sign-ins (7 days)' 'Too many wrong passwords in a row, so Windows blocked the account for a while.' }
