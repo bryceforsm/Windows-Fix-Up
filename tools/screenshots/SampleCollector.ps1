@@ -57,8 +57,8 @@ Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
 Add-Item 'Connections' '18 open' 'Info'
 Start-Section 'Startup and running programs'
-Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'Teams 4%' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'Edge 2%' '' 0.2))
-Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB' '' 1.0), (New-Field '' 'Teams 1.1 GB' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
+Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'ms-teams 4% (5 processes)' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'msedge 2% (18 processes)' '' 0.2))
+Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB (18 processes)' '' 1.0), (New-Field '' 'ms-teams 1.1 GB (5 processes)' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'

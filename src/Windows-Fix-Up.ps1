@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.6'
+$ScriptVersion = '2026.12.31.7'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4091,19 +4091,44 @@ Invoke-Check 'Startup time' {
     Add-Item 'Startup time' "$([int]$Last.Seconds) seconds (on $($Last.When.ToString('yyyy-MM-dd')))" $Level $Detail -Fields @((New-Field "Average of the last $($Starts.Count)" "$([int]$Average) seconds"))
 }
 Invoke-Check 'Busiest programs' {
-    # One line per program; its file shows when the mouse is over it.
+    # One line per program, with the processes of a program that runs as many (a browser: one per tab, and helpers)
+    # added together and counted; its file shows when the mouse is over it.
     # Each has a bar: its share of the biggest (at least 1 GB, or 10% of the processor, so small numbers stay small).
-    $Memory = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 6)
-    $MemScale = [Math]::Max([double]1GB, [double]$Memory[0].WorkingSet64)
-    $MemFields = @($Memory | ForEach-Object { New-Field '' "$($_.ProcessName) $(Format-Size $_.WorkingSet64)" (Get-ProcessPath $_) ($_.WorkingSet64 / $MemScale) })
-    Add-Item 'Using the most memory' "$(Format-Size ([double]($Memory | Measure-Object WorkingSet64 -Sum).Sum)) for these $($Memory.Count)" 'Info' '' $MemFields
+    # Memory is each process's private working set, as Task Manager shows it: a process's full working set also counts
+    # the program files it shares with the program's other processes, so adding those up would count them many times.
+    $Running = @{}
+    foreach ($P in @(Get-Process -ErrorAction SilentlyContinue)) { $Running[[int]$P.Id] = $P }
     # Not Windows Fix-Up itself ($PID is the window's process): collecting these details, and updating them live, is what it is busy with.
-    $Cpu = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.PercentProcessorTime -gt 0 -and $_.IDProcess -ne $PID } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
+    $Procs = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property Name, IDProcess, PercentProcessorTime, WorkingSetPrivate -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin '_Total', 'Idle' -and $_.IDProcess -ne $PID } | ForEach-Object {
+            $P = $Running[[int]$_.IDProcess]
+            [pscustomobject]@{ Name = $(if ($P) { $P.ProcessName } else { $_.Name -replace '#\d+$', '' }); Process = $P; Cpu = [double]$_.PercentProcessorTime; Memory = [double]$_.WorkingSetPrivate }
+        })
+    if (-not $Procs) {
+        # Without the performance counters (they can be damaged), the full working set, which Get-Process has.
+        $Procs = @($Running.Values | Where-Object { $_.Id -ne $PID -and $_.Id -ne 0 } | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; Process = $_; Cpu = 0.0; Memory = [double]$_.WorkingSet64 } })
+    }
+    $Programs = @($Procs | Group-Object Name | ForEach-Object {
+        $Biggest = $_.Group | Sort-Object Memory -Descending | Select-Object -First 1
+        $Path = $_.Group | ForEach-Object { if ($_.Process) { Get-ProcessPath $_.Process } } | Where-Object { $_ } | Select-Object -First 1
+        [pscustomobject]@{
+            Name = $Biggest.Name; Count = $_.Count; Path = "$Path"
+            Cpu = [double]($_.Group | Measure-Object Cpu -Sum).Sum; Memory = [double]($_.Group | Measure-Object Memory -Sum).Sum
+        }
+    })
+    function Format-Program($Program, [string]$Amount) { "$($Program.Name) $Amount$(if ($Program.Count -gt 1) { " ($($Program.Count) processes)" })" }
+    $Memory = @($Programs | Sort-Object Memory -Descending | Select-Object -First 6)
+    if ($Memory) {
+        $MemScale = [Math]::Max([double]1GB, $Memory[0].Memory)
+        $MemFields = @($Memory | ForEach-Object { New-Field '' (Format-Program $_ (Format-Size $_.Memory)) $_.Path ($_.Memory / $MemScale) })
+        Add-Item 'Using the most memory' "$(Format-Size ([double]($Memory | Measure-Object Memory -Sum).Sum)) for these $($Memory.Count)" 'Info' '' $MemFields
+    }
     $Cores = [Environment]::ProcessorCount
+    $Cpu = @($Programs | Where-Object { $_.Cpu -gt 0 } | Sort-Object Cpu -Descending | Select-Object -First 5)
     if ($Cpu) {
-        $CpuScale = [Math]::Max(10.0, [double]$Cpu[0].PercentProcessorTime / $Cores)
-        $CpuFields = @($Cpu | ForEach-Object { New-Field '' "$($_.Name -replace '#\d+$', '') $([Math]::Round($_.PercentProcessorTime / $Cores))%" (Get-ProcessPath (Get-Process -Id $_.IDProcess -ErrorAction SilentlyContinue)) (($_.PercentProcessorTime / $Cores) / $CpuScale) })
-        Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object PercentProcessorTime -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields
+        $CpuScale = [Math]::Max(10.0, $Cpu[0].Cpu / $Cores)
+        $CpuFields = @($Cpu | ForEach-Object { New-Field '' (Format-Program $_ "$([Math]::Round($_.Cpu / $Cores))%") $_.Path (($_.Cpu / $Cores) / $CpuScale) })
+        Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object Cpu -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields
     }
 }
 Invoke-Check 'Services not running' {
