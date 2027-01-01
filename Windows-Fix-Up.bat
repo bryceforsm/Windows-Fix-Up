@@ -101,6 +101,8 @@ exit /b %errorlevel%
     [switch]$InstallWindowsUpdates,
     [Parameter(HelpMessage = 'Uses WinGet to update any apps that are supported')]
     [switch]$UpdateAllWinGet,
+    [Parameter(HelpMessage = 'For Windows saying it will restart at a set time to finish updates and never doing it: lets a plugged-in computer wake for the restart, and reports when it is planned and what stops it')]
+    [switch]$RepairUpdateRestarts,
     [Parameter(HelpMessage = 'Rebuilds the icon and thumbnail cache (fixes blank or wrong icons). Restarts Explorer')]
     [switch]$ResetIconCache,
     [Parameter(HelpMessage = 'Resets local Group Policy and its cache, then refreshes policy (a backup is kept)')]
@@ -148,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.8'
+$ScriptVersion = '2027.01.01.9'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -979,6 +981,9 @@ $OptionInfo = @{
                                Detail = 'Resets the Windows Update components. Use this when updates fail or get stuck.' }
     UpdateAllWinGet       = @{ Group = 'Updates'; Label = 'Update installed apps'
                                Detail = 'Silently upgrades every app that the Windows Package Manager (winget) can update.' }
+    RepairUpdateRestarts  = @{ Group = 'Updates'; Label = 'Fix update restarts that never happen'
+                               Detail = 'For when Windows says it will restart at a set time (often 3 AM) to finish updates, and never does. Lets the computer wake for that restart while it is plugged in, says when Windows plans it, and lists what stopped it on nights it woke and did not restart, and policies that hold it back.'
+                               Caution = 'The computer may wake by itself at night, while plugged in, to restart for updates. Save your work before leaving it.' }
     # NotRemote: not offered for another computer (it would cut off the connection to it).
     ResetNetwork          = @{ Group = 'Network'; Label = 'Reset network settings'; NotRemote = $true
                                Detail = 'Resets Winsock and TCP/IP, flushes DNS and renews the IP address. Try this for internet problems.'
@@ -8143,6 +8148,16 @@ try {
     }
 } catch { }
 
+# Update restarts: the computer may not wake for the restart Windows plans, or a policy holds it back, while one waits.
+try {
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
+        $Query = (& powercfg.exe /query SCHEME_CURRENT SUB_SLEEP bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d 2>$null | Out-String)
+        $Au = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue
+        if ($Query -match 'Current AC Power Setting Index:\s*0x0+\s') { Add-Hint 'Updates wait for a restart, and the computer may not wake for it while plugged in (wake timers are off).' -Options 'RepairUpdateRestarts' }
+        elseif ($Au.NoAutoRebootWithLoggedOnUsers -eq 1) { Add-Hint 'Updates wait for a restart, and a policy stops Windows from restarting while anyone is signed in.' -Options 'RepairUpdateRestarts' }
+    }
+} catch { }
+
 # Printing: the print service stopped, or print jobs stuck for over half an hour.
 try {
     $Spooler = Get-Service Spooler -ErrorAction SilentlyContinue
@@ -14993,6 +15008,68 @@ if ($InstallWindowsUpdates) {
         if ($RebootNeeded) {
             Write-HostTimestamp 'Some updates need a restart to finish. Windows may offer more updates after the restart.' -ForegroundColor Yellow
         }
+    }
+}
+
+# Update restarts that never happen: Windows says it will restart at a set time (often 3 AM) to finish updates, and
+# does not. Its Update Orchestrator makes a task for that restart (Reboot_AC, Reboot_Battery) while one is planned, and
+# the task wakes the computer for it. Its tasks are left alone: Windows turns them on and off itself, and only SYSTEM
+# may change them. What is fixed: a plugged-in computer that may not wake for any timer. What is reported: when the
+# restart is planned, nights it woke for it and did not restart, policies that stop it, and no waking on battery.
+if ($RepairUpdateRestarts) {
+    Invoke-Task -Description 'Fixing update restarts that never happen...' -ScriptBlock {
+        $Changed = New-Object System.Collections.Generic.List[string]
+        $Pending = Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+        Write-Host "A restart for updates is pending: $Pending"
+
+        # 1. Waking for the restart: "Allow wake timers" in the power plan in use (0 off, 1 on, 2 important ones only,
+        # which include Windows Update's restart). Plugged in, off becomes important only; on battery it is left as it
+        # is, since waking a laptop in a bag would drain it.
+        $WakeTimers = 'bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d'
+        $Query = (& powercfg.exe /query SCHEME_CURRENT SUB_SLEEP $WakeTimers 2>$null | Out-String)
+        $Ac = if ($Query -match 'Current AC Power Setting Index:\s*0x([0-9a-f]+)') { [Convert]::ToInt32($Matches[1], 16) } else { $null }
+        $Dc = if ($Query -match 'Current DC Power Setting Index:\s*0x([0-9a-f]+)') { [Convert]::ToInt32($Matches[1], 16) } else { $null }
+        Write-Host "Allow wake timers: plugged in $Ac, on battery $Dc (0 off, 1 on, 2 important only)"
+        if ($Ac -eq 0) {
+            & powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_SLEEP $WakeTimers 2 2>&1 | Out-Host
+            & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Host
+            if ($LASTEXITCODE -eq 0) { $Changed.Add('let the computer wake for important timers, such as the restart for updates, while it is plugged in') }
+            else { Add-Finding Warning 'Could not let the computer wake for the restart for updates. Turn it on in Control Panel > Power Options > Change plan settings > Change advanced power settings > Sleep > Allow wake timers (Plugged in: Important wake timers only).' }
+        }
+        $Battery = [bool](Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue)
+        if ($Battery -and $Dc -eq 0) { Write-Host 'On battery, the computer does not wake for the restart: leave it plugged in overnight when a restart is planned.' }
+
+        # 2. Policies that stop or hold back the restart. Work and school computers get them from their organization.
+        $Au = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue
+        $Cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        $Managed = ($Cs -and $Cs.PartOfDomain) -or @(Get-IntuneEnrollment).Count
+        $Who = if ($Managed) { 'Your organization set it, so ask its IT department.' } else { 'On a home computer it is usually left by a "tweak" tool; the option "Reset local Group Policy" removes it.' }
+        $Blocks = @(
+            if ($Au.NoAutoRebootWithLoggedOnUsers -eq 1) { 'Windows does not restart by itself while anyone is signed in (NoAutoRebootWithLoggedOnUsers)' }
+            if ($Au.NoAutoUpdate -eq 1) { 'automatic updates are turned off (NoAutoUpdate)' }
+            elseif ($Au.AUOptions -in 2, 3) { 'updates are only downloaded or announced, and installed and restarted by hand (AUOptions)' }
+            if ($Au.AUPowerManagement -eq 0) { 'Windows Update may not wake the computer (AUPowerManagement)' }
+        )
+        foreach ($B in $Blocks) { Write-Host "Policy: $B" }
+        if ($Blocks) { Add-Finding Note "A Windows Update policy holds back the restart: $($Blocks -join '; '). $Who" }
+
+        # 3. When Windows plans the restart: the restart tasks exist only while one is planned.
+        $Reboot = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\UpdateOrchestrator\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'Reboot*' })
+        foreach ($T in $Reboot) { $I = $T | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; Write-Host "Task $($T.TaskName): $($T.State), next run $($I.NextRunTime), wakes the computer: $($T.Settings.WakeToRun)" }
+        $Next = @($Reboot | Where-Object { "$($_.State)" -ne 'Disabled' } | ForEach-Object { ($_ | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue).NextRunTime } | Where-Object { $_ -and $_ -gt (Get-Date) } | Sort-Object)[0]
+        if ($Pending -and $Next) { Add-Finding Note "Windows plans to restart for updates at $($Next.ToString('g')). Leave the computer plugged in, and save your work before then: a program with unsaved work can stop the restart." }
+        elseif ($Pending) { Add-Finding Warning 'Updates are waiting for a restart, and Windows has not planned one. Restart the computer yourself (Start > Power > Update and restart).' }
+
+        # 4. The last 14 days: nights Windows woke the computer to restart for updates, with no restart within the hour.
+        $Since = (Get-Date).AddDays(-14)
+        $Woke = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $Since } -ErrorAction SilentlyContinue | Where-Object { "$($_.Message)" -match 'UpdateOrchestrator\\Reboot' })
+        $Starts = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12; StartTime = $Since } -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated })
+        $Missed = @($Woke | Where-Object { $W = $_.TimeCreated; -not @($Starts | Where-Object { $_ -gt $W -and $_ -lt $W.AddHours(1) }).Count } | ForEach-Object { $_.TimeCreated.ToString('g') })
+        Write-Host "Woken to restart for updates in 14 days: $($Woke.Count); not restarted within the hour: $($Missed.Count)"
+        if ($Missed) { Add-Finding Note "Windows woke the computer to restart for updates $($Missed.Count) time(s) in 14 days without restarting ($($Missed -join ', ')). Usually a program with unsaved work, or one that would not close, stopped it: close programs before leaving the computer overnight." }
+
+        if ($Changed.Count) { Add-Finding Note "Update restarts: $($Changed -join '; ')." }
+        elseif (-not $Blocks -and -not $Missed -and -not $Pending) { Write-HostTimestamp 'Nothing stops Windows from restarting for updates at the time it plans.' }
     }
 }
 
