@@ -9,15 +9,17 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 ### New
 
 - **Click a tile in System details to see more.** Each tile at the top now jumps to the row that explains it and briefly highlights it: **Processor** and **Memory** to the programs using the most, the drive to what fills it, **Since restart** to the restart time, **Security** to whichever of antivirus, firewall and Defender needs attention, and **Updates** to the last update installed.
+- **Drive activity and network tiles in System details.** Two new tiles update every 2 seconds with the live updates: **Drive C: activity** shows how many reads and writes the Windows drive does a second (IOPS), how much it moves and how busy it is, and turns amber when the drive is busy nearly all the time. **Network** shows the traffic coming in and going out. Each has a graph of the last two minutes. The tiles now sit in two rows of four, with the live readings on top, or one row when the window is wide.
 
 ### Improved
 
 - **Worth a look shows every item.** The list at the top of System details no longer stops after a few lines with a **Show all** link: every problem and warning is listed, a line each. Click the heading to fold the list away.
+- **System details opens bigger, and fits small and scaled screens.** It now opens at most of the screen, up to 1500 x 1050, and remembers the size or maximized state you leave it at. On a short screen, such as a small laptop or a 1080p screen at 150% scaling, the tiles and **Worth a look** used to leave the details below a line or two, or nothing. Now the tiles drop their graphs there, and a long **Worth a look** list scrolls in its own area, so the details keep most of the room.
 - **Busiest programs adds up programs that run as many processes.** A browser such as Chrome or Edge runs one process per tab plus helpers, and each used to take its own line, so one browser could fill the list. Now each program has one line with its total and how many processes it has, for example **chrome 2.0 GB (23 processes)**. Memory is now counted the way Task Manager counts it, so the total is not inflated by files the processes share.
 
 ### Fixed
 
-- **Section names in System details no longer jump to a second line.** The section being read is shown in bold in the list on the left, and a name such as **Computer and Windows** used to wrap onto a second line when it turned bold. Names now keep their place, and the list is a little wider, so most fit on one line.
+- **Section names in System details no longer jump to a second line.** The section being read is shown in bold in the list on the left, and a name such as **Computer and Windows** used to wrap onto a second line when it turned bold. Names now keep their place, and the list is a little wider, so most fit on one line. It also widens by its scroll bar when it has one, so a short window no longer pushes names onto a second line.
 
 ## 2026.12.31.3 (2026-12-31)
 
