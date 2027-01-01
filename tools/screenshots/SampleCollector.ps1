@@ -67,8 +67,8 @@ Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' '
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
 # The timeline: the last 14 days, newest first (times relative to now, so it always looks current).
 $Day = (Get-Date).Date
-function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [string[]]$At = @(), [string[]]$Items = @(), [string]$ItemsName = 'items') {
-    @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly; At = [datetime[]]@($At | ForEach-Object { $Day.AddDays(-$Ago).Add([timespan]$_) }); Items = $Items; ItemsName = $ItemsName }
+function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [string[]]$At = @(), [string[]]$Items = @(), [string]$ItemsName = 'items', [string]$ItemsLabel = '') {
+    @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly; At = [datetime[]]@($At | ForEach-Object { $Day.AddDays(-$Ago).Add([timespan]$_) }); Items = $Items; ItemsName = $ItemsName; ItemsLabel = $ItemsLabel }
 }
 $Events = @(
     New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'The last time: asleep 7 h 20 min, woken by HID Keyboard Device.' -At '01:47', '05:31', '09:12'
@@ -77,6 +77,7 @@ $Events = @(
     New-Event 0 '08:41' 'Session' 'Signed in: AzureAD\MariaGarcia' 'Info' 'Signed in' 'At this computer.'
     New-Event 1 '18:02' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Then signed out at 6:30 PM.'
     New-Event 3 '21:15' 'Session' 'Signed in: CONTOSO\it-admin' 'Info' 'Signed in' 'Remotely, from 203.0.113.25 (Remote Desktop).'
+    New-Event 2 '16:18' 'Setting' 'Set to start by itself: Contoso Updater Task' 'Info' 'Scheduled tasks' 'A scheduled task: "C:\Program Files\Contoso\Updater\ContosoUpdate.exe" /check. Usually added by a program when it was installed.' -ItemsLabel 'task details' -Items 'In Task Scheduler: Task Scheduler Library > Contoso > Contoso Updater Task', 'Runs: "C:\Program Files\Contoso\Updater\ContosoUpdate.exe" /check', 'When: when anyone signs in; every day at 3:00 AM, repeating every 4 hours', 'Runs as: SYSTEM (full control of the computer), with administrator rights', 'Added by: Contoso Ltd.', 'Description: Keeps Contoso apps up to date.', 'Last ran: 12/31/2026 9:00 AM, it worked; next: 12/31/2026 1:00 PM'
     New-Event 2 '16:20' 'Setting' 'Service disabled: Contoso Updater' 'Info' 'Services not running' 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.'
     New-Event 6 '19:42' 'Network' '6 network adapters removed at once' 'Info' 'Network adapters' 'Intel(R) Wi-Fi 6E AX211 160MHz, Bluetooth Device (Personal Area Network), 4 WAN Miniports (built into Windows, for VPNs). Usually a network reset (in Settings or a repair) or a VPN being uninstalled. Windows sets the adapters up again, after a restart if needed; Wi-Fi passwords have to be entered again.' -ItemsName 'adapters' -Items '7:42 PM: Intel(R) Wi-Fi 6E AX211 160MHz; PCI\VEN_8086&DEV_51F1', '7:42 PM: Bluetooth Device (Personal Area Network); BTH\MS_BTHPAN', '7:42 PM: WAN Miniport (IKEv2); SWD\MSRRAS', '7:42 PM: WAN Miniport (SSTP); SWD\MSRRAS', '7:42 PM: WAN Miniport (L2TP); SWD\MSRRAS', '7:42 PM: WAN Miniport (IP); SWD\MSRRAS'
     New-Event 0 '08:47' 'Change' 'Windows Fix-Up: checked for problems' 'Info' '' 'Nothing was changed'

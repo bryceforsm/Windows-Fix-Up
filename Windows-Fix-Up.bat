@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.30'
+$ScriptVersion = '2027.01.01.1'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4220,10 +4220,12 @@ Invoke-Check 'Timeline' {
     # -At: the events an entry stands for, when it is several ("5 times that day"); their times are listed under it.
     # -Items: what an entry that stands for several is made of, one line each (the devices, the adapters), listed under it
     # when asked for ("Show the 11 adapters"). -ItemsName says what they are.
-    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [object[]]$At, [string[]]$Items, [string]$ItemsName = 'items') {
+    # -Open: the file the entry is about, for a link that shows it in its folder: @{ File = 'C:\...' }.
+    # -ItemsLabel: what to call -Items when they are one thing's details ("task details": "Show task details").
+    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [object[]]$At, [string[]]$Items, [string]$ItemsName = 'items', [string]$ItemsLabel = '', [hashtable]$Open) {
         if ($Level -in 'Problem', 'Warning' -and (Test-DuringFixUp $When)) { $Detail = (@($Detail, 'While Windows Fix-Up was running.') | Where-Object { $_ }) -join ' ' }
         $Times = @($(foreach ($A in @($At)) { if ($A -is [datetime]) { $A } elseif ($A.TimeCreated) { $A.TimeCreated } elseif ($A.When) { [datetime]$A.When } elseif ($A.E.TimeCreated) { $A.E.TimeCreated } }) | Sort-Object)
-        $Events.Add(@{ When = $When; Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly; At = $(if ($Times.Count -gt 1) { [datetime[]]$Times } else { @() }); Items = @($Items | Where-Object { $_ }); ItemsName = $ItemsName })
+        $Events.Add(@{ When = $When; Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly; At = $(if ($Times.Count -gt 1) { [datetime[]]$Times } else { @() }); Items = @($Items | Where-Object { $_ }); ItemsName = $ItemsName; ItemsLabel = $ItemsLabel; Open = $Open })
     }
     # Each log read once, for all its kinds of events (opening a log is what takes the time).
     $System = @(Get-WinEvent -MaxEvents 8000 -ErrorAction SilentlyContinue -FilterHashtable @(
@@ -5027,24 +5029,95 @@ Invoke-Check 'Timeline' {
     # New scheduled tasks and Startup folder items: how programs (and adware and malware) start themselves. Windows' own
     # tasks are left out. Only an administrator can read when a task was added. Odd places are flagged.
     $Suspicious = '\\(Temp|Users\\Public)\\|\\(mshta|wscript|cscript)\.exe|powershell(\.exe)?\s.*-e(nc|ncodedcommand)?\s|\.(vbs|js|hta)\b'
-    $Tasks = @(try { Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'System32\Tasks') -Recurse -File -ErrorAction Stop | Where-Object { $_.CreationTime -ge $Since14 -and $_.FullName -notmatch '\\Tasks\\Microsoft\\Windows\\' } } catch { })
+    $TaskRoot = Join-Path $env:SystemRoot 'System32\Tasks'
+    $Tasks = @(try { Get-ChildItem -LiteralPath $TaskRoot -Recurse -File -ErrorAction Stop | Where-Object { $_.CreationTime -ge $Since14 -and $_.FullName -notmatch '\\Tasks\\Microsoft\\Windows\\' } } catch { })
+    # A task's details, in words, from its definition file: where it is in Task Scheduler, what it runs, when, as whom,
+    # who added it, and when it last and next runs.
+    $TaskSpan = { param([string]$Text)
+        try { $Time = [Xml.XmlConvert]::ToTimeSpan($Text) } catch { return $Text }
+        foreach ($Unit in @(@('day', $Time.TotalDays), @('hour', $Time.TotalHours), @('minute', $Time.TotalMinutes))) { if ($Unit[1] -ge 1 -and $Unit[1] % 1 -eq 0) { return "$($Unit[1]) $($Unit[0])$(if ($Unit[1] -ne 1) { 's' })" } }
+        "$([int]$Time.TotalSeconds) seconds"
+    }
+    $TaskAccounts = @{ 'S-1-5-18' = 'SYSTEM (full control of the computer)'; 'S-1-5-19' = 'Local Service'; 'S-1-5-20' = 'Network Service'; 'S-1-5-32-545' = 'any user'; 'S-1-5-32-544' = 'Administrators'; 'S-1-5-4' = 'the signed-in user' }
+    $TaskDetails = { param($X, [string]$Where)
+        $Lines = New-Object System.Collections.Generic.List[string]
+        $Folder = Split-Path -Parent $Where
+        $Lines.Add("In Task Scheduler: Task Scheduler Library$(if ($Folder -ne '\') { $Folder -replace '\\', ' > ' }) > $(Split-Path -Leaf $Where)")
+        foreach ($Do in @($X.Task.Actions.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+            $Lines.Add($(switch ($Do.LocalName) {
+                'Exec' { "Runs: $("$($Do.Command) $($Do.Arguments)".Trim())$(if ($Do.WorkingDirectory) { " (in $($Do.WorkingDirectory))" })" }
+                'ComHandler' { "Runs: a Windows component ($($Do.ClassId))" }
+                default { "Does: $($Do.LocalName)" }
+            }))
+        }
+        $When = @(foreach ($On in @($X.Task.Triggers.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+            $At = try { ([datetime]$On.StartBoundary).ToString('t') } catch { '' }
+            $Text = switch ($On.LocalName) {
+                'LogonTrigger' { if ($On.UserId) { "when $($On.UserId) signs in" } else { 'when anyone signs in' } }
+                'BootTrigger' { 'when the computer starts' }
+                'IdleTrigger' { 'when the computer is idle' }
+                'RegistrationTrigger' { 'when the task was added or changed' }
+                'EventTrigger' { 'when a certain event is logged' }
+                'SessionStateChangeTrigger' { switch ("$($On.StateChange)") { 'SessionLock' { 'when the computer is locked' } 'SessionUnlock' { 'when the computer is unlocked' } 'RemoteConnect' { 'when someone connects over Remote Desktop' } 'ConsoleConnect' { 'when someone switches to their account' } 'ConsoleDisconnect' { 'when someone switches away from their account' } 'RemoteDisconnect' { 'when someone disconnects from Remote Desktop' } default { "on $_" } } }
+                'WnfStateChangeTrigger' { 'when Windows signals a change it watches for' }
+                'TimeTrigger' { "once, $(try { ([datetime]$On.StartBoundary).ToString('g') } catch { $On.StartBoundary })" }
+                'CalendarTrigger' {
+                    if ($On.ScheduleByDay) { $N = [int]"0$($On.ScheduleByDay.DaysInterval)"; "$(if ($N -gt 1) { "every $N days" } else { 'every day' }) at $At" }
+                    elseif ($On.ScheduleByWeek) { "every $(@($On.ScheduleByWeek.DaysOfWeek.ChildNodes | ForEach-Object LocalName) -join ', ') at $At" }
+                    else { "every month at $At" }
+                }
+                default { "on $($On.LocalName)" }
+            }
+            if ($On.Repetition.Interval) { $Text += ", repeating every $(& $TaskSpan $On.Repetition.Interval)$(if ($On.Repetition.Duration) { " for $(& $TaskSpan $On.Repetition.Duration)" })" }
+            if ("$($On.Enabled)" -eq 'false') { $Text += ' (turned off)' }
+            $Text
+        })
+        $Lines.Add("When: $(if ($When) { $When -join '; ' } else { 'only when started by hand or by a program' })")
+        $Who = @($X.Task.Principals.Principal)[0]
+        if ($Who) {
+            $Id = if ($Who.UserId) { "$($Who.UserId)" } else { "$($Who.GroupId)" }
+            $Name = if ($TaskAccounts[$Id]) { $TaskAccounts[$Id] } elseif ($Id -match '^S-1-') { try { (New-Object System.Security.Principal.SecurityIdentifier $Id).Translate([System.Security.Principal.NTAccount]).Value } catch { $Id } } elseif ($Id) { $Id } else { 'the signed-in user' }
+            $Lines.Add("Runs as: $Name$(if ($Who.RunLevel -eq 'HighestAvailable') { ', with administrator rights' })")
+        }
+        $Info = $X.Task.RegistrationInfo
+        if ($Info.Author -and "$($Info.Author)" -notlike '$(@*') { $Lines.Add("Added by: $($Info.Author)") }
+        if ($Info.Description -and "$($Info.Description)" -notlike '$(@*') { $About = "$($Info.Description)" -replace '\s+', ' '; $Lines.Add("Description: $(if ($About.Length -gt 300) { $About.Substring(0, 300) + '...' } else { $About })") }
+        if ("$($X.Task.Settings.Enabled)" -eq 'false') { $Lines.Add('Turned off: it does not run.') }
+        if ("$($X.Task.Settings.Hidden)" -eq 'true') { $Lines.Add('Hidden in Task Scheduler (View > Show Hidden Tasks shows it).') }
+        try {
+            $State = Get-ScheduledTaskInfo -TaskPath $(if ($Folder -eq '\') { '\' } else { "$Folder\" }) -TaskName (Split-Path -Leaf $Where) -ErrorAction Stop
+            $Last = if ($State.LastRunTime -and $State.LastRunTime.Year -gt 2000) { "$($State.LastRunTime.ToString('g')), $(switch ([int64]$State.LastTaskResult) { 0 { 'it worked' } 267009 { 'still running' } default { $Code = [int64]$_ -band 0xFFFFFFFF; $Say = if ($Code -lt 0x10000) { ([ComponentModel.Win32Exception][int]$Code).Message } elseif (($Code -band 0xFFFF0000) -eq 0x80070000) { ([ComponentModel.Win32Exception][int]($Code -band 0xFFFF)).Message } else { '' }; 'it failed (error 0x{0:X8}{1})' -f $Code, $(if ($Say -and $Say -notmatch '^Unknown error') { ": $($Say.TrimEnd('.'))" }) } })" } else { 'not yet' }
+            $Lines.Add("Last ran: $Last$(if ($State.NextRunTime -and $State.NextRunTime -gt (Get-Date)) { "; next: $($State.NextRunTime.ToString('g'))" })")
+        } catch { }
+        $Lines
+    }
     $Added = @(foreach ($T in $Tasks) {
-        $Run = ''; try { $X = [xml](Get-Content -LiteralPath $T.FullName -Raw -ErrorAction Stop); $Run = "$(@($X.Task.Actions.Exec)[0].Command) $(@($X.Task.Actions.Exec)[0].Arguments)".Trim() } catch { }
-        [pscustomobject]@{ When = $T.CreationTime; Name = "Scheduled task: $($T.Name)"; Run = $Run }
+        $Run = ''; $More = @()
+        try { $X = [xml](Get-Content -LiteralPath $T.FullName -Raw -ErrorAction Stop); $Run = "$(@($X.Task.Actions.Exec)[0].Command) $(@($X.Task.Actions.Exec)[0].Arguments)".Trim(); $More = @(& $TaskDetails $X $T.FullName.Substring($TaskRoot.Length)) } catch { }
+        [pscustomobject]@{ When = $T.CreationTime; Name = "Scheduled task: $($T.Name)"; Run = $Run; More = $More; Open = $null }
     })
     $Startup = [string[]]@((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'), (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp'))
     $Shell = $null
     $Added += @(foreach ($Item in @(Get-ChildItem -LiteralPath $Startup -File -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $Since14 -and $_.Name -ne 'desktop.ini' })) {
-        $Run = $Item.FullName
-        if ($Item.Extension -eq '.lnk') { try { if (-not $Shell) { $Shell = New-Object -ComObject WScript.Shell }; $Link = $Shell.CreateShortcut($Item.FullName); $Run = "$($Link.TargetPath) $($Link.Arguments)".Trim() } catch { } }
-        [pscustomobject]@{ When = $Item.CreationTime; Name = "Startup folder: $([IO.Path]::GetFileNameWithoutExtension($Item.Name))"; Run = $Run }
+        $Run = $Item.FullName; $Program = $Item.FullName; $More = @("File: $($Item.FullName)")
+        if ($Item.Extension -eq '.lnk') {
+            try {
+                if (-not $Shell) { $Shell = New-Object -ComObject WScript.Shell }
+                $Link = $Shell.CreateShortcut($Item.FullName); $Run = "$($Link.TargetPath) $($Link.Arguments)".Trim(); $Program = $Link.TargetPath
+                $More += "Runs: $Run"
+                if ($Link.WorkingDirectory) { $More += "Starts in: $($Link.WorkingDirectory)" }
+            } catch { }
+        }
+        $Maker = try { (Get-Item -LiteralPath $Program -ErrorAction Stop).VersionInfo.CompanyName } catch { '' }
+        $More += $(if ($Maker) { "Made by: $Maker" } elseif ($Program -and -not (Test-Path -LiteralPath $Program)) { 'The program it runs is not there any more.' } else { 'Made by: not recorded in the program' })
+        [pscustomobject]@{ When = $Item.CreationTime; Name = "Startup folder: $([IO.Path]::GetFileNameWithoutExtension($Item.Name))"; Run = $Run; More = $More; Open = @{ File = $Item.FullName } }
     })
     foreach ($G in @($Added | Group-Object { $_.When.ToString('yyyyMMdd') })) {
         $Sorted = @($G.Group | Sort-Object When -Descending)
         if ($G.Count -gt 6) { Add-Event -At $Sorted $Sorted[0].When 'Setting' "$($G.Count) programs set to start by themselves" $(if ($Sorted | Where-Object { $_.Run -match $Suspicious }) { 'Warning' } else { 'Info' }) 'Scheduled tasks' "$(@($Sorted | Select-Object -First 6 | ForEach-Object { $_.Name -replace '^[^:]+: ', '' }) -join ', '), and more. Usually a program installed that day."; continue }
         foreach ($X in $Sorted) {
             $Odd = $X.Run -match $Suspicious
-            Add-Event $X.When 'Setting' "Set to start by itself: $($X.Name -replace '^[^:]+: ', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } else { 'Usually added by a program when it was installed.' })"
+            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $($X.Name -replace '^[^:]+: ', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } else { 'Usually added by a program when it was installed.' })"
         }
     }
 
@@ -8118,6 +8191,16 @@ function Open-Target($Entry) {
         if ($Entry.Target -match '^[a-z-]+:') { Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "`"$($Entry.Target)`"" }
         elseif ($Entry.Arguments) { Start-Process -FilePath $Entry.Target -ArgumentList $Entry.Arguments }
         else { Start-Process -FilePath $Entry.Target }
+    } catch {
+        Show-Message $_.Exception.Message -Icon Warning -Title 'Could not open it' | Out-Null
+    }
+}
+
+# Opens what a timeline entry is about: a file, selected in its folder.
+function Open-TimelineItem($Open) {
+    try {
+        if (Test-Path -LiteralPath $Open.File) { Start-Process -FilePath (Join-Path $env:windir 'explorer.exe') -ArgumentList "/select,`"$($Open.File)`"" }
+        else { Show-Message "It is not there any more:`n$($Open.File)" -Icon Information -Title 'Already removed' | Out-Null }
     } catch {
         Show-Message $_.Exception.Message -Icon Warning -Title 'Could not open it' | Out-Null
     }
@@ -11475,7 +11558,9 @@ function Add-TimelineDays {
             $Parts = @($E.Items | Where-Object { $_ })
             if ($Parts.Count) {
                 $Noun = if ($E.ItemsName) { $E.ItemsName } else { 'items' }
-                $Toggle = New-DetailText "Show the $($Parts.Count) $Noun" '#0067C0' 'Normal' 12
+                $Show = if ($E.ItemsLabel) { "Show $($E.ItemsLabel)" } else { "Show the $($Parts.Count) $Noun" }
+                $Hide = if ($E.ItemsLabel) { "Hide $($E.ItemsLabel)" } else { "Hide the $($Parts.Count) $Noun" }
+                $Toggle = New-DetailText $Show '#0067C0' 'Normal' 12
                 $Toggle.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
                 $Toggle.Cursor = [System.Windows.Input.Cursors]::Hand
                 $Toggle.HorizontalAlignment = 'Left'
@@ -11483,10 +11568,21 @@ function Add-TimelineDays {
                 $List.TextWrapping = 'Wrap'
                 $List.Margin = New-Object System.Windows.Thickness 12, 2, 0, 0
                 $List.Visibility = 'Collapsed'
-                $Toggle.Tag = @{ List = $List; Show = "Show the $($Parts.Count) $Noun"; Hide = "Hide the $($Parts.Count) $Noun" }
+                $Toggle.Tag = @{ List = $List; Show = $Show; Hide = $Hide }
                 $Toggle.Add_MouseLeftButtonUp({ param($S, $A) $Open = $S.Tag.List.Visibility -ne 'Visible'; $S.Tag.List.Visibility = if ($Open) { 'Visible' } else { 'Collapsed' }; $S.Text = if ($Open) { $S.Tag.Hide } else { $S.Tag.Show }; $A.Handled = $true })
                 [void]$Body.Children.Add($Toggle)
                 [void]$Body.Children.Add($List)
+            }
+            # A link to the file it is about, on this computer only.
+            if ($E.Open -and $E.Open.File -and -not $script:Det.Target) {
+                $Go = New-DetailText 'Show in folder' '#0067C0' 'Normal' 12
+                $Go.Margin = New-Object System.Windows.Thickness 0, 3, 0, 0
+                $Go.Cursor = [System.Windows.Input.Cursors]::Hand
+                $Go.HorizontalAlignment = 'Left'
+                $Go.ToolTip = "$($E.Open.File)"
+                $Go.Tag = $E.Open
+                $Go.Add_MouseLeftButtonUp({ param($S, $A) $A.Handled = $true; Open-TimelineItem $S.Tag })
+                [void]$Body.Children.Add($Go)
             }
             [void]$Grid.Children.Add($Body)
             $Entry.Child = $Grid
