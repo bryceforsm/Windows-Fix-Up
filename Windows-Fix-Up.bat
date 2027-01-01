@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.1'
+$ScriptVersion = '2027.01.01.2'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4976,15 +4976,42 @@ Invoke-Check 'Timeline' {
     $Woke = @((& $From 'Microsoft-Windows-Power-Troubleshooter') | ForEach-Object TimeCreated)
     $Face = @(if ($Camera) { try { Get-WinEvent -MaxEvents 500 -ErrorAction Stop -FilterHashtable @{ LogName = 'Microsoft-Windows-Biometrics/Operational'; Id = 1019, 1108; StartTime = $Since14 } | Where-Object { "$($_.Message)" -match 'Facial' } | ForEach-Object TimeCreated } catch { } })
     $ForHello = { param($T) @($Woke | Where-Object { ($T - $_).TotalSeconds -ge -5 -and ($T - $_).TotalSeconds -le 60 }).Count -or @($Face | Where-Object { [Math]::Abs(($T - $_).TotalSeconds) -le 30 }).Count }
+    # Which camera: the failure does not say, but the camera service (Frame Server) logs each camera it opens (event 6)
+    # and when that finished (7), with the camera's device path. The camera opened most in the 15 s before a failure is
+    # the one that failed; the time from opening to finished says how long it took to come on.
+    $Opened = @(if ($Camera) { try { Get-WinEvent -MaxEvents 5000 -ErrorAction Stop -FilterHashtable @{ LogName = 'Microsoft-Windows-MF-FrameServer/Camera_FrameServer'; Id = 6, 7; StartTime = $Since14 } | ForEach-Object {
+        $Link = @($_.Properties | ForEach-Object { "$($_.Value)" } | Where-Object { $_ -like '\\?\*' })[0]
+        if ($Link -match '^\\\\\?\\([^#]+)#([^#]+)#([^#]+)#') { [pscustomobject]@{ When = $_.TimeCreated; Id = $_.Id; Device = "$($Matches[1])\$($Matches[2])\$($Matches[3])".ToUpper() } }
+    } } catch { } })
+    $CameraNames = @{}
+    $WhichCamera = { param($T)
+        $Near = @($Opened | Where-Object { $_.Id -eq 6 -and ($T - $_.When).TotalSeconds -ge -2 -and ($T - $_.When).TotalSeconds -le 15 })
+        if (-not $Near) { return $null }
+        $Device = @($Near | Group-Object Device | Sort-Object Count -Descending)[0].Name
+        if (-not $CameraNames.ContainsKey($Device)) { $CameraNames[$Device] = if (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$Device") { & $DeviceName $Device } else { '' } }
+        # The longest it took to come on around then.
+        $Slow = 0
+        foreach ($Start in @($Opened | Where-Object { $_.Id -eq 6 -and $_.Device -eq $Device -and ($T - $_.When).TotalSeconds -ge -2 -and ($T - $_.When).TotalSeconds -le 15 })) {
+            $Done = @($Opened | Where-Object { $_.Id -eq 7 -and $_.Device -eq $Device -and $_.When -ge $Start.When } | Sort-Object When)[0]
+            if ($Done) { $Slow = [Math]::Max($Slow, ($Done.When - $Start.When).TotalSeconds) }
+        }
+        [pscustomobject]@{ Name = $CameraNames[$Device]; Slow = $Slow }
+    }
     foreach ($G in @($Camera | Group-Object { "$($_.TimeCreated.ToString('yyyyMMdd'))|$(& $ForHello $_.TimeCreated)" })) {
         $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
         $Code = @($G.Group | ForEach-Object { "$($_.Properties[7].Value)" } | Where-Object { $_ -match '^0x' } | Group-Object | Sort-Object Count -Descending | ForEach-Object Name)[0]
         $Means = if ($Code) { $CameraCodes[$Code.ToUpper() -replace '^0X', '0x'] } else { '' }
         $Times = if ($G.Count -gt 1) { " ($($G.Count) times that day)" } else { '' }
+        $Which = @($G.Group | ForEach-Object { & $WhichCamera $_.TimeCreated } | Where-Object { $_ })
+        $Names = @($Which | ForEach-Object Name | Where-Object { $_ } | Select-Object -Unique)
+        $Title = if ($Names.Count -eq 1) { $Names[0] } else { 'Camera' }
+        $Slow = [int][Math]::Round((@($Which | ForEach-Object Slow) + 0 | Measure-Object -Maximum).Maximum)
+        $Took = if ($Slow -ge 2) { " It took up to $Slow s to turn on." } else { '' }
+        $Also = if ($Names.Count -gt 1) { " Cameras: $($Names -join ', ')." } else { '' }
         if ($G.Name -like '*|True') {
-            Add-Event -At $G.Group $Last.TimeCreated 'Session' "Camera not ready for Windows Hello after waking$Times" 'Info' 'Camera' "Windows Hello turned the face camera on as the computer woke, before the camera was ready$(if ($Code) { " (error $Code$(if ($Means) { ": $Means" }))" }). Harmless if face sign-in worked a moment later; if you often have to type your PIN after waking, get a newer camera driver from the computer maker."
+            Add-Event -At $G.Group $Last.TimeCreated 'Session' "$Title not ready for Windows Hello after waking$Times" 'Info' 'Camera' "Windows Hello turned the face camera on as the computer woke, before the camera was ready$(if ($Code) { " (error $Code$(if ($Means) { ": $Means" }))" }).$Took$Also Harmless if face sign-in worked a moment later; if you often have to type your PIN after waking, get a newer camera driver from the computer maker."
         } else {
-            Add-Event -At $G.Group $Last.TimeCreated 'Problem' "Camera could not start$Times" 'Info' 'Camera' "$(if ($Code) { "Error $Code$(if ($Means) { ": $Means" }). " })Close other apps that use the camera (meeting apps, browser tabs), check Settings > Privacy and security > Camera, and for a USB camera try another port."
+            Add-Event -At $G.Group $Last.TimeCreated 'Problem' "$Title could not start$Times" 'Info' 'Camera' "$(if ($Code) { "Error $Code$(if ($Means) { ": $Means" }). " })$(if ($Took -or $Also) { "$($Took + $Also)".Trim() + ' ' })Close other apps that use the camera (meeting apps, browser tabs), check Settings > Privacy and security > Camera, and for a USB camera try another port."
         }
     }
 
