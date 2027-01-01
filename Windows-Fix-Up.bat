@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.20'
+$ScriptVersion = '2026.12.31.21'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4596,6 +4596,127 @@ Invoke-Check 'Timeline' {
         Add-Event $Last.TimeCreated 'Problem' "Group Policy could not be applied$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Info' 'Group Policy' "$((("$($Last.Message)" -split "`r?`n")[0]).Trim()) Settings from the organization may be missing until it works again: usually it cannot reach the organization's network (connect to it or the VPN)."
     }
 
+    # Defender settings weakened: an exclusion (a folder, file type or program it no longer scans), a threat set to be
+    # allowed, tamper protection or Defender itself turned off. Malware does these to hide; so do some programs and IT.
+    # Defender logs every change to its settings, nearly all of them its own bookkeeping, which is left out.
+    $Settings = @(Get-WinEvent -MaxEvents 1000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5007; StartTime = $Since14 })
+    $Excluded = @{ Paths = 'folder or file'; Extensions = 'file type'; Processes = 'program'; IpAddresses = 'address'; TemporaryPaths = 'folder' }
+    foreach ($E in $Settings) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')".Trim() } } catch { }
+        $Was = "$($Data['Old Value'])"; $Now = "$($Data['New Value'])"
+        if ($Now -match '\\Exclusions\\(\w+)\\(.+?) = ' -and $Excluded.ContainsKey($Matches[1])) {
+            Add-Event $E.TimeCreated 'Problem' "Defender exclusion added: $($Matches[2])" 'Warning' 'Microsoft Defender' "Defender no longer scans this $($Excluded[$Matches[1]]). Programs sometimes add one for speed, but malware adds them to hide: remove it in Windows Security > Virus and threat protection > Manage settings > Exclusions unless you know why it is there."
+        } elseif (-not $Now -and $Was -match '\\Exclusions\\(\w+)\\(.+?) = ' -and $Excluded.ContainsKey($Matches[1])) {
+            Add-Event $E.TimeCreated 'Change' "Defender exclusion removed: $($Matches[2])" -Row 'Microsoft Defender'
+        } elseif ($Now -match '\\Threats\\ThreatIDDefaultAction\\(\d+) = 0x([0-9a-fA-F]+)' -and [Convert]::ToInt32($Matches[2], 16) -in 6, 9) {
+            # (Allowed, and maybe taken back later: the setting removed again.)
+            $Threat = $Matches[1]; $At = $E.TimeCreated
+            $Undone = @($Settings | Where-Object { $_.TimeCreated -gt $At -and "$($_.Message)" -match "ThreatIDDefaultAction\\$Threat = " -and "$($_.Message)" -match '(?m)New value:\s*$' } | Sort-Object TimeCreated)[0]
+            if ($Undone) { Add-Event $At 'Problem' 'Defender set to allow a threat it found, then undone' 'Info' 'Microsoft Defender' "Someone chose Allow for threat $Threat; it was taken back at $($Undone.TimeCreated.ToString('g')), so Defender deals with it again." }
+            else { Add-Event $At 'Problem' 'Defender set to allow a threat it found' 'Warning' 'Microsoft Defender' "Someone chose Allow for threat $Threat, so Defender leaves it alone. Unless you are sure it is safe, remove it in Windows Security > Protection history > Allowed threats." }
+        } elseif ($Now -match '\\Features\\TamperProtection = 0x([0-9a-fA-F]+)' -and -not ([Convert]::ToInt32($Matches[1], 16) -band 1)) {
+            Add-Event $E.TimeCreated 'Problem' 'Defender tamper protection turned off' 'Warning' 'Microsoft Defender' 'Programs can now change Defender settings. Turn it back on in Windows Security > Virus and threat protection > Manage settings.'
+        } elseif ($Now -match '\\(DisableAntiSpyware|DisableAntiVirus) = 0x0*1\b') {
+            Add-Event $E.TimeCreated 'Problem' 'Defender turned off by a setting' 'Warning' 'Microsoft Defender' 'A policy or program turned Defender off. Another antivirus may do this when it takes over; if none is installed, this computer is unprotected.'
+        }
+    }
+
+    # Defender scans: full and custom scans and how long they took, and scans stopped early or failed (the daily quick
+    # scans are left out). What they found is listed as threats found.
+    $Scans = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1001, 1002, 1005; StartTime = $Since14 })
+    foreach ($E in $Scans) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')".Trim() } } catch { }
+        $Kind = "$($Data['Scan Parameters'])" -replace ' scan$', '' -replace ' Scan$', ''
+        $Quick = $Kind -match '^Quick'
+        switch ($E.Id) {
+            1001 { if (-not $Quick) { $Took = '{0} h {1} min' -f [int]$Data['Scan Time Hours'], [int]$Data['Scan Time Minutes']; Add-Event $E.TimeCreated 'Change' "Defender $($Kind.ToLower()) scan finished" -Row 'Microsoft Defender' -Detail "It took $($Took -replace '^0 h ', '')." } }
+            1002 { if (-not $Quick) { Add-Event $E.TimeCreated 'Change' "Defender $($Kind.ToLower()) scan stopped before it finished" -Row 'Microsoft Defender' -Detail "$(if ($Data['Stop Reason']) { "$($Data['Stop Reason'].TrimEnd('.'))." })" } }
+            1005 { Add-Event $E.TimeCreated 'Problem' "Defender $($Kind.ToLower()) scan failed" 'Warning' 'Microsoft Defender' "$(if ($Data['Error Description']) { "$($Data['Error Description'].TrimEnd('.')). " })Run it again from Windows Security; if it keeps failing, restart the computer first." }
+        }
+    }
+
+    # New devices: hardware Windows set up for the first time (not a new driver for one it had). Devices Windows makes
+    # for itself, drives' volumes, and USB drives (listed when plugged in) are left out. Many in a day are one entry.
+    $Setup = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Kernel-PnP/Configuration'; Id = 400; StartTime = $Since14 })
+    $DeviceName = { param([string]$Id)
+        $Key = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$Id" -ErrorAction SilentlyContinue
+        $Name = if ($Key.FriendlyName) { "$($Key.FriendlyName)" } elseif ($Key.DeviceDesc) { ("$($Key.DeviceDesc)" -split ';')[-1] } else { '' }
+        if ($Name) { $Name } else { ($Id -split '\\')[0] + ' device' }
+    }
+    $Fresh = @(foreach ($E in $Setup) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')" } } catch { }
+        $Id = "$($Data['DeviceInstanceId'])"
+        if ($Data['DeviceUpdated'] -eq 'true' -or $Id -match '^(SWD|ROOT|STORAGE|USBSTOR|HTREE|ACPI_HAL|UMB|SCSI\\Disk)\\?') { continue }
+        [pscustomobject]@{ When = $E.TimeCreated; Name = (& $DeviceName $Id); Maker = "$($Data['DriverProvider'])" }
+    })
+    foreach ($G in @($Fresh | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+        $Sorted = @($G.Group | Sort-Object When -Descending)
+        if ($G.Count -le 6) { foreach ($X in $Sorted) { Add-Event $X.When 'Driver' "New device: $($X.Name)" -Row 'Devices' -Detail "$(if ($X.Maker) { "Driver from $($X.Maker)." })" }; continue }
+        Add-Event $Sorted[0].When 'Driver' "$($G.Count) new devices set up" -Row 'Devices' -Detail "$((@($Sorted | ForEach-Object Name | Select-Object -Unique | Select-Object -First 8)) -join ', ')$(if ($G.Count -gt 8) { ', and more' }). Often a new dock, monitor or computer part, or Windows setting up its own devices after an update."
+    }
+
+    # Devices that disconnected without being ejected (USB, HID and Bluetooth; the same as Devices that dropped): a
+    # device a day, when it happened 3 times or more that day or the device stopped answering (unplugging is normal).
+    $Drops = @(Get-WinEvent -MaxEvents 3000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Kernel-PnP/Device Management'; Id = 1010, 1011; StartTime = $Since14 } |
+        Where-Object { "$($_.Properties[0].Value)" -match '^(USB|HID|BTHENUM|BTHLE|BTHLEDEVICE|USBSTOR)\\' })
+    foreach ($G in @($Drops | Group-Object { "$($_.TimeCreated.ToString('yyyyMMdd'))|$($_.Properties[0].Value)" })) {
+        $Bad = @($G.Group | Where-Object Id -eq 1011).Count
+        if ($G.Count -lt 3 -and -not $Bad) { continue }
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Id = "$($Last.Properties[0].Value)"
+        $Name = if ($Id -match 'VID_0000&PID_0') { 'an unknown USB device (it did not answer)' } else { & $DeviceName $Id }
+        Add-Event $Last.TimeCreated 'Driver' "Device disconnected$(if ($G.Count -gt 1) { " $($G.Count) times" }): $Name" $(if ($Bad -or $G.Count -ge 5) { 'Warning' } else { 'Info' }) 'Devices that dropped (7 days)' "$(if ($Bad) { 'It stopped answering: a failing device or cable. ' })Without being ejected: unplugged by hand, or it dropped by itself. One that drops by itself: try another USB port and cable."
+    }
+
+    # Name lookups (DNS) timing out: no DNS server answered, so sites did not open even if the connection was up. By day.
+    # One now and then means nothing: a day with 3 or more (reverse lookups of addresses left out).
+    $Lookups = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-DNS-Client'; Id = 1014; StartTime = $Since14 } | Where-Object { "$($_.Properties[0].Value)" -notmatch '\.(in-addr|ip6)\.arpa\.?$' })
+    foreach ($G in @($Lookups | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') } | Where-Object { $_.Count -ge 3 })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Names = @($G.Group | ForEach-Object { "$($_.Properties[0].Value)" } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 3) -join ', '
+        Add-Event $Last.TimeCreated 'Network' "Name lookups timed out $($G.Count) times that day" $(if ($G.Count -ge 20) { 'Warning' } else { 'Info' }) 'Internet' "No DNS server answered$(if ($Names) { ", for $Names" }), so sites and apps could not connect for a moment: it feels like the internet is slow or down. Many of them: restart the router, or set a public DNS server in the adapter settings."
+    }
+
+    # Smaller things that matter when they happen: a drive almost full, backups failing, signing in with a temporary
+    # profile, printer errors, and on a laptop the battery running low and the charger plugged in or out.
+    $Full = @(try { Get-WinEvent -MaxEvents 100 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'srv'; Id = 2013; StartTime = $Since14 } } catch { })
+    foreach ($G in @($Full | Group-Object { "$($_.TimeCreated.ToString('yyyyMMdd'))|$(if ("$($_.Message)" -match '([A-Z]:)') { $Matches[1] })" })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $Letter = if ("$($Last.Message)" -match '([A-Z]:)') { $Matches[1] } else { '' }
+        Add-Event $Last.TimeCreated 'Problem' "Drive almost full$(if ($Letter) { ": $Letter" })" 'Warning' '' 'Windows warned that the drive is at or near capacity: updates fail, programs crash and the computer slows down. Free some space (Clean up junk files helps).'
+    }
+    $Backups = @(
+        @(try { Get-WinEvent -MaxEvents 100 -ErrorAction Stop -FilterHashtable @{ ProviderName = 'Microsoft-Windows-Backup'; Level = 1, 2; StartTime = $Since14 } } catch { }) | ForEach-Object { @{ E = $_; Name = 'Windows Backup'; Level = 'Warning' } }
+        @(try { Get-WinEvent -MaxEvents 100 -ErrorAction Stop -FilterHashtable @{ ProviderName = 'Microsoft-Windows-FileHistory-Core'; Id = 201, 203; StartTime = $Since14 } } catch { }) | ForEach-Object { @{ E = $_; Name = 'File History'; Level = 'Warning' } }
+        @(try { Get-WinEvent -MaxEvents 200 -ErrorAction Stop -FilterHashtable @{ LogName = 'Application'; ProviderName = 'VSS'; Level = 2; StartTime = $Since14 } } catch { }) | ForEach-Object { @{ E = $_; Name = 'Volume Shadow Copy'; Level = 'Info' } }
+    )
+    foreach ($G in @($Backups | Where-Object { $_.E } | Group-Object { "$($_.E.TimeCreated.ToString('yyyyMMdd'))|$($_.Name)" })) {
+        $Last = @($G.Group | Sort-Object { $_.E.TimeCreated } -Descending)[0]
+        $First = ((("$($Last.E.Message)" -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1) -as [string]).Trim()
+        $What = if ($Last.Name -eq 'Volume Shadow Copy') { 'Volume Shadow Copy error' } else { "$($Last.Name) failed" }
+        Add-Event $Last.E.TimeCreated 'Problem' "$What$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" $Last.Level '' "$First$(if ($Last.Name -eq 'Volume Shadow Copy') { ' Restore points and backups use it, so they may fail too.' } else { ' Check that the backup drive is connected and has room.' })"
+    }
+    foreach ($E in @(try { Get-WinEvent -MaxEvents 50 -ErrorAction Stop -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-User Profiles Service'; Id = 1511, 1515; StartTime = $Since14 } } catch { })) {
+        if ($E.Id -eq 1511) { Add-Event $E.TimeCreated 'Problem' 'Signed in with a temporary profile' 'Problem' 'Profile' "Windows could not load the account's own profile, so its files, desktop and settings were missing, and what is changed is lost at sign-out. Restart; if it happens again, the profile needs repairing." }
+        else { Add-Event $E.TimeCreated 'Problem' 'Profile backed up after a problem loading it' 'Warning' 'Profile' 'Windows will try the backup next time if the profile cannot be loaded.' }
+    }
+    $Printing = @(try { Get-WinEvent -MaxEvents 300 -ErrorAction Stop -FilterHashtable @{ LogName = 'Microsoft-Windows-PrintService/Admin'; Level = 2, 3; StartTime = $Since14 } } catch { })
+    foreach ($G in @($Printing | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Driver' "Printer problem$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Info' 'Printers' ((("$($Last.Message)" -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1) -as [string]).Trim()
+    }
+    $Battery = @(try { Get-WinEvent -MaxEvents 1000 -ErrorAction Stop -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 105, 524; StartTime = $Since14 } } catch { })
+    foreach ($E in @($Battery | Where-Object { $_.Id -eq 524 })) {
+        $Data = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $Data[$D.Name] = "$($D.'#text')" } } catch { }
+        $Left = "$($Data['RemainingPercentage'])"
+        Add-Event $E.TimeCreated 'Power' "Battery ran low$(if ($Left) { " ($Left% left)" })" $(if ($Left -and [int]$Left -le 5) { 'Warning' } else { 'Info' }) 'Battery' 'Windows warns, then sleeps or hibernates when it is nearly empty. Plug in the charger.'
+    }
+    foreach ($G in @($Battery | Where-Object { $_.Id -eq 105 } | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Off = @($G.Group | Where-Object { $D = try { ([xml]$_.ToXml()).Event.EventData.Data | Where-Object { $_.Name -eq 'AcOnline' } } catch { $null }; "$($D.'#text')" -eq 'false' })
+        if (-not $Off) { continue }
+        $Last = @($Off | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Power' "Unplugged from the charger$(if ($Off.Count -gt 1) { " $($Off.Count) times that day" })" -Row 'Battery' -Detail "The last at $($Last.TimeCreated.ToString('t'))."
+    }
     # Windows upgraded to a new version (or reinstalled in place): Windows keeps the old version's details under
     # HKLM\SYSTEM\Setup\Source OS, and its install date becomes the upgrade's.
     $Now = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue

@@ -88,6 +88,8 @@ $Events = @(
     New-Event 4 '14:41' 'Problem' 'Display driver stopped responding and recovered' 'Warning' 'Display driver resets (30 days)' 'Intel(R) Iris(R) Xe Graphics'
     New-Event 4 '14:40' 'Driver' 'Installed driver: Intel(R) Iris(R) Xe Graphics 32.0.101.6078' 'Info' 'Devices' 'Intel Corporation'
     New-Event 3 '10:15' 'Driver' 'USB drive plugged in: SanDisk Ultra (64 GB)'
+    New-Event 5 '09:41' 'Driver' 'New device: Logitech USB Receiver' 'Info' 'Devices' 'Driver from Microsoft.'
+    New-Event 6 '12:30' 'Change' 'Defender full scan finished' 'Info' 'Microsoft Defender' 'It took 1 h 12 min.'
     New-Event 5 '19:40' 'Network' 'Network disconnected: CONTOSO-Guest' 'Info' 'Internet' 'Wi-Fi "CONTOSO-Guest" on Intel(R) Wi-Fi 6E AX211 160MHz. Why: the network is disconnected by the driver. Back after 14 s. Got address 198.51.100.42 (from the router by DHCP), router 198.51.100.1, DNS 198.51.100.1.'
     New-Event 7 '21:12' 'Network' 'Ran out of network ports (TCP)' 'Warning' 'Network ports in use' 'Held the most ports at 9:12 PM: VPNClient (15,870 TCP, 4 UDP); msedge (96 TCP, 12 UDP); ms-teams (41 TCP, 8 UDP). A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If the same program shows up each time, it is leaking connections: update it, or ask its maker.'
     New-Event 4 '15:02' 'Problem' 'Processor slowed down for about 12 min' 'Info' 'Processor slowdowns (7 days)' 'The firmware held the processor below its normal speed, nearly always because of heat or a weak power adapter.'
