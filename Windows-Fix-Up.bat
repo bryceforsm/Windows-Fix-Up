@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.23'
+$ScriptVersion = '2026.12.31.24'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4716,6 +4716,124 @@ Invoke-Check 'Timeline' {
         $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
         $Names = @($G.Group | ForEach-Object { "$($_.Properties[0].Value)" } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 3) -join ', '
         Add-Event $Last.TimeCreated 'Network' "Name lookups timed out $($G.Count) times that day" $(if ($G.Count -ge 20) { 'Warning' } else { 'Info' }) 'Internet' "No DNS server answered$(if ($Names) { ", for $Names" }), so sites and apps could not connect for a moment: it feels like the internet is slow or down. Many of them: restart the router, or set a public DNS server in the adapter settings."
+    }
+
+    $EventData = { param($E) $Out = @{}; try { foreach ($X in ([xml]$E.ToXml()).Event.EventData.Data) { $Out["$($X.Name)"] = "$($X.'#text')".Trim() } } catch { }; $Out }
+    $AsTime = { param([double]$Ms) $S = [int][Math]::Round($Ms / 1000); if ($S -ge 60) { '{0} min {1} s' -f [int][Math]::Floor($S / 60), ($S % 60) } else { "$S s" } }
+
+    # Services disabled (or turned back on): a tweak tool or malware turning off Windows Update, Defender or printing.
+    # Windows moves some of its own services between automatic and manual all the time; that is left out. (The start
+    # types are in the computer's language: one now disabled is found by its setting too.)
+    $Vital = @{ wuauserv = 'Windows Update'; UsoSvc = 'Windows Update'; WaaSMedicSvc = 'Windows Update'; BITS = 'Windows Update and downloads'; TrustedInstaller = 'Windows Update'
+                WinDefend = 'Microsoft Defender'; SecurityHealthService = 'Windows Security'; wscsvc = 'Windows Security'; mpssvc = 'the firewall'; BFE = 'the firewall'
+                EventLog = 'the event logs'; Dhcp = 'the network'; Dnscache = 'the internet'; nsi = 'the network'; WlanSvc = 'Wi-Fi'; Audiosrv = 'sound'; W32Time = 'the clock'
+                CryptSvc = 'updates and signed programs'; Winmgmt = 'much of Windows'; LanmanWorkstation = 'shared folders'; Spooler = 'printing' }
+    $Changed = @(Get-WinEvent -MaxEvents 1000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7040; StartTime = $Since14 } | Sort-Object TimeCreated)
+    $Brief = @()
+    foreach ($E in $Changed) {
+        $P = $E.Properties; if ($P.Count -lt 4) { continue }
+        $Shown = "$($P[0].Value)"; $Key = "$($P[3].Value)"; $Was = "$($P[1].Value)"; $Now = "$($P[2].Value)"
+        $At = $E.TimeCreated
+        $Later = @($Changed | Where-Object { $_.TimeCreated -gt $At -and "$($_.Properties[3].Value)" -eq $Key } | Sort-Object TimeCreated)
+        $Off = $Now -match 'disabled' -or (-not $Later -and $Was -notmatch 'disabled' -and (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Key" -Name Start -ErrorAction SilentlyContinue).Start -eq 4)
+        if ($Off) {
+            # (Turned back on within half an hour, such as during a repair: one entry, a note.)
+            $Back = @($Later | Where-Object { "$($_.Properties[1].Value)" -match 'disabled' -and ($_.TimeCreated - $At).TotalMinutes -le 30 })[0]
+            if ($Back) { $Brief += @($Back); Add-Event $At 'Change' "Service disabled for a moment: $Shown" -Row 'Services not running' -Detail "Turned back on $([Math]::Max(1, [int]($Back.TimeCreated - $At).TotalMinutes)) min later. Repairs and installers do this while they work."; continue }
+            # (A part of Windows: its program is Microsoft's. Some makers put theirs in the Windows folder too.)
+            $Image = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Key" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath)"
+            $Exe = [Environment]::ExpandEnvironmentVariables($(if ($Image -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($Image -match '^\s*(.+?\.(exe|sys))\b') { $Matches[1] } else { $Image })) -replace '^\\SystemRoot\\', "$env:SystemRoot\" -replace '^\\\?\?\\', ''
+            if ($Exe -match '^(system32|SysWOW64)\\') { $Exe = Join-Path $env:SystemRoot $Exe }
+            $Image = if ($Exe -and (Test-Path -LiteralPath $Exe)) { "$((Get-Item -LiteralPath $Exe).VersionInfo.CompanyName)" } else { '' }
+            if ($Vital[$Key]) { Add-Event $At 'Change' "Service disabled: $Shown" 'Warning' 'Services not running' "Windows needs it for $($Vital[$Key]). A tweak or cleanup tool may have turned it off, or malware did. Set it back to Automatic in Services, or run Windows Fix-Up." }
+            elseif ($Image -match '^Microsoft') { Add-Event $At 'Change' "Service disabled: $Shown" -Row 'Services not running' -Detail 'A part of Windows, turned off by hand or by a tweak or cleanup tool. The feature it runs stops working until it is set back to Automatic or Manual in Services.' }
+            else { Add-Event $At 'Change' "Service disabled: $Shown" -Row 'Services not running' -Detail 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.' }
+        } elseif ($Was -match 'disabled' -and $E -notin $Brief) {
+            Add-Event $E.TimeCreated 'Change' "Service turned back on: $Shown" -Row 'Services not running' -Detail "It was disabled; now it starts $(if ($Now -match 'auto') { 'with Windows' } else { 'when needed' })."
+        }
+    }
+
+    # Slow starts and shutdowns, and what slowed them (Windows times each one; only an administrator can read it).
+    # The programs, drivers, services and devices it names are logged together with the start or shutdown.
+    $Timed = @(try { Get-WinEvent -MaxEvents 400 -ErrorAction Stop -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 100, 101, 102, 103, 106, 109, 200, 201, 203, 205; StartTime = $Since14 } } catch { })
+    foreach ($E in @($Timed | Where-Object { $_.Id -in 100, 200 })) {
+        $D = & $EventData $E
+        $Boot = $E.Id -eq 100
+        $Ms = [double]"0$(if ($Boot) { $D['BootTime'] } else { $D['ShutdownTime'] })"
+        $At = $E.TimeCreated; try { $At = [datetime]::Parse($(if ($Boot) { $D['BootStartTime'] } else { $D['ShutdownStartTime'] })).ToLocalTime() } catch { }
+        $Mark = $E.TimeCreated
+        $Culprits = @($Timed | Where-Object { $(if ($Boot) { $_.Id -in 101, 102, 103, 106, 109 } else { $_.Id -in 201, 203, 205 }) -and [Math]::Abs(($_.TimeCreated - $Mark).TotalMinutes) -le 3 } | ForEach-Object {
+            $C = & $EventData $_
+            $What = if ($C['FriendlyName']) { $C['FriendlyName'] } elseif ($C['Name']) { $C['Name'] } else { '' }
+            if ($What) { [pscustomobject]@{ Name = "$What$(switch ($_.Id) { 102 { ' (driver)' } 103 { ' (service)' } 203 { ' (service)' } 109 { ' (device)' } })"; Extra = [double]"0$($C['DegradationTime'])" } }
+        } | Sort-Object Extra -Descending)
+        $Limit = if ($Boot) { 120000 } else { 60000 }
+        if ($Ms -lt $Limit -and -not ($Culprits | Where-Object { $_.Extra -ge 5000 })) { continue }
+        $By = @($Culprits | Select-Object -First 4 | ForEach-Object { "$($_.Name), $(& $AsTime $_.Extra) longer than usual" }) -join '; '
+        $Level = if ($Ms -ge 2 * $Limit) { 'Warning' } else { 'Info' }
+        if ($Boot) { Add-Event $At 'Power' "Slow start: took $(& $AsTime $Ms)" $Level 'Startup time' "$(if ($By) { "Slowed by $By. " })Until the desktop was ready. Fewer startup programs (Task Manager > Startup apps) and an SSD make it faster." }
+        else { Add-Event $At 'Power' "Slow shutdown: took $(& $AsTime $Ms)" $Level 'Startup time' "$(if ($By) { "Held up by $By. " })Usually a program or service that took long to close." }
+    }
+
+    # Windows running low on memory: it names the programs using the most, the likely cause. A day at a time.
+    $LowMemory = @(Get-WinEvent -MaxEvents 200 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Resource-Exhaustion-Detector'; Id = 2004; StartTime = $Since14 })
+    foreach ($G in @($LowMemory | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        $D = & $EventData $Last
+        $Top = @(foreach ($N in 1..3) { if ($D["Process_$($N)_Name"]) { "$($D["Process_$($N)_Name"]) ($([Math]::Round([double]"0$($D["Process_$($N)_CommitCharge"])" / 1GB, 1)) GB)" } }) -join ', '
+        Add-Event $Last.TimeCreated 'Problem' "Windows ran low on memory$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" 'Warning' 'Using the most memory' "$(if ($Top) { "Using the most: $Top. " })Programs may have frozen or closed. Close what is not in use; one using much more than usual may be leaking memory (restart it)."
+    }
+
+    # Secure Boot certificates: Microsoft's first ones expire in 2026, and Windows puts the new ones in the firmware.
+    # Updated: once. Still waiting: once, if not updated since. Failed (the firmware refused it): once a day.
+    $SecureUpdates = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-TPM-WMI'; Id = 1795, 1796, 1797, 1798, 1799, 1801, 1802, 1803, 1808; StartTime = $Since14 } | Sort-Object TimeCreated -Descending)
+    $Applied = @($SecureUpdates | Where-Object Id -in 1799, 1808)[0]
+    if ($Applied) { Add-Event $Applied.TimeCreated 'Update' 'Secure Boot certificates updated' -Row 'Secure Boot and TPM' -Detail 'Windows put the new Secure Boot certificates (2023) in the firmware, so the computer keeps getting boot security fixes after the old ones expire.' }
+    $Waiting = @($SecureUpdates | Where-Object Id -eq 1801)[0]
+    if ($Waiting -and -not ($Applied -and $Applied.TimeCreated -gt $Waiting.TimeCreated)) { Add-Event $Waiting.TimeCreated 'Update' 'Secure Boot certificates waiting to be applied' -Row 'Secure Boot and TPM' -Detail 'Windows has the new certificates but has not put them in the firmware yet; it tries again at restarts. If this stays for weeks, a firmware (BIOS/UEFI) update from the computer maker usually lets it finish.' }
+    foreach ($G in @($SecureUpdates | Where-Object Id -in 1795, 1796, 1797, 1798, 1802, 1803 | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = $G.Group[0]
+        Add-Event $Last.TimeCreated 'Update' 'Secure Boot certificate update failed' 'Warning' 'Secure Boot and TPM' "$(((("$($Last.Message)" -split "`r?`n")[0] -replace 'For more information.*$', '').Trim() -replace '\.+$', '')). A firmware (BIOS/UEFI) update from the computer maker usually fixes it."
+    }
+
+    # Antivirus turned off, snoozed or expired (any antivirus Windows Security knows, not just Defender), and back on.
+    # The first report of each is left out when it is on (it was already).
+    $AvStates = @(Get-WinEvent -MaxEvents 1000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SecurityCenter'; Id = 15; StartTime = $Since14 } | Sort-Object TimeCreated)
+    $Before = @{}
+    foreach ($E in $AvStates) {
+        if ($E.Properties.Count -lt 2) { continue }
+        $Product = "$($E.Properties[0].Value)"; $State = "$($E.Properties[1].Value)" -replace '^SECURITY_PRODUCT_STATE_', ''
+        $Had = $Before[$Product]; $Before[$Product] = $State
+        if ($State -eq $Had -or (-not $Had -and $State -eq 'ON')) { continue }
+        $Others = @($Before.Keys | Where-Object { $_ -ne $Product -and $Before[$_] -eq 'ON' })
+        switch ($State) {
+            'ON' { Add-Event $E.TimeCreated 'Change' "Antivirus turned back on: $Product" -Row 'Antivirus' }
+            'OFF' {
+                if ($Others) { Add-Event $E.TimeCreated 'Change' "Antivirus turned off: $Product" -Row 'Antivirus' -Detail "$($Others -join ', ') took over, which is normal: only one antivirus runs at a time." }
+                else { Add-Event $E.TimeCreated 'Problem' "Antivirus turned off: $Product" 'Warning' 'Antivirus' 'No other antivirus was on at the time, so the computer may have been unprotected. Check Windows Security > Virus and threat protection.' }
+            }
+            'SNOOZED' { Add-Event $E.TimeCreated 'Problem' "Antivirus paused: $Product" 'Warning' 'Antivirus' 'Someone paused it for a while. It turns itself back on; until then the computer is less protected.' }
+            'EXPIRED' { Add-Event $E.TimeCreated 'Problem' "Antivirus subscription expired: $Product" 'Warning' 'Antivirus' 'It may stop getting new virus definitions. Renew it, or uninstall it so Microsoft Defender takes over for free.' }
+        }
+    }
+
+    # Programs allowing incoming connections through the firewall (inbound allow rules added by an installer or
+    # program; Windows' own, for Store apps, are left out). A program a minute is one entry; a rule added again by an
+    # update is left out. One in a temporary folder is odd.
+    $Seen = @{}
+    $Rules = @(foreach ($E in @(Get-WinEvent -MaxEvents 1000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Firewall With Advanced Security/Firewall'; Id = 2004, 2071, 2097; StartTime = $Since14 } | Sort-Object TimeCreated)) {
+        $D = & $EventData $E
+        if ($D['Direction'] -ne '1' -or $D['Action'] -ne '3' -or $D['ModifyingApplication'] -match '\\svchost\.exe$') { continue }
+        $Same = "$($D['RuleName'])|$($D['ApplicationPath'])"
+        if ($Seen[$Same] -and ($E.TimeCreated - $Seen[$Same]).TotalMinutes -gt 2) { continue }
+        if (-not $Seen[$Same]) { $Seen[$Same] = $E.TimeCreated }
+        [pscustomobject]@{ When = $E.TimeCreated; Rule = $D['RuleName']; For = $D['ApplicationPath']; By = "$(if ($D['ModifyingApplication']) { Split-Path -Leaf $D['ModifyingApplication'] })" }
+    })
+    foreach ($G in @($Rules | Group-Object { "$($_.By)|$($_.When.ToString('yyyyMMddHHmm'))" })) {
+        $Last = @($G.Group | Sort-Object When -Descending)[0]
+        $Names = @($G.Group | ForEach-Object { if ($_.For) { Split-Path -Leaf $_.For } else { $_.Rule } } | Where-Object { $_ } | Select-Object -Unique)
+        $Odd = @($G.Group | Where-Object { $_.For -match '\\(Temp|Downloads)\\' }).Count
+        Add-Event $Last.When 'Change' "Firewall: incoming connections allowed for $($Names -join ', ')" $(if ($Odd) { 'Warning' } else { 'Info' }) 'Firewall' "$(if ($Last.By) { "Added by $($Last.By)$(if (@($G.Group | ForEach-Object Rule | Select-Object -Unique).Count -gt 1) { " ($(@($G.Group | ForEach-Object Rule | Select-Object -Unique).Count) rules)" }). " })$(if ($Odd) { 'The program runs from a temporary or downloads folder, which is unusual: remove the rule in Windows Security > Firewall > Allow an app, unless you know it. ' } else { 'Installers add these for programs that other devices connect to, such as games, chat apps and media sharing.' })"
     }
 
     # Smaller things that matter when they happen: a drive almost full, backups failing, signing in with a temporary
