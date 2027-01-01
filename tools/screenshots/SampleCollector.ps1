@@ -56,6 +56,7 @@ Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps' 'OK' '' @((New-Field
 Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
 Add-Item 'Connections now' '18 open' 'Info'
+Add-Item 'Network ports in use' '214 of 16,384 TCP ports (1%), 38 of 16,384 UDP (0%)' 'OK' '' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'))
 Start-Section 'Startup and running programs'
 Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'ms-teams 4% (5 processes)' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'msedge 2% (18 processes)' '' 0.2))
 Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB (18 processes)' '' 1.0), (New-Field '' 'ms-teams 1.1 GB (5 processes)' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
@@ -85,7 +86,8 @@ $Events = @(
     New-Event 4 '14:41' 'Problem' 'Display driver stopped responding and recovered' 'Warning' 'Display driver resets (30 days)' 'Intel(R) Iris(R) Xe Graphics'
     New-Event 4 '14:40' 'Driver' 'Installed driver: Intel(R) Iris(R) Xe Graphics 32.0.101.6078' 'Info' 'Devices' 'Intel Corporation'
     New-Event 3 '10:15' 'Driver' 'USB drive plugged in: SanDisk Ultra (64 GB)'
-    New-Event 5 '19:40' 'Network' 'Network disconnected: CONTOSO-Guest' 'Info' 'Internet' 'Wi-Fi "CONTOSO-Guest" on Intel(R) Wi-Fi 6E AX211 160MHz. Why: the network is disconnected by the driver. Back after 14 s.'
+    New-Event 5 '19:40' 'Network' 'Network disconnected: CONTOSO-Guest' 'Info' 'Internet' 'Wi-Fi "CONTOSO-Guest" on Intel(R) Wi-Fi 6E AX211 160MHz. Why: the network is disconnected by the driver. Back after 14 s. Got address 198.51.100.42 (from the router by DHCP), router 198.51.100.1, DNS 198.51.100.1.'
+    New-Event 7 '21:12' 'Network' 'Ran out of network ports (TCP)' 'Warning' 'Network ports in use' 'Held the most ports at 9:12 PM: VPNClient (15,870 TCP, 4 UDP); msedge (96 TCP, 12 UDP); ms-teams (41 TCP, 8 UDP). A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If the same program shows up each time, it is leaking connections: update it, or ask its maker.'
     New-Event 4 '15:02' 'Problem' 'Processor slowed down for about 12 min' 'Info' 'Processor slowdowns (7 days)' 'The firmware held the processor below its normal speed, nearly always because of heat or a weak power adapter.'
     New-Event 8 '09:30' 'Change' 'Memory test: no errors' 'Info' 'Memory test' 'Windows Memory Diagnostic tested the memory and found nothing wrong.'
     New-Event 6 '22:58' 'Problem' 'Windows shut down unexpectedly' 'Warning' 'Unexpected shutdowns (30 days)' 'The power was lost or the computer stopped responding'

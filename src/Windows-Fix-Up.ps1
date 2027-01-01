@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.17'
+$ScriptVersion = '2026.12.31.18'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4422,6 +4422,23 @@ Invoke-Check 'Timeline' {
         @($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object TimeCreated))
     $NetLog = @(Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10000, 10001; StartTime = $Since14 })
     $Drops = @($NetLog | Where-Object { $_.Id -eq 10001 } | Where-Object { $At = $_.TimeCreated; -not @($Quiet | Where-Object { [Math]::Abs(($_ - $At).TotalMinutes) -le 3 }).Count })
+    # What Windows Fix-Up's watch recorded (the button under "Network ports in use"): who held the network ports when
+    # they ran out (event 100), and the address this computer got when it connected to a network (event 101). Each
+    # message is lines of "Name: value".
+    # (Windows refuses the query, rather than finding nothing, until the watch has set up its event source.)
+    $Watched = @(try { Get-WinEvent -MaxEvents 2000 -ErrorAction Stop -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Windows-Fix-Up'; Id = 100, 101; StartTime = $Since14 } } catch { }) | ForEach-Object {
+        $Lines = @("$($_.Message)" -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $Pairs = @{}
+        foreach ($Line in $Lines) { if ($Line -match '^([A-Za-z][A-Za-z ]*): (.+)$') { $Pairs[$Matches[1]] = @(@($Pairs[$Matches[1]]) + $Matches[2] | Where-Object { $_ }) } }
+        [pscustomobject]@{ When = $_.TimeCreated; Id = $_.Id; First = $(if ($Lines) { $Lines[0] } else { '' }); Pairs = $Pairs }
+    }
+    $Watched = @($Watched)
+    $Leases = @($Watched | Where-Object { $_.Id -eq 101 } | Sort-Object When)
+    # The address a connection got, as a sentence: "Got address 192.168.1.20 (from the router by DHCP), router 192.168.1.1."
+    $GotAddress = { param($W) if (-not $W -or -not $W.Pairs['Address']) { return '' }
+        $List = @($W.Pairs['Address'] | Where-Object { $_ -notlike 'none*' } | ForEach-Object { if ($_ -match '^([^/,]+)(/\d+)?, (.+)$') { "$($Matches[1]) ($($Matches[3]))" } else { $_ } })
+        if (-not $List) { return 'It had no address 40 seconds later.' }
+        "Got address $($List -join ', ')$(if ($W.Pairs['Router']) { ", router $($W.Pairs['Router'][0])" })$(if ($W.Pairs['DNS']) { ", DNS $($W.Pairs['DNS'][0])" })." }
     if ($Drops) {
         $Wlan = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Id = 8001, 8003; StartTime = $Since14 })
         $Ncsi = @(Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NCSI/Operational'; Id = 4042; StartTime = $Since14 })
@@ -4455,7 +4472,8 @@ Invoke-Check 'Timeline' {
             # When it came back: the same network connected again, or for Wi-Fi the next connection.
             $Back = @($NetLog | Where-Object { $_.Id -eq 10000 -and $_.TimeCreated -gt $At -and "$($_.Properties[2].Value)".Trim('{}').ToUpper() -eq $Id } | Sort-Object TimeCreated)[0]
             if (-not $Back -and $Wifi) { $Back = @($Wlan | Where-Object { $_.Id -eq 8001 -and $_.TimeCreated -gt $At } | Sort-Object TimeCreated)[0] }
-            [pscustomobject]@{ When = $At; Net = $Net; How = $How; Why = $Why; Back = $(if ($Back) { "Back after $(& $Span ($Back.TimeCreated - $At))." } else { 'It did not connect again before the next sleep, restart or now.' }) }
+            $Got = if ($Back) { & $GotAddress @($Leases | Where-Object { $_.When -ge $Back.TimeCreated.AddSeconds(-5) -and $_.When -le $Back.TimeCreated.AddMinutes(2) })[0] } else { '' }
+            [pscustomobject]@{ When = $At; Net = $Net; How = $How; Why = $Why; Back = $(if ($Back) { "Back after $(& $Span ($Back.TimeCreated - $At)).$(if ($Got) { " $Got" })" } else { 'It did not connect again before the next sleep, restart or now.' }) }
         }
         foreach ($G in @($Dropped | Group-Object { $_.When.ToString('yyyyMMdd') })) {
             if ($G.Count -le 4) {
@@ -4472,11 +4490,30 @@ Invoke-Check 'Timeline' {
     }
     # Running out of network ports: a program opened more connections than Windows allows at once, so new connections
     # (web pages, apps) failed for a while, which feels like the internet stopping. By day.
+    # The watch names the programs that held the most ports when it happened.
     $Ports = @($System | Where-Object { $_.ProviderName -eq 'Tcpip' -and $_.Id -in 4231, 4266 })
     foreach ($G in @($Ports | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
         $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
         $Which = @($G.Group | ForEach-Object { if ($_.Id -eq 4231) { 'TCP' } else { 'UDP' } } | Select-Object -Unique) -join ' and '
-        Add-Event $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Connections now' 'A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software): Connections now lists each program with how many it has open.'
+        $PortDay = $Last.TimeCreated.Date
+        $Seen = @($Watched | Where-Object { $_.Id -eq 100 -and $_.When.Date -eq $PortDay } | Sort-Object When -Descending)
+        $HeldBy = foreach ($W in $Seen) {
+            $Names = @($W.Pairs['Program'] | Where-Object { $_ -notlike 'closed*' } | Select-Object -First 3 | ForEach-Object { if ($_ -match '^(.+?) \(PID \d+\): (\d+) TCP, (\d+) UDP') { "$($Matches[1]) ($($Matches[2]) TCP, $($Matches[3]) UDP)" } })
+            if ($Names) { "Held the most ports at $($W.When.ToString('t')): $($Names -join '; ')."; break }
+        }
+        $Advice = if ($HeldBy) { 'If the same program shows up each time, it is leaking connections: update it, or ask its maker.' } else { 'If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software). Watch for this (under Network ports in use) records which program held them next time.' }
+        Add-Event $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Network ports in use' "$(if ($HeldBy) { "$HeldBy " })A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. $Advice"
+    }
+    # A new address on a network the watch saw before (the router gave out another, or it was changed by hand).
+    $Before = @{}
+    foreach ($W in $Leases) {
+        $Key = "$($W.Pairs['NetworkId'])|$($W.Pairs['Adapter'])"; $Ip = @($W.Pairs['Address'] | ForEach-Object { (($_ -split ',')[0]) -replace '/\d+', '' }) -join ', '
+        if (-not $Ip -or $Ip -like 'none*') { continue }
+        if ($Before.ContainsKey($Key) -and $Before[$Key] -ne $Ip) {
+            $OnNet = "$(@($W.Pairs['Network'])[0])"
+            Add-Event $W.When 'Network' "New address$(if ($OnNet) { " on $OnNet" }): $Ip" -Row 'Internet' -Detail "Was $($Before[$Key]). $(& $GotAddress $W) Adapter: $(@($W.Pairs['Adapter'])[0])."
+        }
+        $Before[$Key] = $Ip
     }
     # Restore points and Windows Fix-Up's runs.
     try {
@@ -6000,6 +6037,39 @@ Invoke-Check 'Connections' {
     if ($AllPorts -contains 3389) {
         Add-Item 'Remote Desktop' 'On: this computer accepts Remote Desktop connections' 'Note' 'Anyone with an administrator or Remote Desktop Users account and the password can sign in from another computer. If you do not use it, turn it off in Settings > System > Remote Desktop.'
     }
+}
+# Network ports: each connection a program opens takes a port from a range Windows sets aside (usually 16,384 for TCP
+# and as many for UDP). When one program takes them all, new connections fail until it lets go, which feels like the
+# internet stopping (the timeline shows when it happened). Who holds the most now, and the watch that records who held
+# them when it happens (a scheduled task, set up with the button).
+Invoke-Check 'Network ports' {
+    $TcpSet = @(Get-NetTCPSetting -ErrorAction SilentlyContinue | Where-Object { $_.DynamicPortRangeNumberOfPorts })[0]
+    $UdpSet = Get-NetUDPSetting -ErrorAction SilentlyContinue
+    $TcpFirst = if ($TcpSet) { [int]$TcpSet.DynamicPortRangeStartPort } else { 49152 }; $TcpSize = if ($TcpSet) { [int]$TcpSet.DynamicPortRangeNumberOfPorts } else { 16384 }
+    $UdpFirst = if ($UdpSet.DynamicPortRangeStartPort) { [int]$UdpSet.DynamicPortRangeStartPort } else { 49152 }; $UdpSize = if ($UdpSet.DynamicPortRangeNumberOfPorts) { [int]$UdpSet.DynamicPortRangeNumberOfPorts } else { 16384 }
+    $Tcp = @(Get-NetTCPConnection -ErrorAction Stop | Where-Object { [int]$_.LocalPort -ge $TcpFirst -and [int]$_.LocalPort -lt $TcpFirst + $TcpSize -and "$($_.State)" -ne 'Listen' })
+    $Udp = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { [int]$_.LocalPort -ge $UdpFirst -and [int]$_.LocalPort -lt $UdpFirst + $UdpSize })
+    $TcpShare = $Tcp.Count / [Math]::Max(1, $TcpSize); $UdpShare = $Udp.Count / [Math]::Max(1, $UdpSize)
+    $Share = [Math]::Max($TcpShare, $UdpShare)
+    $Held = @{}
+    foreach ($C in $Tcp) { $K = [int]$C.OwningProcess; if (-not $Held.ContainsKey($K)) { $Held[$K] = @{ Tcp = 0; Udp = 0; Waiting = 0 } }; $Held[$K].Tcp++; if ("$($C.State)" -in 'TimeWait', 'CloseWait', 'FinWait2') { $Held[$K].Waiting++ } }
+    foreach ($U in $Udp) { $K = [int]$U.OwningProcess; if (-not $Held.ContainsKey($K)) { $Held[$K] = @{ Tcp = 0; Udp = 0; Waiting = 0 } }; $Held[$K].Udp++ }
+    $Services = @{}
+    foreach ($S in @(Get-CimInstance Win32_Service -Filter 'ProcessId > 0' -ErrorAction SilentlyContinue)) { $Services[[int]$S.ProcessId] = @($Services[[int]$S.ProcessId]) + $S.Name | Where-Object { $_ } }
+    $Top = @($Held.Keys | Sort-Object { $Held[$_].Tcp + $Held[$_].Udp } -Descending | Select-Object -First 5)
+    $Fields = @(foreach ($K in $Top) {
+        $P = Get-Process -Id $K -ErrorAction SilentlyContinue
+        $Name = if ($K -eq 0) { 'Closed, waiting to be let go (no program)' } elseif ($K -eq 4) { 'System' } elseif ($P) { $P.ProcessName } else { "process $K" }
+        if ($Name -eq 'svchost' -and $Services[$K]) { $Name = "svchost ($(@($Services[$K] | Select-Object -First 3) -join ', '))" }
+        $H = $Held[$K]
+        New-Field $Name ("{0:N0} TCP, {1:N0} UDP{2}" -f $H.Tcp, $H.Udp, $(if ($K -ne 0 -and $H.Waiting) { " ($($H.Waiting) closing)" })) $(if ($P) { Get-ProcessPath $P })
+    })
+    $Task = Get-ScheduledTask -TaskName 'Windows Fix-Up port watch' -ErrorAction SilentlyContinue
+    $Fields += New-Field 'Watch' $(if ($Task) { 'On: when Windows runs out of ports, it records who held them, and the timeline shows it' } else { 'Off' })
+    $Value = '{0:N0} of {1:N0} TCP ports ({2:0}%), {3:N0} of {4:N0} UDP ({5:0}%)' -f $Tcp.Count, $TcpSize, ($TcpShare * 100), $Udp.Count, $UdpSize, ($UdpShare * 100)
+    $Level = if ($Share -ge 0.5) { 'Warning' } elseif ($Share -ge 0.25) { 'Note' } else { 'OK' }
+    $Detail = if ($Share -ge 0.25) { "A program is holding many ports: when they run out, new connections fail. The first program below holds the most; closing or restarting it lets them go." } else { 'Plenty are free. If the timeline shows Windows ran out of ports, the watch records which program held them next time it happens.' }
+    Add-Item 'Network ports in use' $Value $Level $Detail -Fields $Fields -Action @{ Kind = $(if ($Task) { 'WatchOff' } else { 'WatchOn' }) }
 }
 
 # ---------------------------------------------------------------------------
@@ -9388,7 +9458,135 @@ return @{
 }
 '@
 
+# The watch (the button under "Network ports in use"): two scheduled tasks that run as SYSTEM when Windows logs an
+# event, and write what they find to the Application log (source Windows-Fix-Up) for the timeline. Their scripts are
+# kept in Program Files, where only administrators can change them (a task that runs as SYSTEM must not run a file
+# other accounts can replace).
+# When Windows runs out of network ports (Tcpip 4231 or 4266): the programs that held the most (event 100).
+$PortWatchScript = @'
+# Windows Fix-Up port watch: Windows ran out of network ports. Records which programs held the most in the
+# Application log (source Windows-Fix-Up, event 100), for Windows Fix-Up's timeline. At most once in 5 minutes.
+$ErrorActionPreference = 'SilentlyContinue'
+$Last = Get-WinEvent -MaxEvents 1 -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Windows-Fix-Up'; Id = 100 }
+if ($Last -and ((Get-Date) - $Last.TimeCreated).TotalMinutes -lt 5) { return }
+$Tcp = @(Get-NetTCPConnection | Where-Object { "$($_.State)" -ne 'Listen' })
+$Udp = @(Get-NetUDPEndpoint)
+$Held = @{}
+foreach ($C in $Tcp) { $K = [int]$C.OwningProcess; if (-not $Held.ContainsKey($K)) { $Held[$K] = @{ Tcp = 0; Udp = 0 } }; $Held[$K].Tcp++ }
+foreach ($U in $Udp) { $K = [int]$U.OwningProcess; if (-not $Held.ContainsKey($K)) { $Held[$K] = @{ Tcp = 0; Udp = 0 } }; $Held[$K].Udp++ }
+$Services = @{}
+foreach ($S in @(Get-CimInstance Win32_Service -Filter 'ProcessId > 0')) { $Services[[int]$S.ProcessId] = @(@($Services[[int]$S.ProcessId]) + $S.Name | Where-Object { $_ }) }
+$Lines = @("Windows ran out of network ports. In use: $($Tcp.Count) TCP, $($Udp.Count) UDP.")
+foreach ($K in @($Held.Keys | Sort-Object { $Held[$_].Tcp + $Held[$_].Udp } -Descending | Select-Object -First 8)) {
+    $P = Get-Process -Id $K
+    $Name = if ($K -eq 0) { 'closed, waiting to be let go' } elseif ($K -eq 4) { 'System' } elseif ($P) { $P.ProcessName } else { "process $K" }
+    if ($Name -eq 'svchost' -and $Services[$K]) { $Name = "svchost ($(@($Services[$K] | Select-Object -First 3) -join ', '))" }
+    $Lines += "Program: $Name (PID $K): $($Held[$K].Tcp) TCP, $($Held[$K].Udp) UDP$(if ($P.Path) { " | $($P.Path)" })"
+}
+Write-EventLog -LogName Application -Source 'Windows-Fix-Up' -EventId 100 -EntryType Warning -Message ($Lines -join "`r`n")
+'@
+# When this computer connects to a network (NetworkProfile 10000): the address it got, the router and DNS (event 101).
+$NetWatchScript = @'
+# Windows Fix-Up network watch: this computer connected to a network. Records the address it got in the Application
+# log (source Windows-Fix-Up, event 101), for Windows Fix-Up's timeline.
+$ErrorActionPreference = 'SilentlyContinue'
+$Start = Get-Date
+$Connected = Get-WinEvent -MaxEvents 1 -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10000 }
+$Name = "$($Connected.Properties[0].Value)"; $Guid = "$($Connected.Properties[2].Value)".Trim('{}')
+# Wait (up to 40 seconds) for the address: right after connecting there may be none yet, or only a temporary 169.254 one.
+do {
+    $Index = @(Get-NetConnectionProfile | Where-Object { $_.Name -eq $Name } | ForEach-Object InterfaceIndex)
+    $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' -and (-not $Index -or $Index -contains $_.InterfaceIndex) -and @($_.IPv4Address | Where-Object { "$($_.IPAddress)" -notlike '169.254.*' }).Count })
+    if ($Up -and ($Up | Where-Object { $_.IPv4DefaultGateway })) { break }
+    Start-Sleep -Seconds 2
+} while (((Get-Date) - $Start).TotalSeconds -lt 40)
+$Lines = @('Connected to a network.', "Network: $Name", "NetworkId: $Guid")
+foreach ($C in $Up) {
+    $Lines += "Adapter: $($C.InterfaceAlias) ($($C.InterfaceDescription))"
+    foreach ($A in @($C.IPv4Address)) {
+        $How = switch ("$($A.PrefixOrigin)") { 'Dhcp' { 'from the router by DHCP' } 'Manual' { 'set by hand' } default { "$($A.PrefixOrigin)" } }
+        $Lines += "Address: $($A.IPAddress)/$($A.PrefixLength), $How"
+    }
+    $Lease = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "InterfaceIndex = $([int]$C.InterfaceIndex)"
+    if ($Lease.DHCPEnabled -and $Lease.DHCPServer) { $Lines += "DHCP server: $($Lease.DHCPServer)" }
+    if ($C.IPv4DefaultGateway) { $Lines += "Router: $(@($C.IPv4DefaultGateway | ForEach-Object NextHop) -join ', ')" }
+    $Dns = @($C.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object ServerAddresses)
+    if ($Dns) { $Lines += "DNS: $($Dns -join ', ')" }
+}
+if (-not $Up) { $Lines += 'Address: none after 40 seconds' }
+Write-EventLog -LogName Application -Source 'Windows-Fix-Up' -EventId 101 -EntryType Information -Message ($Lines -join "`r`n")
+'@
+# Turns the watch on or off: $args[0] is On or Off, then the two scripts above.
+$WatchSetupScript = @'
+$Mode = $args[0]; $PortScript = $args[1]; $NetScript = $args[2]
+try {
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $IsAdmin) { return @{ Error = 'This needs administrator rights.' } }
+    $Dir = Join-Path $env:ProgramFiles 'Windows Fix-Up\watch'
+    $Tasks = @(
+        @{ Name = 'Windows Fix-Up port watch'; File = 'port-watch.ps1'; Script = $PortScript; Log = 'System'; Select = "*[System[Provider[@Name='Tcpip'] and (EventID=4231 or EventID=4266)]]"
+           About = 'Windows Fix-Up: when Windows runs out of network ports, records which programs held the most (Application log, source Windows-Fix-Up).' }
+        @{ Name = 'Windows Fix-Up network watch'; File = 'network-watch.ps1'; Script = $NetScript; Log = 'Microsoft-Windows-NetworkProfile/Operational'; Select = '*[System[EventID=10000]]'
+           About = 'Windows Fix-Up: when this computer connects to a network, records the address it got (Application log, source Windows-Fix-Up).' }
+    )
+    if ($Mode -eq 'Off') {
+        foreach ($T in $Tasks) { Unregister-ScheduledTask -TaskName $T.Name -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
+        return @{ Watching = $false }
+    }
+    if (-not [System.Diagnostics.EventLog]::SourceExists('Windows-Fix-Up')) { [System.Diagnostics.EventLog]::CreateEventSource('Windows-Fix-Up', 'Application') }
+    [void](New-Item -ItemType Directory -Path $Dir -Force -ErrorAction Stop)
+    $Exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    foreach ($T in $Tasks) {
+        $File = Join-Path $Dir $T.File
+        Set-Content -LiteralPath $File -Value $T.Script -Encoding UTF8 -ErrorAction Stop
+        $Query = "<QueryList><Query Id=`"0`" Path=`"$($T.Log)`"><Select Path=`"$($T.Log)`">$($T.Select)</Select></Query></QueryList>"
+        $Esc = { param($S) [System.Security.SecurityElement]::Escape($S) }
+        $Xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>$(& $Esc $T.About)</Description></RegistrationInfo>
+  <Triggers><EventTrigger><Enabled>true</Enabled><Subscription>$(& $Esc $Query)</Subscription></EventTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>$(& $Esc $Exe)</Command><Arguments>$(& $Esc "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$File`"")</Arguments></Exec></Actions>
+</Task>
+"@
+        [void](Register-ScheduledTask -TaskName $T.Name -TaskPath '\' -Xml $Xml -Force -ErrorAction Stop)
+    }
+    return @{ Watching = $true }
+} catch { return @{ Error = "Could not $(if ($Mode -eq 'Off') { 'stop' } else { 'set up' }) the watch: $($_.Exception.Message)" } }
+'@
+function Show-WatchResult($State, $Result) {
+    $State.Button.Visibility = 'Collapsed'
+    if ($Result.Watching) { Set-ActionResult $State 'Watching. When Windows runs out of network ports, it records which programs held the most, and when this computer connects to a network, the address it got. The timeline shows both (Refresh to see them). It keeps watching after a restart; Stop watching (after a Refresh) removes it.' @() }
+    else { Set-ActionResult $State 'Stopped watching: the scheduled tasks are removed. What they recorded stays in the timeline for 14 days.' @() }
+}
+
 $DetailActions = @{
+    WatchOn = @{
+        Button = 'Watch for this'; LocalOnly = $true
+        Tip = 'Sets up two scheduled tasks: when Windows runs out of network ports, one records which programs held the most; when this computer connects to a network, the other records the address it got. The timeline shows what they record.'
+        Script = $WatchSetupScript; Args = { param($Action) 'On', $PortWatchScript, $NetWatchScript }; Seconds = 60
+        Progress = { param($State) 'Setting up the watch...' }
+        Late = 'Setting up the watch did not finish. Try again.'
+        Done = { param($State, $Result) Show-WatchResult $State $Result }
+    }
+    WatchOff = @{
+        Button = 'Stop watching'; LocalOnly = $true
+        Tip = 'Removes the two scheduled tasks that record who held the network ports and the address this computer got.'
+        Script = $WatchSetupScript; Args = { param($Action) 'Off', '', '' }; Seconds = 60
+        Progress = { param($State) 'Removing the watch...' }
+        Late = 'Removing the watch did not finish. Try again.'
+        Done = { param($State, $Result) Show-WatchResult $State $Result }
+    }
     Winget = @{
         Button = 'Check for program updates'; Tip = 'Asks winget which installed programs have a newer version. It only looks: nothing is installed.'
         Script = $WingetScript; Args = { param($Action) , @("$($Action.Path)") }; Seconds = 180
@@ -9940,7 +10138,7 @@ function Add-DetailRow($Item) {
         $DetailText.Margin = New-Object System.Windows.Thickness -2, 2, 0, 0 # the text box draws its text 2 px in
         [void]$Right.Children.Add($DetailText)
     }
-    if ($Item.Action -and $DetailActions[$Item.Action.Kind]) { [void]$Right.Children.Add((New-ActionPanel $Item $Row)) } # (under its explanation)
+    if ($Item.Action -and $DetailActions[$Item.Action.Kind] -and -not ($DetailActions[$Item.Action.Kind].LocalOnly -and $script:Det.Target)) { [void]$Right.Children.Add((New-ActionPanel $Item $Row)) } # (under its explanation)
     Add-OpenLinks $Right "$($Item.Value) $($Item.Detail)"
     # One menu for the row and every text box in it (a text box would otherwise show its own Copy/Paste menu).
     $Row.Background = [System.Windows.Media.Brushes]::Transparent # so a right-click anywhere on the row opens the menu
