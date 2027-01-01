@@ -49,7 +49,7 @@ Windows Fix-Up runs in **PowerShell 7** if it is installed and otherwise in **Wi
 
 ### Running single steps
 
-To run one step, or a few, click **Choose steps**. It lists every step in the order it runs, each with what it does and why. Click a step's **Run** button, or switch on several and click **Run selected**. A step that needs another one brings it along (clearing a browser's files closes the browsers first).
+To run one step, or a few, click **Choose steps**. It lists every step in the order it runs, each with what it does and why. Click a step's **Run** button, or switch on several and click **Run selected**. A step that needs another one brings it along (clearing a browser's files closes the browsers first). **Suggest steps** checks the computer for a few seconds and switches on the steps it seems to need, each with what it found; fixes with a caution are named but left off. It can miss problems that Windows' own checks miss, so use **Start Fix-Up** to repair everything.
 
 <p align="center">
   <img src="docs/screenshots/choose-steps.png" alt="The Choose steps window: every step with what it does and why, an on/off switch and a Run button on each, and Run selected at the bottom" width="640">
