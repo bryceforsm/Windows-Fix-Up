@@ -13,6 +13,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 ### Improved
 
 - **Worth a look shows every item.** The list at the top of System details no longer stops after a few lines with a **Show all** link: every problem and warning is listed, a line each. Click the heading to fold the list away.
+- **Busiest programs adds up programs that run as many processes.** A browser such as Chrome or Edge runs one process per tab plus helpers, and each used to take its own line, so one browser could fill the list. Now each program has one line with its total and how many processes it has, for example **chrome 2.0 GB (23 processes)**. Memory is now counted the way Task Manager counts it, so the total is not inflated by files the processes share.
 
 ### Fixed
 
