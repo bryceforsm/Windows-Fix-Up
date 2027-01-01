@@ -73,7 +73,7 @@ What it looks at:
 - **Power and sleep:** battery wear, the power plan, sleep and lid settings, Fast Startup, and what wakes the computer.
 - **Drives:** free space on every drive, disk health, wear and temperature, partitions drawn to scale, disk errors, OneDrive, and **what fills the Windows drive**, biggest first, with what to do about each.
 - **Crashes and stability:** the reliability score, blue screens and their stop codes, unexpected shutdowns, hardware errors, programs that keep crashing or freezing, and the last memory test and system file check.
-- **Updates and recent changes:** **What happened (14 days)** puts updates, new programs and drivers, crashes and restore points in one list, so you can see what came just before a problem. Also failed updates with their error codes, and policies that block updates.
+- **Updates and recent changes:** failed updates with their error codes, and policies that block updates.
 - **Devices and drivers:** devices with a problem, USB and Bluetooth devices that keep dropping, graphics driver resets, sound, microphone, camera, screens and printers.
 - **Security:** antivirus and Defender scans, firewall, Secure Boot and TPM, Windows Hello, SmartScreen, Remote Desktop, failed sign-ins, scheduled tasks that look like adware coming back, remote access programs that scammers leave behind, browser policies and extensions that did not come from the browser's store.
 - **Accounts and groups:** local accounts and who is an administrator, every user profile stored on the computer with when it was really last used, a temporary profile (files seem gone), and old administrator passwords.
@@ -81,6 +81,12 @@ What it looks at:
 - **Network:** adapters and addresses, Wi-Fi signal and drops, an internet test that says where the connection stops, **Test the connection** to tell slow Wi-Fi from a slow internet connection, **Find switch port and VLAN** on office networks, proxies, the hosts file, and shared folders.
 - **Network connections, startup and running programs:** what is connected where, how long Windows takes to start, startup programs, and what is using memory and the processor right now.
 - **Apps, Office and Search:** file associations, the Start menu and Store apps, Windows Search, Microsoft Office, every installed program, and **Check for program updates**, with the winget command to update each one.
+
+**Timeline** (the tab next to **Details**) shows everything that happened in the last 14 days, day by day, newest first: updates, programs and drivers installed or removed, blue screens, crashes and other problems, unexpected shutdowns, starts, restarts and sleep, restore points and each Windows Fix-Up run. A bar for each day shows how much happened and where the problems were, so you can see what came just before a problem. Click a day or a kind of event to show only those, and click an event to see its row in Details. It is also in the saved report.
+
+<p align="center">
+  <img src="docs/screenshots/timeline.png" alt="The Timeline tab in System details: a summary of the last 14 days, a bar for each day with problems in red and warnings in amber, buttons to show only problems, updates, programs, drivers, starts and sleep, or repairs and restore points, and the events by day on a line, each with its time, an icon and what happened" width="760">
+</p>
 
 Anything can be copied: point at a value and click the copy icon, or right-click a line. **Copy report** and **Save report** make a text or web-page version to send to whoever is helping. Reports include the computer's name, serial number, accounts and network addresses, but never a BitLocker or product key.
 

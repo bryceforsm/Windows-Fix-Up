@@ -95,6 +95,8 @@ $Window.Add_ContentRendered({
         Wait-Ui 1
         Log "details status: $($script:Det.DetailsStatus.Text)"
         Save-WindowPicture $Dw 'system-details'
+        Show-DetailView 'Timeline'; Wait-Ui 1
+        Save-WindowPicture $Dw 'timeline'
         $Dw.Close(); Wait-Ui 0.5
 
         # The run: the real step list, "repaired" by the stand-in worker, caught in the DISM repair.

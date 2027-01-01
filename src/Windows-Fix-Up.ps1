@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.9'
+$ScriptVersion = '2026.12.31.10'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1221,6 +1221,10 @@ $ThemePalette = [ordered]@{
     '107C10' = '107C10', '6CCB5F'   # green
     'B54708' = 'B54708', 'F2B25C'   # amber
     'B42318' = 'B42318', 'FF8B80'   # red
+    '6E3FC4' = '6E3FC4', 'B69CF2'   # purple (the timeline's programs)
+    'F1EBFB' = 'F1EBFB', '2B2338'
+    '0E7490' = '0E7490', '5FC9DE'   # teal (the timeline's drivers)
+    'E6F4F7' = 'E6F4F7', '1B2E33'
 }
 $BrushConverter = New-Object System.Windows.Media.BrushConverter
 $script:ThemeBrushes = @{}   # for code (New-Brush)
@@ -4054,44 +4058,55 @@ Invoke-Check 'System errors (7 days)' {
 
 # ---------------------------------------------------------------------------
 Start-Section 'Updates and recent changes'
-# What happened: the changes and failures of the last 14 days in one list, newest first, so what came just before a
-# problem is easy to spot ("it started on Tuesday"). The checks after it have the details. Crashes of the same program
-# on the same day are one line, and the list stops at 40 (each line costs the window time to draw).
-Invoke-Check 'What happened (14 days)' {
-    $Rows = New-Object System.Collections.Generic.List[object]
-    # A failure while Windows Fix-Up was running says so: it may have come from the repairs.
-    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [switch]$DayOnly) {
-        if ($Kind -eq 'Failure' -and (Test-DuringFixUp $When)) { $What += ' (while Windows Fix-Up was running)' }
-        $Rows.Add([PSCustomObject]@{ When = $When; Kind = $Kind; What = $What; DayOnly = [bool]$DayOnly })
+# The timeline: what happened in the last 14 days, for System details' Timeline view (its own message, not a row), so
+# what came just before a problem is easy to spot ("it started on Tuesday"). Updates, programs and drivers; problems
+# (blue screens, unexpected shutdowns, hardware and disk errors, program crashes and freezes, services that stopped,
+# display driver resets, threats); starts, restarts, shutdowns and sleep; restore points and Windows Fix-Up's runs.
+# Crashes of one program on one day, and the times it slept on one day, are one entry each. Each entry names the row
+# with its details (Row), where a click on it goes. Newest first, at most 400 (each one costs the window time to draw).
+Invoke-Check 'Timeline' {
+    $Events = New-Object System.Collections.Generic.List[object]
+    # A problem while Windows Fix-Up was running says so: it may have come from the repairs.
+    function Add-Event([datetime]$When, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly) {
+        if ($Level -in 'Problem', 'Warning' -and (Test-DuringFixUp $When)) { $Detail = (@($Detail, 'While Windows Fix-Up was running.') | Where-Object { $_ }) -join ' ' }
+        $Events.Add(@{ When = $When; Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly })
     }
     # Each log read once, for all its kinds of events (opening a log is what takes the time).
-    $System = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
+    $System = @(Get-WinEvent -MaxEvents 8000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41, 42; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12, 13; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'User32'; Id = 1074; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'Microsoft-Windows-Ntfs'; Level = 1, 2, 3; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since14 }
     ))
     $Application = @(Get-WinEvent -MaxEvents 5000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; Id = 1033, 1034; StartTime = $Since14 }
         @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $Since14 }
         @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; StartTime = $Since14 }
     ))
+    $From = { param([string]$Provider) @($System | Where-Object { $_.ProviderName -eq $Provider }) }
+
+    # Updates. Defender's daily definition updates and Store app updates are left out.
     $Routine = 'Security Intelligence Update|Definition Update|KB2267602'
-    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WindowsUpdateClient' })) {
+    foreach ($E in (& $From 'Microsoft-Windows-WindowsUpdateClient')) {
         $Title = if ($E.Id -eq 19) { "$($E.Properties[0].Value)" } else { "$($E.Properties[1].Value)" }
-        if (-not $Title -or $Title -match $Routine -or $Title -match '^[0-9A-Z]{12}-') { continue } # (Defender's daily updates, Store apps)
-        if ($E.Id -eq 19) { Add-Event $E.TimeCreated 'Update' "Update installed: $Title" }
-        else { Add-Event $E.TimeCreated 'Failure' ('Update failed (0x{0:X8}): {1}' -f ([int64]$E.Properties[0].Value -band 4294967295), $Title) }
+        if (-not $Title -or $Title -match $Routine -or $Title -match '^[0-9A-Z]{12}-') { continue }
+        if ($E.Id -eq 19) { Add-Event $E.TimeCreated 'Update' "Update installed: $Title" -Row 'Last update installed' }
+        else { Add-Event $E.TimeCreated 'Update' "Update failed: $Title" 'Warning' 'Failed updates (30 days)' ('Error 0x{0:X8}' -f ([int64]$E.Properties[0].Value -band 4294967295)) }
     }
     # Programs: Windows Installer logs each install and removal; other installers leave only the day, in the list of
-    # installed programs.
+    # installed programs (the signed-in person's too).
     $Logged = @{}
     foreach ($E in @($Application | Where-Object { $_.ProviderName -eq 'MsiInstaller' })) {
         $Name = "$($E.Properties[0].Value) $($E.Properties[1].Value)".Trim()
         $Logged["$($E.Properties[0].Value)"] = $true
-        if ($E.Id -eq 1033) { Add-Event $E.TimeCreated 'Program' "Installed: $Name" } else { Add-Event $E.TimeCreated 'Program' "Removed: $Name" }
+        Add-Event $E.TimeCreated 'Program' "$(if ($E.Id -eq 1033) { 'Installed' } else { 'Removed' }): $Name" -Row 'Installed programs'
     }
     $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     if ($UserHive) { $Keys += "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" }
@@ -4099,60 +4114,80 @@ Invoke-Check 'What happened (14 days)' {
     # (A program Windows Installer logged is left out; its entry may be named a little differently, "... x64".)
     $IsLogged = { param($Name) foreach ($L in $Logged.Keys) { if ($Name -like "$L*" -or $L -like "$Name*") { return $true } }; $false }
     foreach ($A in @(Get-ItemProperty $Keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and "$($_.InstallDate)" -match '^\d{8}$' -and "$($_.InstallDate)" -ge $Cutoff -and -not $_.SystemComponent -and -not (& $IsLogged "$($_.DisplayName)") } | Sort-Object DisplayName -Unique)) {
-        try { Add-Event ([datetime]::ParseExact("$($A.InstallDate)", 'yyyyMMdd', $null)) 'Program' "Installed or updated: $("$($A.DisplayName) $($A.DisplayVersion)".Trim())" -DayOnly } catch { }
+        try { Add-Event ([datetime]::ParseExact("$($A.InstallDate)", 'yyyyMMdd', $null)) 'Program' "Installed or updated: $("$($A.DisplayName) $($A.DisplayVersion)".Trim())" -Row 'Installed programs' -Detail 'This installer records only the day.' -DayOnly } catch { }
     }
-    $Drivers = @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-UserPnp' } | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { [PSCustomObject]@{ When = $_.TimeCreated; Inf = $Matches[1] } } })
+    # Drivers, by device name where Windows still has it.
+    $Drivers = @((& $From 'Microsoft-Windows-UserPnp') | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { [PSCustomObject]@{ When = $_.TimeCreated; Inf = $Matches[1] } } })
     if ($Drivers) {
         $Infs = @($Drivers | ForEach-Object Inf | Select-Object -Unique)
         $Named = @{}
         Get-CimInstance Win32_PnPSignedDriver -Filter (($Infs | ForEach-Object { "InfName='$($_ -replace "'", '')'" }) -join ' OR ') -Property InfName, DeviceName, DriverVersion | Where-Object { $_.DeviceName } | ForEach-Object { $Named[$_.InfName] = "$($_.DeviceName) ($($_.DriverVersion))" }
         foreach ($G in @($Drivers | Group-Object { "$($_.Inf) $($_.When.ToString('yyyyMMddHHmm'))" })) {
             $Inf = $G.Group[0].Inf
-            Add-Event $G.Group[0].When 'Driver' "Driver installed: $(if ($Named[$Inf]) { $Named[$Inf] } else { $Inf })"
+            Add-Event $G.Group[0].When 'Driver' "Driver installed: $(if ($Named[$Inf]) { $Named[$Inf] } else { $Inf })" -Row 'Devices'
         }
     }
-    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WER-SystemErrorReporting' })) {
-        Add-Event $E.TimeCreated 'Failure' "Blue screen$(if ($E.Message -match '(0x[0-9a-fA-F]{8})') { " (stop code $($Matches[1]))" })"
+
+    # Problems.
+    foreach ($E in (& $From 'Microsoft-Windows-WER-SystemErrorReporting')) {
+        Add-Event $E.TimeCreated 'Problem' 'Blue screen' 'Problem' 'Blue screens (30 days)' $(if ($E.Message -match '(0x[0-9a-fA-F]{8})') { "Stop code $($Matches[1])" })
     }
-    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' })) { Add-Event $E.TimeCreated 'Failure' 'Unexpected shutdown: Windows did not shut down cleanly' }
-    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WHEA-Logger' })) { Add-Event $E.TimeCreated 'Failure' 'Serious hardware error (processor, memory or an expansion card)' }
-    foreach ($Kind in @(@{ Provider = 'Application Error'; Id = 1000; Text = 'Crashed' }, @{ Provider = 'Application Hang'; Id = 1002; Text = 'Stopped responding' })) {
+    foreach ($E in @((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 41 })) { Add-Event $E.TimeCreated 'Problem' 'Unexpected shutdown' 'Warning' 'Unexpected shutdowns (30 days)' 'Windows did not shut down cleanly: a freeze, a power cut or the power button.' }
+    foreach ($E in (& $From 'Microsoft-Windows-WHEA-Logger')) { Add-Event $E.TimeCreated 'Problem' 'Serious hardware error' 'Problem' 'Hardware errors (30 days)' 'The processor, memory or an expansion card reported an error it could not correct.' }
+    foreach ($E in @($System | Where-Object { ($_.ProviderName -eq 'disk' -and $_.Id -in 7, 51, 153) -or ($_.ProviderName -like '*Ntfs' -and $_.Id -in 55, 98, 137, 140) })) {
+        $What = switch ($E.Id) { 7 { 'bad block' } 51 { 'paging error' } 153 { 'retried read or write' } 55 { 'file system damage' } 98 { 'volume needs repair' } default { "event $($E.Id)" } }
+        Add-Event $E.TimeCreated 'Problem' "Disk error: $What" $(if ($E.Id -in 7, 51, 55) { 'Problem' } else { 'Warning' }) 'Disk errors (30 days)' $(if ($E.Message -match '\\Harddisk(\d+)\\') { "On disk $($Matches[1])." })
+    }
+    foreach ($E in (& $From 'Display')) { Add-Event $E.TimeCreated 'Problem' 'Display driver reset' 'Warning' 'Display driver resets (30 days)' 'The graphics driver stopped responding and Windows restarted it.' }
+    foreach ($Kind in @(@{ Provider = 'Application Error'; Text = 'Crashed' }, @{ Provider = 'Application Hang'; Text = 'Stopped responding' })) {
         $Ev = @($Application | Where-Object { $_.ProviderName -eq $Kind.Provider })
         foreach ($G in @($Ev | Group-Object { "$($_.Properties[0].Value)|$($_.TimeCreated.ToString('yyyyMMdd'))" })) {
-            Add-Event $G.Group[0].TimeCreated 'Failure' "$($Kind.Text): $($G.Group[0].Properties[0].Value)$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })"
+            Add-Event $G.Group[0].TimeCreated 'Problem' "$($Kind.Text): $($G.Group[0].Properties[0].Value)" 'Warning' 'Program crashes (7 days)' $(if ($G.Count -gt 1) { "$($G.Count) times that day." })
         }
     }
-    foreach ($E in @($System | Where-Object { $_.ProviderName -eq 'Service Control Manager' })) {
-        if (-not (Test-DuringFixUp $E.TimeCreated)) { Add-Event $E.TimeCreated 'Failure' "Service stopped unexpectedly: $($E.Properties[0].Value)" }
+    foreach ($E in (& $From 'Service Control Manager')) {
+        if (-not (Test-DuringFixUp $E.TimeCreated)) { Add-Event $E.TimeCreated 'Problem' "Service stopped unexpectedly: $($E.Properties[0].Value)" 'Warning' 'Services that crashed (7 days)' }
     }
+    if (Get-Command Get-MpThreatDetection -ErrorAction SilentlyContinue) {
+        $Names = @{}; foreach ($Th in @(Get-MpThreat -ErrorAction SilentlyContinue)) { $Names["$($Th.ThreatID)"] = $Th }
+        foreach ($D in @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $Since14 })) {
+            $Th = $Names["$($D.ThreatID)"]
+            $Open = if ($Th) { [bool]$Th.IsActive } else { [int]$D.ThreatStatusID -in 0, 1, 105 -or [int]$D.ThreatStatusID -ge 102 }
+            Add-Event $D.InitialDetectionTime 'Problem' "Threat found: $(if ($Th.ThreatName) { $Th.ThreatName } else { "threat $($D.ThreatID)" })" $(if ($Open) { 'Problem' } else { 'Warning' }) 'Threats found (30 days)' $(if ($Open) { 'Not dealt with yet.' } else { 'Microsoft Defender dealt with it.' })
+        }
+    }
+
+    # Starts, restarts, shutdowns and sleep. A restart or shutdown a program asked for (event 1074: who, and why) stands
+    # for the shutdown that follows it.
+    $Asked = @((& $From 'User32') | ForEach-Object {
+        $Who = ("$($_.Properties[0].Value)" -replace '\s*\(.*$', '' | Split-Path -Leaf)
+        $Type = "$($_.Properties[4].Value)"
+        $Why = "$($_.Properties[2].Value)"
+        Add-Event $_.TimeCreated 'Power' "$(if ($Type -match 'restart|neu') { 'Restart' } else { 'Shutdown' }) requested by $Who" -Detail $Why
+        $_.TimeCreated
+    })
+    foreach ($E in (& $From 'Microsoft-Windows-Kernel-General')) {
+        if ($E.Id -eq 12) { Add-Event $E.TimeCreated 'Power' 'Windows started' -Row 'Startup time' }
+        elseif (-not @($Asked | Where-Object { $E.TimeCreated -ge $_ -and ($E.TimeCreated - $_).TotalMinutes -lt 10 }).Count) { Add-Event $E.TimeCreated 'Power' 'Windows shut down' }
+    }
+    $Sleeps = @(@((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 42 }) + @(& $From 'Microsoft-Windows-Power-Troubleshooter'))
+    foreach ($G in @($Sleeps | Where-Object { $_.Id -eq 1 } | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
+        $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
+        Add-Event $Last.TimeCreated 'Power' "Woke from sleep$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" -Row 'Waking up'
+    }
+
+    # Restore points and Windows Fix-Up's runs.
     try {
-        foreach ($P in @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction Stop)) {
-            $When = try { [datetime]::ParseExact("$($P.CreationTime)".Substring(0, 14), 'yyyyMMddHHmmss', $null).ToLocalTime() } catch { $null }
-            if ($When -and $When -gt $Since14) { Add-Event $When 'Change' "Restore point: $($P.Description)" }
+        foreach ($R in @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction Stop)) {
+            $When = try { [datetime]::ParseExact("$($R.CreationTime)".Substring(0, 14), 'yyyyMMddHHmmss', $null).ToLocalTime() } catch { $null }
+            if ($When -and $When -gt $Since14) { Add-Event $When 'Change' "Restore point: $($R.Description)" -Row 'Restore points' }
         }
     } catch { } # (administrators only)
-    foreach ($G in @($FixUpRuns | Where-Object { $_.Start -gt $Since14 } | Group-Object { $_.Start.ToString('yyyyMMdd') })) {
-        $Latest = @($G.Group | Sort-Object Start -Descending)[0].Start
-        Add-Event $Latest 'Change' "Windows Fix-Up ran$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })"
-    }
-    if (-not $Rows.Count) { Add-Item 'What happened (14 days)' 'Nothing logged' 'OK' 'No updates, installs, crashes or unexpected shutdowns in the last 14 days.'; return }
-    $Sorted = @($Rows | Sort-Object When -Descending)
-    $Shown = @($Sorted | Select-Object -First 40)
-    $Count = { param($K) @($Rows | Where-Object { $_.Kind -eq $K }).Count }
-    $Value = @(
-        if ((& $Count 'Update')) { "$(& $Count 'Update') update(s)" }
-        if ((& $Count 'Program')) { "$(& $Count 'Program') program change(s)" }
-        if ((& $Count 'Driver')) { "$(& $Count 'Driver') driver(s)" }
-        if ((& $Count 'Failure')) { "$(& $Count 'Failure') failure(s)" }
-    ) -join ', '
-    if (-not $Value) { $Value = "$($Rows.Count) event(s)" }
-    $Label = { param($R) $R.When.ToString($(if ($R.DayOnly) { 'ddd d MMM' } else { 'ddd d MMM HH:mm' })) }
-    $Fields = @(foreach ($R in $Shown) { New-Field (& $Label $R) $R.What })
-    $Table = (@("When`tWhat") + @($Sorted | ForEach-Object { "$($_.When.ToString($(if ($_.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' })))`t$($_.What)" })) -join "`n"
-    $More = if ($Sorted.Count -gt $Shown.Count) { " The oldest $($Sorted.Count - $Shown.Count) are left out here; Copy as a table has them all." } else { '' }
-    Add-Item 'What happened (14 days)' $Value 'Info' "Newest first. Did a problem start right after an update, a new program or a driver? A program without a time shows only the day it was installed.$More" $Fields -Table $Table
-}
-Invoke-Check 'Windows Update' {
+    foreach ($Run in @($FixUpRuns | Where-Object { $_.Start -gt $Since14 })) { Add-Event $Run.Start 'Change' 'Windows Fix-Up ran' }
+
+    $Sorted = @($Events | Sort-Object { $_.When } -Descending | Select-Object -First 400)
+    $Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Sorted; Total = $Events.Count; Since = $Since14 })
+}Invoke-Check 'Windows Update' {
     $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
     $Count = $Searcher.GetTotalHistoryCount()
     $History = @()
@@ -4192,8 +4227,6 @@ Invoke-Check 'Windows Update' {
         $List = ($Failed | Group-Object Title | Select-Object -First 5 | ForEach-Object { '{0} (error 0x{1:X8}{2})' -f $_.Name, $_.Group[0].HResult, $(if ($_.Count -gt 1) { ", $($_.Count) tries" }) }) -join '; '
         Add-Item 'Failed updates (30 days)' "$($Failed.Count)" 'Warning' "$List. Search the error code for its usual cause; ""Reset Windows Update"" fixes many of them."
     } else { Add-Item 'Failed updates (30 days)' 'None' 'OK' }
-    $Recent = @($Ok | Where-Object { $_.Date -gt $Since14 })
-    if ($Recent) { Add-Item 'Updates installed (14 days)' "$($Recent.Count)" 'Info' ('Did a problem start after one of these? ' + (($Recent | Select-Object -First 8 | ForEach-Object { "$($_.Date.ToString('d')): $($_.Title)" }) -join '; ')) }
 }
 Invoke-Check 'Update services' {
     $Off = @(foreach ($N in 'wuauserv', 'BITS', 'CryptSvc', 'TrustedInstaller', 'UsoSvc') { $S = Get-Service -Name $N -ErrorAction SilentlyContinue; if ($S -and "$($S.StartType)" -eq 'Disabled') { $S.DisplayName } })
@@ -4229,23 +4262,6 @@ Invoke-Check 'Restore points' {
     $Level = if ($Last.When -and $Last.When -lt (Get-Date).AddDays(-30)) { 'Note' } else { 'OK' }
     $Detail = if ($Level -eq 'Note') { 'The newest restore point is over a month old, so going back would undo a lot. Windows Fix-Up makes one when it runs.' } else { '' }
     Add-Item 'Restore points' "$($Dated.Count), the newest $(if ($Last.When) { "$($Last.When.ToString('yyyy-MM-dd')) ($(Format-Age $Last.When))" })" $Level $Detail -Fields @($Dated | Select-Object -First 5 | ForEach-Object { New-Field $(if ($_.When) { $_.When.ToString('yyyy-MM-dd HH:mm') } else { '' }) $_.What })
-}
-Invoke-Check 'Programs installed (14 days)' {
-    $Keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    $Cutoff = $Since14.ToString('yyyyMMdd')
-    $Apps = @(Get-ItemProperty $Keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and "$($_.InstallDate)" -match '^\d{8}$' -and "$($_.InstallDate)" -ge $Cutoff -and -not $_.SystemComponent } |
-        Sort-Object InstallDate -Descending | Select-Object -Property DisplayName, DisplayVersion, InstallDate -Unique)
-    if ($Apps) { Add-Item 'Programs installed (14 days)' "$($Apps.Count)" 'Info' ('Did a problem start after one of these? ' + (($Apps | Select-Object -First 10 | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)".Trim() }) -join '; ')) }
-    else { Add-Item 'Programs installed (14 days)' 'None' 'Info' }
-}
-Invoke-Check 'Drivers installed (14 days)' {
-    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001; StartTime = $Since14 } 1000
-    $Infs = @($Ev | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { $Matches[1] } } | Select-Object -Unique)
-    if ($Infs) {
-        $Names = @(Get-CimInstance Win32_PnPSignedDriver -Filter (($Infs | ForEach-Object { "InfName='$($_ -replace "'", '')'" }) -join ' OR ') -Property InfName, DeviceName, DriverVersion | Where-Object { $Infs -contains $_.InfName -and $_.DeviceName } | ForEach-Object { "$($_.DeviceName) ($($_.DriverVersion))" } | Select-Object -Unique)
-        if (-not $Names) { $Names = $Infs }
-        Add-Item 'Drivers installed (14 days)' "$($Names.Count)" 'Info' ('Did a problem start after one of these? ' + (($Names | Select-Object -First 10) -join '; '))
-    } else { Add-Item 'Drivers installed (14 days)' 'None' 'Info' }
 }
 
 # ---------------------------------------------------------------------------
@@ -7116,6 +7132,28 @@ function Show-SystemDetails {
         Title="Windows Fix-Up - System details" Width="1060" Height="760" MinWidth="820" MinHeight="480"
         WindowStartupLocation="CenterScreen" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Window.Resources>
+    <!-- Details or Timeline: two tabs in a pill; the chosen one is tinted blue. -->
+    <Style x:Key="ViewTab" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#4B5563"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Pill" Background="Transparent" CornerRadius="6" Padding="12,4,12,5" MinWidth="96">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#0067C0"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Pill" Property="BorderBrush" Value="#0067C0"/><Setter TargetName="Pill" Property="BorderThickness" Value="1"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Pill" Property="Background" Value="#E8F1FB"/><Setter Property="Foreground" Value="#0067C0"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
   <Grid Margin="18,16,18,16">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
@@ -7129,7 +7167,22 @@ function Show-SystemDetails {
                    VerticalAlignment="Center" ToolTip="Shows only the rows that mention what you type: a name, a value or a section (Esc clears)"/>
           <!-- Folds the tiles away, or shows them again (kept in glance-folded.txt, see Switch-DetailFold). -->
           <TextBlock x:Name="GlanceFold" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"><Run x:Name="GlanceFoldGlyph" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" BaselineAlignment="Center"/><Run Text=" "/><Hyperlink x:Name="GlanceFoldLink" Foreground="#0067C0"><Run x:Name="GlanceFoldText"/></Hyperlink></TextBlock>
-          <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <!-- Details (by section) or Timeline (the last 14 days, by day): see Show-DetailView. -->
+            <Border Margin="18,0,0,0" Background="#F1F2F4" CornerRadius="8" Padding="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="ViewDetails" GroupName="DetailView" IsChecked="True" Style="{StaticResource ViewTab}" ToolTip="Everything about the computer, by section">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, drivers, problems, restarts and repairs">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
+                    <Border x:Name="TimelineBadge" Background="#B42318" CornerRadius="8" Padding="6,0,6,1" Margin="7,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock x:Name="TimelineBadgeText" Foreground="#FFFFFF" FontSize="11" FontWeight="SemiBold"/></Border>
+                  </StackPanel>
+                </RadioButton>
+              </StackPanel>
+            </Border>
+          </StackPanel>
         </DockPanel>
         <DockPanel Margin="0,2,0,0">
           <CheckBox x:Name="DetailsLive" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Content="Live updates" VerticalAlignment="Top" Margin="12,0,0,0" Visibility="Collapsed"
@@ -7156,7 +7209,7 @@ function Show-SystemDetails {
         </StackPanel>
       </StackPanel>
     </Border>
-    <Grid Grid.Row="1" Margin="0,12,0,0">
+    <Grid x:Name="DetailsBody" Grid.Row="1" Margin="0,12,0,0">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="*"/>
@@ -7177,6 +7230,24 @@ function Show-SystemDetails {
         </StackPanel>
       </ScrollViewer>
     </Grid>
+    <!-- The timeline, in place of the sections (see Update-Timeline): a bar for each of the 14 days, the kinds of events
+         to show, and the events by day on a line, newest first. -->
+    <Border x:Name="TimelinePanel" Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Margin="20,14,20,0">
+          <DockPanel>
+            <TextBlock x:Name="TimelineRange" DockPanel.Dock="Right" Foreground="#6B7280" FontSize="12" VerticalAlignment="Center"/>
+            <TextBlock x:Name="TimelineSummary" Foreground="#374151" TextWrapping="Wrap" Text="Collecting..." VerticalAlignment="Center"/>
+          </DockPanel>
+          <Grid x:Name="TimelineStrip" Height="76" Margin="0,12,0,0"/>
+          <WrapPanel x:Name="TimelineFilters" Margin="0,12,0,4"/>
+        </StackPanel>
+        <Rectangle DockPanel.Dock="Top" Height="1" Fill="#E1E5EB" Margin="0,8,0,0"/>
+        <ScrollViewer x:Name="TimelineScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="TimelineList" Margin="20,4,20,16"/>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
     <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
       <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
@@ -7202,10 +7273,15 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'TimelineBadge', 'TimelineBadgeText', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
+    # Details or Timeline.
+    $script:Det.View = 'Details'
+    $script:Det.ViewDetails.Add_Checked({ Show-DetailView 'Details' })
+    $script:Det.ViewTimeline.Add_Checked({ Show-DetailView 'Timeline' })
+    $script:Det.TimelineScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     # The list of sections is wider by its scroll bar while it has one, so the names keep the room they have without it
     # (a name that fits on one line does not wrap because the scroll bar took some of its width).
     # A short window: compact tiles, and Worth a look in a smaller scroll area of its own.
@@ -7344,6 +7420,7 @@ function Complete-RemoteFailure($Msg) {
     $script:Det.DetailsProgress.Visibility = 'Collapsed'
     $Why = Get-RemoteFailureText $Msg $script:Det.Computer
     $script:Det.DetailsRefresh.IsEnabled = $true
+    if (-not $script:Det.Timeline) { $script:Det.Timeline = @{ Events = @(); Failed = $true }; Update-Timeline }
     if ($script:Det.Items.Count) {
         Complete-DetailOrder
         $script:Det.DetailsCopy.IsEnabled = $true
@@ -7827,6 +7904,8 @@ function Start-DetailCollection {
     $script:Det.SystemDrive = $env:SystemDrive # (another computer's comes with its Hello)
     $script:Det.Window.Title = if ($Target) { "Windows Fix-Up - System details - $($Target.Name)" } else { 'Windows Fix-Up - System details' }
     Reset-GlanceTiles
+    $script:Det.Timeline = $null; $script:Det.TimelineDay = $null; $script:Det.TimelineLimit = $TimelinePage
+    Update-TimelineBadge; Update-Timeline
     # Each program's network traffic is counted from now on, for "Using the network now" (this computer only).
     if (-not $Target -and ('FixUpGui.NetTrace' -as [type])) { try { [void][FixUpGui.NetTrace]::Start() } catch { } }
     foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
@@ -7946,12 +8025,17 @@ function Receive-DetailItem {
             $script:Det.DetailsStatus.Text = "Collecting on $($script:Det.Computer)..."
         }
         elseif ($Msg.Kind -eq 'Glance') { $script:Det.RemoteGlance = $Msg; Update-GlanceLive }
+        elseif ($Msg.Kind -eq 'Timeline') {
+            $script:Det.Timeline = @{ Events = @($Msg.Events | Where-Object { $_ }); Total = [int]$Msg.Total }
+            Update-TimelineBadge; Update-Timeline
+        }
         elseif ($Msg.Kind -eq 'Failed') { Complete-RemoteFailure $Msg; return }
         elseif ($Msg.Kind -eq 'Done') {
             # Each worker says when it is done; the collection is done when all of them are.
             if (--$script:Det.Pending -gt 0) { continue }
             Complete-DetailOrder
             $script:Det.Poll.Stop()
+            if (-not $script:Det.Timeline) { $script:Det.Timeline = @{ Events = @(); Failed = $true }; Update-Timeline } # (its check failed)
             $script:Det.DetailsProgress.Visibility = 'Collapsed'
             $Problems = @($script:Det.Items | Where-Object { $_.Level -eq 'Problem' }).Count
             $Warnings = @($script:Det.Items | Where-Object { $_.Level -eq 'Warning' }).Count
@@ -8400,7 +8484,12 @@ $GlanceTargets = @{
 function Show-GlanceTarget([string]$Key) {
     $Target = $GlanceTargets[$Key]
     if (-not $Target) { return }
-    $Names = @($Target.Rows) + @(if ($Key -eq 'drive') { "Drive $($script:Det.SystemDrive)*" })
+    Show-DetailView 'Details'
+    Show-DetailRow (@($Target.Rows) + @(if ($Key -eq 'drive') { "Drive $($script:Det.SystemDrive)*" })) $Target.Section
+}
+# Scrolls to the row with one of these names (wildcards allowed; the worst, if several match, then the first name's) and
+# lights it up for a moment; or, while that row is not there, to the section.
+function Show-DetailRow([string[]]$Names, [string]$Section) {
     $Rows = @(foreach ($Card in @($script:Det.SectionsPanel.Children)) {
         foreach ($Row in @($Card.Child.Children)) {
             if ($Row -is [System.Windows.Controls.Grid] -and $Row.Tag -and @($Names | Where-Object { "$($Row.Tag.Name)" -like $_ })) { $Row }
@@ -8409,7 +8498,7 @@ function Show-GlanceTarget([string]$Key) {
     $Order = @('Problem', 'Warning')
     $Row = @($Rows | Sort-Object { $L = [array]::IndexOf($Order, "$($_.Tag.Level)"); if ($L -lt 0) { 9 } else { $L } }, { $Name = "$($_.Tag.Name)"; [array]::IndexOf($Names, @($Names | Where-Object { $Name -like $_ })[0]) })[0]
     if (-not $Row) {
-        $Stack = $script:Det.Sections[$Target.Section]
+        $Stack = if ($Section) { $script:Det.Sections[$Section] }
         if ($Stack) { Show-DetailSection $Stack.Parent }
         return
     }
@@ -9673,6 +9762,285 @@ function Update-GlanceFold {
 }
 
 # Worth a look: how many problems and warnings, then every one of them, a line each (problems first).
+# --- Timeline: the last 14 days, day by day (the collector's Timeline check) ---
+# Each kind of event: its name in the filters, its icon, and its colors (a tinted circle with the icon in the accent
+# color). A problem is red and a warning amber, whatever its kind.
+$TimelineKinds = [ordered]@{
+    Problem = @{ Label = 'Problems'; Glyph = 0xE7BA; Accent = '#B54708'; Tint = '#FEF0C7' }
+    Update  = @{ Label = 'Updates'; Glyph = 0xE895; Accent = '#0067C0'; Tint = '#E8F1FB' }
+    Program = @{ Label = 'Programs'; Glyph = 0xE71D; Accent = '#6E3FC4'; Tint = '#F1EBFB' }
+    Driver  = @{ Label = 'Drivers'; Glyph = 0xE772; Accent = '#0E7490'; Tint = '#E6F4F7' }
+    Power   = @{ Label = 'Starts and sleep'; Glyph = 0xE7E8; Accent = '#4B5563'; Tint = '#F1F2F4' }
+    Change  = @{ Label = 'Repairs and restore points'; Glyph = 0xE90F; Accent = '#107C10'; Tint = '#E7F4E7' }
+}
+$TimelinePage = 150 # events drawn at a time (each costs the window time); "Show more" adds as many again
+
+function Get-TimelineLook($Event) {
+    switch ("$($Event.Level)") {
+        'Problem' { return @{ Glyph = 0xE783; Accent = '#B42318'; Tint = '#FEE4E2' } }
+        'Warning' { return @{ Glyph = 0xE7BA; Accent = '#B54708'; Tint = '#FEF0C7' } }
+    }
+    $Kind = $TimelineKinds["$($Event.Kind)"]
+    if ($Kind) { return $Kind } else { return $TimelineKinds.Change }
+}
+function Test-TimelineKind($Event, [string]$Filter) {
+    if ($Filter -eq 'All') { return $true }
+    if ($Filter -eq 'Problem') { return $Event.Kind -eq 'Problem' -or $Event.Level -in 'Problem', 'Warning' }
+    return $Event.Kind -eq $Filter
+}
+
+# Details (the sections) or Timeline, in the same place under the tiles. Find in details searches the one shown.
+function Show-DetailView([string]$View) {
+    $D = $script:Det
+    if ($D.View -eq $View) { return }
+    $D.View = $View
+    $Timeline = $View -eq 'Timeline'
+    if ($D.ViewTimeline.IsChecked -ne $Timeline) { $D.ViewTimeline.IsChecked = $Timeline }
+    if ($D.ViewDetails.IsChecked -eq $Timeline) { $D.ViewDetails.IsChecked = -not $Timeline }
+    $D.DetailsBody.Visibility = if ($Timeline) { 'Collapsed' } else { 'Visible' }
+    $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } else { 'Collapsed' }
+    $D.DetailsSearch.Tag = if ($Timeline) { 'Find in timeline' } else { 'Find in details' }
+    if ($Timeline) { Update-Timeline } else { Update-DetailFilter }
+    $D.Window.UpdateLayout()
+}
+
+# The timeline's red count on its tab: the problems and warnings in it.
+function Update-TimelineBadge {
+    $D = $script:Det
+    $Count = if ($D.Timeline) { @($D.Timeline.Events | Where-Object { $_.Level -in 'Problem', 'Warning' }).Count } else { 0 }
+    $D.TimelineBadge.Visibility = if ($Count) { 'Visible' } else { 'Collapsed' }
+    $D.TimelineBadgeText.Text = "$Count"
+    $D.TimelineBadge.ToolTip = "$Count problem(s) and warning(s) in the last 14 days"
+}
+
+# Draws the timeline: a summary, a bar for each day (problems red, warnings amber, the rest blue; a click shows only
+# that day), the kinds to choose from with their counts, and the events by day on a line, newest first. Drawn when
+# shown, and again when the kind, the day or the words in Find change.
+function Update-Timeline {
+    $D = $script:Det
+    if (-not $D -or $D.View -ne 'Timeline') { return }
+    $D.TimelineStrip.Children.Clear(); $D.TimelineStrip.ColumnDefinitions.Clear()
+    $D.TimelineFilters.Children.Clear(); $D.TimelineList.Children.Clear()
+    $Data = $D.Timeline
+    if (-not $Data) { $D.TimelineSummary.Text = 'Collecting... The timeline appears when the details have been read.'; $D.TimelineRange.Text = ''; return }
+    if ($Data.Failed) { $D.TimelineSummary.Text = 'The timeline could not be read on this computer.'; $D.TimelineRange.Text = ''; return }
+    $All = @($Data.Events)
+    $Today = (Get-Date).Date
+    $First = $Today.AddDays(-13)
+    $D.TimelineRange.Text = "$($First.ToString('d MMM')) to $($Today.ToString('d MMM'))"
+    $Bad = @($All | Where-Object { $_.Level -in 'Problem', 'Warning' }).Count
+    $Parts = @(
+        if ($Bad) { "$Bad problem(s) and warning(s)" }
+        foreach ($K in 'Update', 'Program', 'Driver') { $N = @($All | Where-Object { $_.Kind -eq $K -and $_.Level -notin 'Problem', 'Warning' }).Count; if ($N) { "$N $($K.ToLower())$(if ($N -ne 1) { 's' })" } }
+    )
+    $D.TimelineSummary.Text = if (-not $All) { 'Nothing was logged in the last 14 days.' } else {
+        "$($All.Count) events in the last 14 days$(if ($Parts) { ': ' + ($Parts -join ', ') })." + $(if ($Data.Total -gt $All.Count) { " The newest $($All.Count) of $($Data.Total) are shown." } else { '' })
+    }
+    $Query = "$($D.DetailsSearch.Text)".Trim()
+    $Searched = @($All | Where-Object { -not $Query -or (Test-SearchMatch "$($_.What) $($_.Detail)" $Query) })
+    $Filter = if ($D.TimelineFilter) { $D.TimelineFilter } else { 'All' }
+    $Matching = @($Searched | Where-Object { Test-TimelineKind $_ $Filter })
+
+    # A bar for each day, oldest on the left.
+    $ByDay = @{}
+    foreach ($E in $Matching) { $Key = ([datetime]$E.When).Date.ToString('yyyyMMdd'); if (-not $ByDay.ContainsKey($Key)) { $ByDay[$Key] = New-Object System.Collections.ArrayList }; [void]$ByDay[$Key].Add($E) }
+    $Most = 4; foreach ($V in $ByDay.Values) { if ($V.Count -gt $Most) { $Most = $V.Count } }
+    for ($i = 0; $i -lt 14; $i++) {
+        $Day = $First.AddDays($i)
+        $Key = $Day.ToString('yyyyMMdd')
+        $Events = @(if ($ByDay.ContainsKey($Key)) { $ByDay[$Key].ToArray() })
+        [void]$D.TimelineStrip.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+        $Cell = New-Object System.Windows.Controls.Border
+        $Cell.CornerRadius = New-Object System.Windows.CornerRadius 6
+        $Cell.Margin = New-Object System.Windows.Thickness 2, 0, 2, 0
+        $Cell.Padding = New-Object System.Windows.Thickness 0, 4, 0, 2
+        $Cell.Cursor = [System.Windows.Input.Cursors]::Hand
+        $Cell.Tag = $Day
+        $Chosen = $D.TimelineDay -and $D.TimelineDay -eq $Day
+        $Cell.Background = if ($Chosen) { New-Brush '#E8F1FB' } else { [System.Windows.Media.Brushes]::Transparent }
+        [System.Windows.Controls.Grid]::SetColumn($Cell, $i)
+        $Dock = New-Object System.Windows.Controls.DockPanel
+        $Label = New-Object System.Windows.Controls.StackPanel
+        [System.Windows.Controls.DockPanel]::SetDock($Label, 'Bottom')
+        $IsToday = $Day -eq $Today
+        $Number = New-DetailText $(if ($IsToday) { 'Today' } else { $Day.ToString('%d') }) $(if ($IsToday -or $Chosen) { '#0067C0' } else { '#374151' }) $(if ($IsToday -or $Chosen) { 'SemiBold' } else { 'Normal' }) 11
+        $Number.HorizontalAlignment = 'Center'
+        [void]$Label.Children.Add($Number)
+        $Week = New-DetailText $Day.ToString('ddd') '#8A9099' 'Normal' 10
+        $Week.HorizontalAlignment = 'Center'
+        if (-not $IsToday) { [void]$Label.Children.Add($Week) }
+        [void]$Dock.Children.Add($Label)
+        $Bar = New-Object System.Windows.Controls.StackPanel
+        $Bar.VerticalAlignment = 'Bottom'
+        $Bar.Margin = New-Object System.Windows.Thickness 0, 0, 0, 4
+        $Bar.MaxWidth = 26
+        $Red = @($Events | Where-Object { $_.Level -eq 'Problem' }).Count
+        $Amber = @($Events | Where-Object { $_.Level -eq 'Warning' }).Count
+        $Rest = $Events.Count - $Red - $Amber
+        if ($Events.Count) {
+            foreach ($Part in @(@($Red, '#B42318'), @($Amber, '#B54708'), @($Rest, '#0067C0'))) {
+                if (-not $Part[0]) { continue }
+                $Block = New-Object System.Windows.Controls.Border
+                $Block.Height = [Math]::Max(3.0, 36.0 * $Part[0] / $Most)
+                $Block.CornerRadius = New-Object System.Windows.CornerRadius 3
+                $Block.Margin = New-Object System.Windows.Thickness 0, 1, 0, 0
+                $Block.Background = New-Brush $Part[1]
+                if ($Part[1] -eq '#0067C0') { $Block.Opacity = 0.55 }
+                [void]$Bar.Children.Add($Block)
+            }
+        } else {
+            $Flat = New-Object System.Windows.Controls.Border
+            $Flat.Height = 2; $Flat.CornerRadius = New-Object System.Windows.CornerRadius 1
+            $Flat.Background = New-Brush '#E5E7EB'
+            [void]$Bar.Children.Add($Flat)
+        }
+        [void]$Dock.Children.Add($Bar)
+        $Cell.Child = $Dock
+        $What = if ($Events.Count) { "$($Events.Count) event(s)$(if ($Red -or $Amber) { ", $($Red + $Amber) of them problems or warnings" })" } else { 'nothing' }
+        $Cell.ToolTip = "$($Day.ToString('dddd d MMMM')): $What.`n$(if ($Chosen) { 'Click to show every day again.' } else { 'Click to show only this day.' })"
+        $Cell.Add_MouseEnter({ if (-not ($script:Det.TimelineDay -and $script:Det.TimelineDay -eq $this.Tag)) { $this.Background = New-Brush '#F3F6FA' } })
+        $Cell.Add_MouseLeave({ if (-not ($script:Det.TimelineDay -and $script:Det.TimelineDay -eq $this.Tag)) { $this.Background = [System.Windows.Media.Brushes]::Transparent } })
+        $Cell.Add_MouseLeftButtonUp({
+            $script:Det.TimelineDay = if ($script:Det.TimelineDay -and $script:Det.TimelineDay -eq $this.Tag) { $null } else { $this.Tag }
+            $script:Det.TimelineLimit = $TimelinePage
+            Update-Timeline
+        })
+        [void]$D.TimelineStrip.Children.Add($Cell)
+    }
+
+    # The kinds, with how many of each (after Find); and the chosen day, to go back to every day.
+    $Chips = @(@{ Key = 'All'; Label = 'All'; Glyph = 0xE8FD; Accent = '#0067C0'; Tint = '#E8F1FB'; Count = $Searched.Count })
+    foreach ($K in $TimelineKinds.Keys) {
+        $N = @($Searched | Where-Object { Test-TimelineKind $_ $K }).Count
+        if ($N) { $Look = $TimelineKinds[$K]; $Chips += @{ Key = $K; Label = $Look.Label; Glyph = $Look.Glyph; Accent = $Look.Accent; Tint = $Look.Tint; Count = $N } }
+    }
+    if ($D.TimelineDay) { $Chips += @{ Key = 'Day'; Label = "Only $($D.TimelineDay.ToString('ddd d MMM'))"; Glyph = 0xE711; Accent = '#0067C0'; Tint = '#E8F1FB'; Count = $null } }
+    foreach ($C in $Chips) {
+        $Chip = New-Object System.Windows.Controls.Border
+        $Chip.CornerRadius = New-Object System.Windows.CornerRadius 14
+        $Chip.Padding = New-Object System.Windows.Thickness 10, 4, 12, 5
+        $Chip.Margin = New-Object System.Windows.Thickness 0, 0, 8, 6
+        $Chip.BorderThickness = New-Object System.Windows.Thickness 1
+        $Chip.Cursor = [System.Windows.Input.Cursors]::Hand
+        $On = $C.Key -eq $Filter -or $C.Key -eq 'Day'
+        $Chip.Background = if ($On) { New-Brush $C.Tint } else { New-Brush '#FFFFFF' }
+        $Chip.BorderBrush = if ($On) { New-Brush $C.Accent } else { New-Brush '#E1E5EB' }
+        $Chip.Tag = $C.Key
+        $Line = New-Object System.Windows.Controls.StackPanel
+        $Line.Orientation = 'Horizontal'
+        $Icon = New-DetailText ([string][char]$C.Glyph) $C.Accent 'Normal' 11
+        $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+        $Icon.Margin = New-Object System.Windows.Thickness 0, 2, 7, 0
+        [void]$Line.Children.Add($Icon)
+        [void]$Line.Children.Add((New-DetailText $C.Label $(if ($On) { '#1F2328' } else { '#374151' }) $(if ($On) { 'SemiBold' } else { 'Normal' }) 12))
+        if ($null -ne $C.Count) { $Num = New-DetailText "$($C.Count)" '#6B7280' 'Normal' 12; $Num.Margin = New-Object System.Windows.Thickness 6, 0, 0, 0; [void]$Line.Children.Add($Num) }
+        $Chip.Child = $Line
+        $Chip.ToolTip = if ($C.Key -eq 'Day') { 'Show every day again' } elseif ($C.Key -eq 'All') { 'Show every kind of event' } else { "Show only $($C.Label.ToLower())" }
+        $Chip.Add_MouseLeftButtonUp({
+            if ($this.Tag -eq 'Day') { $script:Det.TimelineDay = $null } else { $script:Det.TimelineFilter = $this.Tag }
+            $script:Det.TimelineLimit = $TimelinePage
+            Update-Timeline
+        })
+        [void]$D.TimelineFilters.Children.Add($Chip)
+    }
+
+    # The events by day, newest first.
+    $Shown = @($Matching | Where-Object { -not $D.TimelineDay -or ([datetime]$_.When).Date -eq $D.TimelineDay })
+    if (-not $Shown) {
+        $None = New-DetailText $(if ($All) { 'Nothing matches. Choose All, or clear Find.' } else { 'Nothing was logged in the last 14 days: no updates, installs, problems or restarts.' }) '#6B7280' 'Normal' 13
+        $None.Margin = New-Object System.Windows.Thickness 0, 14, 0, 0
+        [void]$D.TimelineList.Children.Add($None)
+        return
+    }
+    $Limit = if ($D.TimelineLimit) { $D.TimelineLimit } else { $TimelinePage }
+    $Page = @($Shown | Select-Object -First $Limit)
+    foreach ($Group in @($Page | Group-Object { ([datetime]$_.When).Date.ToString('yyyyMMdd') } | Sort-Object Name -Descending)) {
+        $Day = ([datetime]$Group.Group[0].When).Date
+        $Head = New-Object System.Windows.Controls.DockPanel
+        $Head.Margin = New-Object System.Windows.Thickness 0, 14, 0, 6
+        $Count = New-DetailText "$(@($Shown | Where-Object { ([datetime]$_.When).Date -eq $Day }).Count) event(s)" '#8A9099' 'Normal' 12
+        $Count.VerticalAlignment = 'Bottom'
+        [System.Windows.Controls.DockPanel]::SetDock($Count, 'Right')
+        [void]$Head.Children.Add($Count)
+        $Name = if ($Day -eq $Today) { "Today, $($Day.ToString('dddd d MMMM'))" } elseif ($Day -eq $Today.AddDays(-1)) { "Yesterday, $($Day.ToString('dddd d MMMM'))" } else { $Day.ToString('dddd d MMMM') }
+        $Title = New-DetailText $Name '#1F2328' 'SemiBold' 14
+        $Title.FontFamily = $Window.FindResource('HeadingFont')
+        [void]$Head.Children.Add($Title)
+        [void]$D.TimelineList.Children.Add($Head)
+        $Items = @($Group.Group)
+        for ($j = 0; $j -lt $Items.Count; $j++) {
+            $E = $Items[$j]
+            $Look = Get-TimelineLook $E
+            $Entry = New-Object System.Windows.Controls.Border
+            $Entry.CornerRadius = New-Object System.Windows.CornerRadius 6
+            $Entry.Background = [System.Windows.Media.Brushes]::Transparent
+            $Grid = New-Object System.Windows.Controls.Grid
+            foreach ($W in 78, 40) { $Col = New-Object System.Windows.Controls.ColumnDefinition; $Col.Width = New-Object System.Windows.GridLength $W; [void]$Grid.ColumnDefinitions.Add($Col) }
+            [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+            # The time (none for a program whose installer records only the day).
+            $Time = New-DetailText $(if ($E.DayOnly) { '' } else { ([datetime]$E.When).ToString('t') }) '#6B7280' 'Normal' 12
+            $Time.HorizontalAlignment = 'Right'
+            $Time.Margin = New-Object System.Windows.Thickness 0, 5, 12, 0
+            [void]$Grid.Children.Add($Time)
+            # The line through the day, and the event's circle on it.
+            $Rail = New-Object System.Windows.Controls.Grid
+            [System.Windows.Controls.Grid]::SetColumn($Rail, 1)
+            if ($Items.Count -gt 1) {
+                $Track = New-Object System.Windows.Shapes.Rectangle
+                $Track.Width = 2
+                $Track.Fill = New-Brush '#E1E5EB'
+                $Track.HorizontalAlignment = 'Center'
+                if ($j -eq $Items.Count - 1) { $Track.VerticalAlignment = 'Top'; $Track.Height = 14 }
+                elseif ($j -eq 0) { $Track.Margin = New-Object System.Windows.Thickness 0, 14, 0, 0 }
+                [void]$Rail.Children.Add($Track)
+            }
+            $Dot = New-Object System.Windows.Controls.Border
+            $Dot.Width = 26; $Dot.Height = 26
+            $Dot.CornerRadius = New-Object System.Windows.CornerRadius 13
+            $Dot.VerticalAlignment = 'Top'
+            $Dot.Margin = New-Object System.Windows.Thickness 0, 1, 0, 0
+            $Dot.Background = New-Brush $Look.Tint
+            $Dot.BorderBrush = New-Brush '#FFFFFF'
+            $Dot.BorderThickness = New-Object System.Windows.Thickness 2
+            $Glyph = New-DetailText ([string][char]$Look.Glyph) $Look.Accent 'Normal' 11
+            $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+            $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
+            $Dot.Child = $Glyph
+            [void]$Rail.Children.Add($Dot)
+            [void]$Grid.Children.Add($Rail)
+            # What happened, and more about it.
+            $Body = New-Object System.Windows.Controls.StackPanel
+            $Body.Margin = New-Object System.Windows.Thickness 6, 4, 8, 12
+            [System.Windows.Controls.Grid]::SetColumn($Body, 2)
+            $Color = switch ("$($E.Level)") { 'Problem' { '#B42318' } 'Warning' { '#B54708' } default { '#1F2328' } }
+            $Text = New-DetailText "$($E.What)" $Color $(if ($E.Level -eq 'Problem') { 'SemiBold' } else { 'Normal' }) 13
+            $Text.TextWrapping = 'Wrap'
+            [void]$Body.Children.Add($Text)
+            if ($E.Detail) { $More = New-DetailText "$($E.Detail)" '#6B7280' 'Normal' 12; $More.TextWrapping = 'Wrap'; $More.Margin = New-Object System.Windows.Thickness 0, 1, 0, 0; [void]$Body.Children.Add($More) }
+            [void]$Grid.Children.Add($Body)
+            $Entry.Child = $Grid
+            # A click shows the row with its details.
+            if ($E.Row) {
+                $Entry.Tag = "$($E.Row)"
+                $Entry.Cursor = [System.Windows.Input.Cursors]::Hand
+                $Entry.ToolTip = "Click to see $($E.Row) in Details"
+                $Entry.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA' })
+                $Entry.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
+                $Entry.Add_MouseLeftButtonUp({ $Row = "$($this.Tag)"; Show-DetailView 'Details'; Show-DetailRow @($Row) '' })
+            }
+            [void]$D.TimelineList.Children.Add($Entry)
+        }
+    }
+    if ($Shown.Count -gt $Page.Count) {
+        $Next = New-Object System.Windows.Controls.Button
+        $Next.Content = "Show $([Math]::Min($TimelinePage, $Shown.Count - $Page.Count)) more ($($Shown.Count - $Page.Count) left)"
+        $Next.HorizontalAlignment = 'Left'
+        $Next.Margin = New-Object System.Windows.Thickness 118, 6, 0, 0
+        $Next.Add_Click({ $script:Det.TimelineLimit = ($(if ($script:Det.TimelineLimit) { $script:Det.TimelineLimit } else { $TimelinePage })) + $TimelinePage; Update-Timeline })
+        [void]$D.TimelineList.Children.Add($Next)
+    }
+}
+
 function Update-AttentionList {
     $Lines = @($script:Det.AttentionList.Children)
     $Problems = @($Lines | Where-Object { $_.Tag.Tag.Level -eq 'Problem' }).Count
@@ -9691,6 +10059,7 @@ function Update-AttentionList {
 # "Find in details": shows the rows whose section, name, value, fields or explanation contain every word typed, and
 # hides sections left empty. The report (Copy, Save) always has everything.
 function Update-DetailFilter {
+    if ($script:Det.View -eq 'Timeline') { Update-Timeline; return }
     $Query = "$($script:Det.DetailsSearch.Text)".Trim()
     $Shown = 0
     foreach ($Card in @($script:Det.SectionsPanel.Children)) {
@@ -9731,6 +10100,16 @@ function Get-DetailReport {
             $Lines.Add($(if ($F.Label) { "        $($F.Label): $($F.Value)$Tip" } else { "        $($F.Value)$Tip" }))
         }
         if ($I.Detail) { $Lines.Add("        $($I.Detail)") }
+    }
+    # The timeline, newest first.
+    if ($script:Det.Timeline -and @($script:Det.Timeline.Events).Count) {
+        $Lines.Add('')
+        $Lines.Add('TIMELINE (LAST 14 DAYS)')
+        foreach ($E in @($script:Det.Timeline.Events)) {
+            $Mark = switch ("$($E.Level)") { 'Problem' { '[x]' } 'Warning' { '[!]' } default { '   ' } }
+            $When = ([datetime]$E.When).ToString($(if ($E.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' }))
+            $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail) { " ($($E.Detail))" })")
+        }
     }
     $Lines.Add('')
     $Lines.Add('[x] problem  [!] warning  [i] note  [+] OK  [-] information')
@@ -9774,12 +10153,15 @@ function Get-DetailHtmlReport {
     $Html.Add('.item{display:flex;gap:10px;padding:6px 0;border-top:1px solid #F1F2F4}.item:first-of-type{border-top:0}.mark{flex:0 0 64px;height:18px;line-height:18px;border-radius:9px;color:#fff;font-size:11px;text-align:center;margin-top:1px}')
     $Html.Add('.body{flex:1;min-width:0}.problem .value,.warning .value{font-weight:600}.problem .value{color:#B42318}.warning .value{color:#B54708}.detail{color:#6B7280;font-size:12px;margin-top:2px}')
     $Html.Add('.fields{border-collapse:collapse;margin-top:3px;font-size:13px}.fields th{text-align:left;font-weight:normal;color:#6B7280;padding:1px 14px 1px 0;vertical-align:top;white-space:nowrap}.fields td{padding:1px 0;word-break:break-word}.file{color:#6B7280;font-size:12px}')
+    $Html.Add('.timeline{border-collapse:collapse;width:100%}.timeline td{padding:3px 0;vertical-align:top;border-top:1px solid #F1F2F4}.timeline .time{width:80px;color:#6B7280;font-size:12px;padding-right:12px;white-space:nowrap}.timeline .day{text-align:left;padding:12px 0 4px;font-size:14px}.timeline .problem .what{color:#B42318;font-weight:600}.timeline .warning .what{color:#B54708}')
     $Html.Add('.bar{height:10px;max-width:560px;background:#E5E7EB;border-radius:5px;overflow:hidden;margin-top:4px}.bar div{height:100%}.foot{color:#6B7280;font-size:12px}')
     $Html.Add('@media print{body{background:#fff;padding:0}.card{break-inside:avoid;border-color:#ccc}nav{display:none}.mark{-webkit-print-color-adjust:exact;print-color-adjust:exact}}')
     $Html.Add('</style></head><body><main>')
     $Html.Add("<div class=`"card`"><h1>$(Get-HtmlText $Title)</h1><div class=`"sub`">Windows Fix-Up $(Get-HtmlText $ScriptVersion), $(Get-HtmlText (Get-Date).ToString('f')). Read-only: nothing was changed.</div><nav>")
     $Index = 0
     foreach ($Name in $Sections.Keys) { $Index++; $Html.Add("<a href=`"#s$Index`">$(Get-HtmlText $Name)</a>") }
+    $TimelineEvents = if ($script:Det.Timeline) { @($script:Det.Timeline.Events) } else { @() }
+    if ($TimelineEvents) { $Html.Add('<a href="#timeline">Timeline</a>') }
     $Html.Add('</nav>')
     if ($Attention) { $Html.Add('<h2 style="margin-top:8px">Worth a look</h2>'); foreach ($I in $Attention) { $Html.Add((Get-ItemHtml $I)) } }
     $Html.Add('</div>')
@@ -9789,6 +10171,19 @@ function Get-DetailHtmlReport {
         $Html.Add("<section class=`"card`" id=`"s$Index`"><h2>$(Get-HtmlText $Name)</h2>")
         foreach ($I in $Sections[$Name]) { $Html.Add((Get-ItemHtml $I)) }
         $Html.Add('</section>')
+    }
+    if ($TimelineEvents) {
+        $Html.Add('<section class="card" id="timeline"><h2>Timeline (last 14 days)</h2><table class="timeline">')
+        $LastDay = $null
+        foreach ($E in $TimelineEvents) {
+            $When = [datetime]$E.When
+            if ($When.Date -ne $LastDay) { $LastDay = $When.Date; $Html.Add("<tr><th colspan=`"2`" class=`"day`">$(Get-HtmlText $When.ToString('dddd d MMMM yyyy'))</th></tr>") }
+            $Class = switch ("$($E.Level)") { 'Problem' { ' class="problem"' } 'Warning' { ' class="warning"' } default { '' } }
+            $Time = if ($E.DayOnly) { '' } else { Get-HtmlText $When.ToString('t') }
+            $More = if ($E.Detail) { '<div class="detail">' + (Get-HtmlText "$($E.Detail)") + '</div>' } else { '' }
+            $Html.Add("<tr$Class><td class=`"time`">$Time</td><td><span class=`"what`">$(Get-HtmlText "$($E.What)")</span>$More</td></tr>")
+        }
+        $Html.Add('</table></section>')
     }
     $Html.Add('<p class="foot">This report includes the computer name, serial number, accounts and network details: share it only with someone you trust.</p></main></body></html>')
     return ($Html -join "`n")

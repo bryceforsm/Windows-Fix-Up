@@ -64,4 +64,29 @@ Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' 
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
+# The timeline: the last 14 days, newest first (times relative to now, so it always looks current).
+$Day = (Get-Date).Date
+function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly) {
+    @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly }
+}
+$Events = @(
+    New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'Last woken by the keyboard'
+    New-Event 0 '08:47' 'Change' 'Windows Fix-Up: checked for problems' 'Info' '' 'Nothing was changed'
+    New-Event 1 '17:32' 'Problem' 'OUTLOOK stopped responding (2 times that day)' 'Warning' 'Program crashes (7 days)' 'OUTLOOK.EXE 16.0.18129'
+    New-Event 1 '11:05' 'Program' 'Installed Zoom Workplace 6.3.0' 'Info' 'Installed programs' 'Zoom Video Communications, Inc.'
+    New-Event 2 '03:14' 'Update' 'Installed 2026-12 Cumulative Update for Windows 11 Version 24H2 (KB5061203)' 'Info' 'Last update installed'
+    New-Event 2 '03:10' 'Update' 'Installed Security Intelligence Update for Microsoft Defender Antivirus (KB2267602)' 'Info' 'Last update installed'
+    New-Event 2 '03:22' 'Power' 'Restart requested by Windows Update' 'Info' 'Startup time' 'To finish installing updates'
+    New-Event 4 '14:41' 'Problem' 'Display driver stopped responding and recovered' 'Warning' 'Display driver resets (30 days)' 'Intel(R) Iris(R) Xe Graphics'
+    New-Event 4 '14:40' 'Driver' 'Installed driver: Intel(R) Iris(R) Xe Graphics 32.0.101.6078' 'Info' 'Devices' 'Intel Corporation'
+    New-Event 6 '22:58' 'Problem' 'Windows shut down unexpectedly' 'Warning' 'Unexpected shutdowns (30 days)' 'The power was lost or the computer stopped responding'
+    New-Event 6 '10:20' 'Change' 'Restore point created: Installed Microsoft Teams' 'Info' 'Restore points'
+    New-Event 8 '00:00' 'Program' 'Installed Adobe Acrobat (64-bit) 25.001.20432' 'Info' 'Installed programs' 'Adobe' -DayOnly
+    New-Event 9 '16:03' 'Problem' 'Blue screen: DRIVER_IRQL_NOT_LESS_OR_EQUAL' 'Problem' 'Blue screens (30 days)' 'Caused by: Netwtw14.sys'
+    New-Event 9 '16:04' 'Power' 'Windows started' 'Info' 'Startup time'
+    New-Event 11 '03:08' 'Update' 'Installed Intel Corporation - Net - 23.110.0.5' 'Info' 'Last update installed'
+    New-Event 12 '13:30' 'Change' 'Windows Fix-Up: repaired Windows files and the Microsoft Store' 'Info' '' 'Run by CONTOSO\it-admin'
+    New-Event 13 '09:00' 'Power' 'Windows started' 'Info' 'Startup time'
+) | Sort-Object { $_.When } -Descending
+$Queue.Enqueue(@{ Kind = 'Timeline'; Events = $Events; Total = $Events.Count; Since = $Day.AddDays(-13) })
 $Queue.Enqueue(@{ Kind = 'Done' })
