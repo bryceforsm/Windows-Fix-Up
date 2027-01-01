@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.4'
+$ScriptVersion = '2027.01.01.5'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -7920,6 +7920,214 @@ function Show-DefaultSteps {
     [void]$StepsWindow.ShowDialog()
 }
 
+# "Suggest steps" in the Choose steps window: quick checks of the computer being repaired (this one, or the other
+# computer over remoting), each naming the steps it points to and why. It reads only; nothing is changed. Each check
+# stands alone (one that fails is skipped), and the slow ones take a few seconds. Returns @{ Step = a pattern for a
+# standard step's text, or Option = an optional fix's name; Why = what was found }. Like Windows' own checks it can
+# miss problems, which the window says.
+$SuggestStepsScript = @'
+$Found = New-Object System.Collections.Generic.List[object]
+function Add-Hint([string]$Why, [string[]]$Steps = @(), [string[]]$Options = @()) {
+    foreach ($S in $Steps) { $Found.Add(@{ Step = $S; Why = $Why }) }
+    foreach ($O in $Options) { $Found.Add(@{ Option = $O; Why = $Why }) }
+}
+function Get-Recent([hashtable]$Filter, [int]$Most = 200) { @(try { Get-WinEvent -FilterHashtable $Filter -MaxEvents $Most -ErrorAction Stop } catch { }) }
+$Admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$Week = (Get-Date).AddDays(-7); $Fortnight = (Get-Date).AddDays(-14); $Month = (Get-Date).AddDays(-30)
+
+# Always: a restore point before anything changes, and whether Windows is waiting to restart.
+Add-Hint 'Always included: a restore point is made before anything changes.' -Steps '^Creating a System Restore point'
+Add-Hint 'Always included: a restart Windows is waiting for can itself be the cause.' -Steps '^Checking for a pending restart'
+
+# WMI: the database Windows and many programs read the computer's details from.
+try {
+    $Bad = $false
+    try { [void](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop) } catch { $Bad = $true }
+    # (Checking its database needs administrator rights.)
+    if (-not $Bad -and $Admin) { & winmgmt.exe /verifyrepository 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { $Bad = $true } }
+    if ($Bad) { Add-Hint 'WMI did not answer or reported damage.' -Steps '^Checking and repairing the WMI' }
+} catch { }
+
+# Core Windows services turned off (the same list the step restores).
+try {
+    $Core = 'wuauserv', 'BITS', 'UsoSvc', 'CryptSvc', 'TrustedInstaller', 'msiserver', 'InstallService', 'AppXSvc', 'ClipSVC', 'wlidsvc', 'W32Time', 'Winmgmt', 'EventLog', 'Dhcp', 'Dnscache', 'LanmanWorkstation', 'BFE', 'mpssvc', 'Audiosrv', 'AudioEndpointBuilder', 'Spooler'
+    $Off = @(Get-Service -Name $Core -ErrorAction SilentlyContinue | Where-Object { "$($_.StartType)" -eq 'Disabled' } | ForEach-Object DisplayName)
+    if ($Off) { Add-Hint "Turned off: $($Off -join ', ')." -Steps '^Re-enabling core Windows services' }
+} catch { }
+
+# The clock: time sync turned off, or Windows warning that it has not synchronized.
+try {
+    $Time = Get-Service W32Time -ErrorAction SilentlyContinue
+    # 36: not synchronized for a day; 129 and 134: a try that failed, which happens now and then (3 or more a week).
+    $NoSync = @(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Time-Service'; Id = 36, 129, 134; StartTime = $Week } 20)
+    if (-not @($NoSync | Where-Object Id -eq 36).Count -and $NoSync.Count -lt 3) { $NoSync = @() }
+    if ("$($Time.StartType)" -eq 'Disabled') { Add-Hint 'The time service is turned off.' -Steps '^Synchronizing the system clock' }
+    elseif ($NoSync) { Add-Hint "Windows could not set the clock from the internet $($NoSync.Count) time(s) this week." -Steps '^Synchronizing the system clock' }
+} catch { }
+
+# The internet: finding Microsoft's test site by name, then reaching it.
+try {
+    $Name = 'www.msftconnecttest.com'
+    $Lookup = [System.Net.Dns]::GetHostAddressesAsync($Name)
+    $Resolved = try { $Lookup.Wait(4000) -and $Lookup.Result.Count } catch { $false }
+    if (-not $Resolved) {
+        Add-Hint "Could not look up $Name by name (DNS)." -Steps '^Clearing the DNS cache', '^Checking if we can connect to Microsoft'
+    } else {
+        $Web = [System.Net.WebRequest]::Create("http://$Name/connecttest.txt"); $Web.Timeout = 6000
+        try { $Reply = $Web.GetResponse(); $Reply.Close() } catch { Add-Hint "Found $Name but could not reach it: $($_.Exception.InnerException.Message)" -Steps '^Checking if we can connect to Microsoft' }
+    }
+    $Timeouts = @(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-DNS-Client'; Id = 1014; StartTime = $Week } 100)
+    if ($Timeouts.Count -ge 20) { Add-Hint "Name lookups (DNS) timed out $($Timeouts.Count) times this week." -Steps '^Clearing the DNS cache' }
+} catch { }
+
+# A proxy that is not there, or the hosts file sending Microsoft's sites elsewhere.
+try {
+    $Proxy = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    if ($Proxy.ProxyEnable -eq 1 -and "$($Proxy.ProxyServer)" -match '^(?:\w+=)?([^:;=]+):(\d+)') {
+        $Tcp = New-Object System.Net.Sockets.TcpClient
+        $Ok = try { $Tcp.ConnectAsync($Matches[1], [int]$Matches[2]).Wait(3000) } catch { $false } finally { $Tcp.Close() }
+        if (-not $Ok) { Add-Hint "A proxy is set ($($Proxy.ProxyServer)) but does not answer." -Options 'ResetProxyAndHosts' }
+    }
+    $Hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    $Sent = @(Get-Content -LiteralPath $Hosts -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*(\d[\d.]*|[0-9a-f:]+)\s+\S*(microsoft|windowsupdate|windows\.com|msftconnecttest|live\.com)' -and $_ -notmatch '^\s*(0\.0\.0\.0|127\.)' })
+    if ($Sent) { Add-Hint "The hosts file sends $($Sent.Count) Microsoft address(es) elsewhere." -Options 'ResetProxyAndHosts' }
+} catch { }
+
+# Drives that report a problem themselves (SMART), and file system damage on the Windows drive.
+try {
+    $Sick = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' } | ForEach-Object { "$($_.FriendlyName) ($($_.HealthStatus))" })
+    if ($Sick) { Add-Hint "A drive reports a problem: $($Sick -join ', ')." -Steps '^Checking drive health' }
+} catch { }
+try {
+    $Damage = @(foreach ($Source in 'Ntfs', 'Microsoft-Windows-Ntfs') { Get-Recent @{ LogName = 'System'; ProviderName = $Source; Id = 55, 98; Level = 1, 2, 3; StartTime = $Month } 20 })   # (98 is also "healthy", as information)
+    if ($Damage) { Add-Hint "Windows found file system damage $($Damage.Count) time(s) in 30 days." -Steps '^Checking whether the Windows drive needs a disk check' }
+} catch { }
+
+# Free space on the Windows drive, and upgrade leftovers taking it.
+try {
+    $Drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
+    if ($Drive.FreeSpace -lt 10GB) {
+        Add-Hint ('{0:N1} GB free on {1}.' -f ($Drive.FreeSpace / 1GB), $env:SystemDrive) -Steps '^Checking free space' -Options 'RunDiskCleanup'
+        $Old = @('Windows.old', '$WINDOWS.~BT', '$Windows.~WS' | ForEach-Object { Join-Path "$env:SystemDrive\" $_ } | Where-Object { Test-Path -LiteralPath $_ })
+        if ($Old) { Add-Hint "Old Windows upgrade folders are taking space: $($Old -join ', ')." -Options 'CleanupUpgradeFolders' }
+    }
+} catch { }
+
+# The recovery environment turned off (ReAgent.xml: InstallState 0).
+try {
+    $Agent = Join-Path $env:SystemRoot 'System32\Recovery\ReAgent.xml'
+    if ((Test-Path -LiteralPath $Agent) -and (Get-Content -LiteralPath $Agent -Raw) -match '<InstallState\s+state="0"') { Add-Hint 'The Windows Recovery Environment is turned off.' -Steps '^Checking the Windows Recovery Environment' }
+} catch { }
+
+# No page file at all.
+try {
+    $System = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+    if (-not $System.AutomaticManagedPagefile -and -not @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue).Count) { Add-Hint 'There is no page file, so programs can fail when memory runs out.' -Steps '^Checking the page file' }
+    # A company's update server on a computer that is not in a domain.
+    $Policy = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+    $Use = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue
+    if ($Policy.WUServer -and $Use.UseWUServer -eq 1 -and -not $System.PartOfDomain) { Add-Hint "Windows Update is sent to $($Policy.WUServer), but this computer is not in a domain." -Steps '^Checking for a leftover Windows Update server' }
+} catch { }
+
+# Microsoft Defender: switched off, or old definitions; threats found lately, or no scan in two weeks.
+try {
+    $Mp = Get-MpComputerStatus -ErrorAction Stop
+    $Other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | Where-Object { $_.displayName -notmatch 'Defender' }).Count
+    if (-not $Other -and (-not $Mp.RealTimeProtectionEnabled -or -not $Mp.AntivirusEnabled)) { Add-Hint 'Microsoft Defender''s real-time protection is off, and no other antivirus is installed.' -Steps '^Checking Microsoft Defender' }
+    elseif ($Mp.AntivirusEnabled -and $Mp.AntivirusSignatureAge -gt 3) { Add-Hint "Defender's definitions are $($Mp.AntivirusSignatureAge) days old." -Steps '^Checking Microsoft Defender' }
+    $Threats = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $Month })
+    if ($Threats) { Add-Hint "Defender found $($Threats.Count) threat(s) in 30 days." -Options 'RunDefenderScan' }
+    elseif ($Mp.AntivirusEnabled -and $Mp.QuickScanAge -gt 14) { Add-Hint "No malware scan in $($Mp.QuickScanAge) days." -Options 'RunDefenderScan' }
+} catch { }
+
+# Windows' own files: the image check (as DISM /CheckHealth), and updates that keep failing.
+try {
+    $Image = Repair-WindowsImage -Online -CheckHealth -ErrorAction Stop
+    if ("$($Image.ImageHealthState)" -ne 'Healthy') { Add-Hint "Windows reports its own files as $("$($Image.ImageHealthState)".ToLower())." -Steps '^Checking system image health', '^Scanning for component store corruption', '^Repairing the system image', '^Scanning and repairing system files with SFC', '^Running SFC again' }
+} catch { }
+try {
+    $Failed = @(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 20; StartTime = $Fortnight } 100)
+    # Windows updates (a KB number) point to Windows' own files; Microsoft Store apps (which Windows Update also
+    # installs) point to the Store.
+    $Names = @($Failed | ForEach-Object { if ("$($_.Message)" -match '(KB\d+)') { $Matches[1] } else { "app:$($_.Properties[1].Value)" } })
+    $Again = @($Names | Where-Object { $_ -like 'KB*' } | Group-Object | Where-Object Count -ge 2)
+    if ($Again) { Add-Hint "The same Windows update failed more than once in 14 days ($(@($Again | ForEach-Object Name | Select-Object -First 3) -join ', '))." -Steps '^Scanning and repairing system files with SFC', '^Scanning for component store corruption', '^Repairing the system image' -Options 'ResetWindowsUpdate' }
+    $AppsAgain = @($Names | Where-Object { $_ -like 'app:*' } | Group-Object | Where-Object Count -ge 2 | ForEach-Object { ($_.Name -replace '^app:', '') -replace '^\w+-', '' })
+    if ($AppsAgain) { Add-Hint "Microsoft Store apps failed to update more than once in 14 days ($(@($AppsAgain | Select-Object -First 3) -join ', '))." -Steps '^Clearing the Microsoft Store cache', '^Invoking Windows Store app updates' }
+    # No update installed in over 5 weeks.
+    $Searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+    $Count = $Searcher.GetTotalHistoryCount()
+    if ($Count) {
+        $Last = @($Searcher.QueryHistory(0, [Math]::Min($Count, 50)) | Where-Object { $_.Operation -eq 1 -and $_.ResultCode -in 2, 3 } | Sort-Object Date -Descending)[0]
+        if ($Last -and $Last.Date -lt (Get-Date).AddDays(-35)) { Add-Hint "The last update was installed $([int]((Get-Date) - $Last.Date).TotalDays) days ago." -Options 'InstallWindowsUpdates' }
+    }
+} catch { }
+
+# Printing: the print service stopped, or print jobs stuck for over half an hour.
+try {
+    $Spooler = Get-Service Spooler -ErrorAction SilentlyContinue
+    $Stuck = @(Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'System32\spool\PRINTERS') -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-30) })
+    if ($Spooler -and "$($Spooler.StartType)" -ne 'Disabled' -and "$($Spooler.Status)" -ne 'Running') { Add-Hint 'The print service is not running.' -Steps '^Running fixes on the Print Spooler' }
+    elseif ($Stuck) { Add-Hint "$($Stuck.Count) print job file(s) stuck for over half an hour." -Steps '^Running fixes on the Print Spooler' }
+} catch { }
+
+# The built-in apps: the Start menu, Settings or Store apps damaged.
+try {
+
+    $Core = @(foreach ($App in 'Microsoft.Windows.StartMenuExperienceHost', 'Microsoft.Windows.ShellExperienceHost', 'windows.immersivecontrolpanel', 'Microsoft.WindowsStore') { @(Get-AppxPackage -AllUsers -Name $App -ErrorAction SilentlyContinue | Where-Object { "$($_.Status)" -notin '', 'Ok' } | ForEach-Object { "$($_.Name) ($($_.Status))" }) })
+    if ($Core) { Add-Hint "Built-in apps are damaged: $($Core -join ', ')." -Steps '^Re-registering all Windows AppX packages' }
+} catch { }
+
+# Windows Search failing.
+try {
+    $Search = Get-Service WSearch -ErrorAction SilentlyContinue
+    $Errors = @(Get-Recent @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-Search'; Level = 2; StartTime = $Week } 50)
+    if ($Search -and "$($Search.StartType)" -like 'Automatic*' -and "$($Search.Status)" -ne 'Running') { Add-Hint 'Windows Search is not running.' -Steps '^Rebuilding the Windows Search index' }
+    elseif ($Errors.Count -ge 5) { Add-Hint "Windows Search logged $($Errors.Count) errors this week." -Steps '^Rebuilding the Windows Search index' }
+} catch { }
+
+# Crashes: blue screens, unexpected shutdowns and programs crashing; memory errors point to a memory test.
+try {
+    $Blue = @(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Fortnight } 20)
+    $Lost = @(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Fortnight } 20)
+    $Apps = @(Get-Recent @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $Week } 100)
+    $Parts = @($(if ($Blue) { "$($Blue.Count) blue screen(s)" }), $(if ($Lost) { "$($Lost.Count) unexpected shutdown(s)" }), $(if ($Apps.Count -ge 5) { "$($Apps.Count) program crashes this week" })) | Where-Object { $_ }
+    if ($Parts) { Add-Hint "$($Parts -join ', ')." -Steps '^Looking for recent crashes' }
+    $Memory = @($Blue | Where-Object { "$($_.Message)" -match '0x0000001a|0x00000050|0x0000004e|MEMORY_MANAGEMENT|PAGE_FAULT_IN_NONPAGED_AREA|PFN_LIST_CORRUPT' })
+    $Whea = @(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 19, 47; StartTime = $Month } 20)
+    if ($Memory -or $Whea) { Add-Hint "$(if ($Memory) { "$($Memory.Count) blue screen(s) of the kind bad memory causes" } else { "$($Whea.Count) corrected hardware memory error(s)" }) in the last weeks." -Options 'ScheduleMemoryTest' }
+} catch { }
+
+# Power plans missing (Balanced, by its GUID: the names are translated).
+try { if (-not ((& powercfg.exe /list 2>$null) -match '381b4222-f694-41f0-9685-ff5bb260df2e')) { Add-Hint 'The Balanced power plan is missing.' -Options 'RestorePowerPlans' } } catch { }
+
+# Programs and shortcuts taken over: .exe or .lnk files opened by something other than Windows.
+try {
+    $Exe = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\.exe' -ErrorAction Stop).'(default)'
+    $Lnk = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\.lnk' -ErrorAction Stop).'(default)'
+    $Open = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\exefile\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+    if ($Exe -ne 'exefile' -or $Lnk -ne 'lnkfile' -or ($Open -and $Open -ne '"%1" %*')) { Add-Hint 'Programs (.exe) or shortcuts (.lnk) are set to open with something other than Windows.' -Options 'RepairFileAssociations' }
+} catch { }
+
+# Local Group Policy file damaged (GroupPolicy 1096).
+try { if (@(Get-Recent @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-GroupPolicy'; Id = 1096; StartTime = $Fortnight } 5).Count) { Add-Hint 'Windows reports the local Group Policy file as damaged.' -Options 'ResetGroupPolicy' } } catch { }
+
+# Software Center (Configuration Manager) not running.
+try { $Ccm = Get-Service CcmExec -ErrorAction SilentlyContinue; if ($Ccm -and "$($Ccm.Status)" -ne 'Running') { Add-Hint 'The Configuration Manager client (Software Center) is not running.' -Options 'RepairConfigMgrClient' } } catch { }
+
+# Intune check-in failing.
+try {
+    if (@(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Enrollments' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProviderID -eq 'MS DM Server' }).Count) {
+        $Mdm = @(Get-Recent @{ LogName = 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin'; Level = 2; StartTime = $Week } 100)
+        if ($Mdm.Count -ge 5) { Add-Hint "Intune check-in logged $($Mdm.Count) errors this week." -Options 'RepairIntuneCheckIn' }
+    }
+} catch { }
+$Found.ToArray()
+'@
+
+# Optional fixes that Suggest steps names but leaves off: they undo settings someone may have chosen, restart into a
+# long test, or close programs. The reason shows, and whoever runs it decides.
+$SuggestLeaveOff = @('ResetNetwork', 'CleanupNetworking', 'ResetGroupPolicy', 'ResetProxyAndHosts', 'ResetWMI', 'ScheduleMemoryTest', 'ScheduleDiskCheck', 'RebuildRecoveryPartition', 'DisableHibernation', 'ClearBrowserCache', 'ClearBrowserHistory')
 # --- "Choose steps" window: run single steps, or a few, instead of the whole repair ---
 # Every step there is, in the order the repairs run them: the default ones, then each optional fix's own steps
 # (the steps that switch adds), marked with the fix they belong to. -OnlySteps runs them by line number.
@@ -7964,6 +8172,12 @@ function Show-StepPicker {
           <TextBlock Text="Choose steps" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
         <TextBlock x:Name="PickIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,12,0,0">
+          <Button x:Name="PickSuggest" DockPanel.Dock="Left" Padding="12,5" MinWidth="0" VerticalAlignment="Top">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock x:Name="PickSuggestText" Text="Suggest steps" VerticalAlignment="Center"/></StackPanel>
+          </Button>
+          <TextBlock x:Name="PickSuggestNote" Margin="14,0,0,0" TextWrapping="Wrap" Foreground="#4B5563" FontSize="12" VerticalAlignment="Center"/>
+        </DockPanel>
       </StackPanel>
     </Border>
     <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
@@ -7986,7 +8200,7 @@ function Show-StepPicker {
     $Catalog = @(Get-StepCatalog)
     $PickWindow.FindName('PickIntro').Text = "All $($Catalog.Count) steps, in the order they run. Run one with its Run button, or switch on a few and run them together with Run selected: they run in this order, and the summary at the end lists what they found. Steps that belong to an optional fix say which one. Type in the box to find a step."
     $List = $PickWindow.FindName('PickList')
-    $State = @{ Boxes = @(); Window = $PickWindow; Chosen = $null; Count = $PickWindow.FindName('PickCount'); Run = $PickWindow.FindName('PickRun') }
+    $State = @{ Boxes = @(); Window = $PickWindow; Chosen = $null; Count = $PickWindow.FindName('PickCount'); Run = $PickWindow.FindName('PickRun'); Reasons = @{} }
     $Update = {
         $On = @($State.Boxes | Where-Object { $_.IsChecked }).Count
         $State.Count.Text = if ($On) { "$On of $($State.Boxes.Count) chosen" } else { 'None chosen' }
@@ -8024,6 +8238,12 @@ function Show-StepPicker {
             $Caution.FontSize = 12
             [void]$Text.Children.Add($Caution)
         }
+        # Why Suggest steps chose it (filled in when it runs).
+        $Reason = New-StepText '' '#107C10' 4
+        $Reason.FontSize = 12
+        $Reason.Visibility = 'Collapsed'
+        [void]$Text.Children.Add($Reason)
+        $State.Reasons[$Step.Line] = $Reason
 
         $Row = New-Object System.Windows.Controls.DockPanel
         $Row.Margin = New-Object System.Windows.Thickness(0, 1, 0, 1)
@@ -8069,6 +8289,76 @@ function Show-StepPicker {
     $Search.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
     $PickWindow.Add_ContentRendered({ $Search.Focus() }.GetNewClosure())
     $PickWindow.FindName('PickNone').Add_Click({ foreach ($B in $State.Boxes) { $B.IsChecked = $false }; & $Update }.GetNewClosure())
+
+    # Suggest steps: the quick checks ($SuggestStepsScript) run in the background, on the computer being repaired;
+    # then the steps they point to are switched on (the others off), each with why, except the fixes in
+    # $SuggestLeaveOff, which say why but stay off.
+    $Where = if ($script:Remote) { $script:Remote.Name } else { 'this computer' }
+    $Limits = "Not perfect: it goes by quick checks and Windows' own diagnostic tools, which can miss problems. To repair everything whether a problem shows or not, use Start Fix-Up in the main window instead."
+    $State.Suggest = $PickWindow.FindName('PickSuggest')
+    $State.SuggestText = $PickWindow.FindName('PickSuggestText')
+    $State.Note = $PickWindow.FindName('PickSuggestNote')
+    $State.Note.Text = "Looks at $Where and switches on the steps it seems to need. $Limits"
+    $State.Suggest.ToolTip = "Check $Where (a few seconds to a minute) and switch on the steps that fit what it finds"
+    $State.Detect = $SuggestStepsScript
+    $State.Open = if ($script:Remote) { Get-RemoteConnection $script:Remote } else { $null }
+    $State.OpenFunction = $RemoteOpenFunction
+    $State.LeaveOff = $SuggestLeaveOff
+    $State.Where = $Where
+    $State.Limits = $Limits
+    $State.Suggest.Add_Click({
+        $State.Suggest.IsEnabled = $false
+        $State.SuggestText.Text = 'Checking...'
+        $State.Note.Text = "Checking $($State.Where): a few seconds to a minute."
+        $Shell = [PowerShell]::Create()
+        [void]$Shell.AddScript({
+            param([string]$Detect, $Open, [string]$OpenFunction)
+            if (-not $Open) { return & ([scriptblock]::Create($Detect)) }
+            . ([scriptblock]::Create($OpenFunction))
+            $Try = Open-FixUpSession $Open
+            if (-not $Try.Session) { throw "Could not connect to $($Open.ComputerName): $($Try.Message)" }
+            try { Invoke-Command -Session $Try.Session -ScriptBlock ([scriptblock]::Create($Detect)) -ErrorAction Stop }
+            finally { try { $Try.Session.Runspace.Dispose() } catch { } }
+        }.ToString()).AddArgument($State.Detect).AddArgument($State.Open).AddArgument($State.OpenFunction)
+        $State.Shell = $Shell
+        $State.Handle = $Shell.BeginInvoke()
+        $State.Timer.Start()
+    }.GetNewClosure())
+    # Made here, not in the click handler: a closure made inside another one would not see $State.
+    $State.Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $State.Timer.Interval = [TimeSpan]::FromMilliseconds(300)
+    $State.Timer.Add_Tick({
+        if (-not $State.Handle.IsCompleted) { return }
+        $State.Timer.Stop()
+        $Hints = @(); $Failure = ''
+        try { $Hints = @($State.Shell.EndInvoke($State.Handle)) } catch { $Failure = "$($_.Exception.InnerException.Message)"; if (-not $Failure) { $Failure = "$($_.Exception.Message)" } }
+        try { $State.Shell.Dispose() } catch { }
+        $State.Shell = $null
+        $State.Suggest.IsEnabled = $true
+        $State.SuggestText.Text = 'Suggest steps again'
+        if ($Failure) { $State.Note.Text = "Could not check $($State.Where): $Failure"; return }
+        $First = $null; $On = 0; $Off = 0
+        foreach ($Box in $State.Boxes) {
+            $Entry = $Box.Tag
+            $Mine = @($Hints | Where-Object { ($_.Step -and $Entry.Step.Text -match $_.Step) -or ($_.Option -and $Entry.Option -and $_.Option -eq $Entry.Option.Name) })
+            $Reason = $State.Reasons[$Entry.Step.Line]
+            if (-not $Mine) { $Box.IsChecked = $false; $Reason.Visibility = 'Collapsed'; continue }
+            $Why = @($Mine | ForEach-Object { "$($_.Why)" } | Select-Object -Unique) -join ' '
+            $Keep = -not ($Entry.Option -and $State.LeaveOff -contains $Entry.Option.Name)
+            $Box.IsChecked = $Keep
+            $Reason.Text = if ($Keep) { "Suggested: $Why" } else { "Suggested, but left off (read the caution first): $Why" }
+            $Reason.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Keep) { '#107C10' } else { '#B54708' })))
+            $Reason.Visibility = 'Visible'
+            if ($Keep) { $On++ } else { $Off++ }
+            if (-not $First -and $Keep -and $Why -notlike 'Always included*') { $First = $Box }
+        }
+        $Found = @($Hints | Where-Object { "$($_.Why)" -notlike 'Always included*' }).Count
+        $State.Note.Text = if ($Found) { "Switched on $On step$(if ($On -ne 1) { 's' }) for what $($State.Where) shows$(if ($Off) { ", and named $Off more that stay off until you switch them on" }). $($State.Limits)" } else { "The quick checks found nothing wrong on $($State.Where), so only the restore point and the pending restart check are switched on. $($State.Limits)" }
+        if ($First) { $First.BringIntoView() }
+        $Update.Invoke()
+    }.GetNewClosure())
+    # Closing the window while it checks: the check is stopped.
+    $PickWindow.Add_Closed({ if ($State.Timer) { $State.Timer.Stop() }; if ($State.Shell) { try { [void]$State.Shell.BeginStop($null, $null) } catch { } } }.GetNewClosure())
     $State.Run.Add_Click({ $State.Chosen = @($State.Boxes | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag }); $State.Window.Close() }.GetNewClosure())
     $PickWindow.FindName('PickClose').Add_Click({ $State.Window.Close() }.GetNewClosure())
     & $Update
