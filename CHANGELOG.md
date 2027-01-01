@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### New
+
+- **Click a tile in System details to see more.** Each tile at the top now jumps to the row that explains it and briefly highlights it: **Processor** and **Memory** to the programs using the most, the drive to what fills it, **Since restart** to the restart time, **Security** to whichever of antivirus, firewall and Defender needs attention, and **Updates** to the last update installed.
+
 ### Improved
 
 - **Worth a look shows every item.** The list at the top of System details no longer stops after a few lines with a **Show all** link: every problem and warning is listed, a line each. Click the heading to fold the list away.
