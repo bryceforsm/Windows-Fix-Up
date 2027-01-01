@@ -31,7 +31,8 @@ $Map = @{ Size = 476.9GB; Parts = @(
 Add-Item 'Disk 0 partitions' 'Samsung PM9A1 NVMe 512GB, 476.9 GB, GPT' 'Info' '' @((New-Field 'EFI system' '260 MB'), (New-Field 'C:' 'Windows, NTFS, 475.8 GB, 61.2 GB free'), (New-Field 'Recovery' '990 MB')) -Map $Map
 Add-Item 'Disk health' 'Samsung PM9A1 NVMe 512GB: healthy, 4% worn' 'OK'
 Start-Section 'Crashes and stability'
-Add-Item 'Blue screens (30 days)' 'None' 'OK'
+$Crash = (Get-Date).Date.AddDays(-9).Add([timespan]'16:03')
+Add-Item 'Blue screens (30 days)' "1, last on $($Crash.ToString('g'))" 'Problem' 'Most likely cause: Netwtw14.sys (Intel(R) Wireless WiFi Link Driver, by Intel Corporation, version 23.60.0.7). Update it from the computer maker''s or the device maker''s website, or roll it back in Device Manager if the blue screens started after it was updated. What the stop code usually comes from: DRIVER_IRQL_NOT_LESS_OR_EQUAL, a driver. Crash details: 1 file(s) in C:\Windows\Minidump.' @((New-Field $Crash.ToString('g') 'DRIVER_IRQL_NOT_LESS_OR_EQUAL (0x000000D1), caused by Netwtw14.sys' 'A driver tried to read memory it could not use at that moment. Parameters: 0x10, 0x2, 0x0, 0xFFFFF80642A1C3B0. Also involved: ndis.sys.'))
 Add-Item 'Program crashes (7 days)' 'Photos.exe x3, OneDrive.exe x1' 'Warning' 'A program that crashes again and again may need an update or a reinstall.' @((New-Field 'Photos.exe' 'C:\Program Files\WindowsApps\Microsoft.Windows.Photos\Photos.exe'))
 Add-Item 'Hardware errors (30 days)' 'None' 'OK'
 Start-Section 'Updates and recent changes'
@@ -101,7 +102,7 @@ $Events = @(
     New-Event 6 '22:58' 'Problem' 'Windows shut down unexpectedly' 'Warning' 'Unexpected shutdowns (30 days)' 'The power was lost or the computer stopped responding'
     New-Event 6 '10:20' 'Change' 'Restore point created: Installed Microsoft Teams' 'Info' 'Restore points'
     New-Event 8 '00:00' 'Program' 'Installed Adobe Acrobat (64-bit) 25.001.20432' 'Info' 'Installed programs' 'Adobe' -DayOnly
-    New-Event 9 '16:03' 'Problem' 'Blue screen: DRIVER_IRQL_NOT_LESS_OR_EQUAL' 'Problem' 'Blue screens (30 days)' 'Caused by: Netwtw14.sys'
+    New-Event 9 '16:03' 'Problem' 'Blue screen: DRIVER_IRQL_NOT_LESS_OR_EQUAL' 'Problem' 'Blue screens (30 days)' 'Stop code 0x000000D1 (a driver). A driver tried to read memory it could not use at that moment. Caused by: Netwtw14.sys (Intel(R) Wireless WiFi Link Driver, by Intel Corporation, version 23.60.0.7).' -Items 'Parameters: 0x10, 0x2, 0x0, 0xFFFFF80642A1C3B0', 'Also involved: ndis.sys', 'Windows started again at 4:04 PM' -ItemsLabel 'details'
     New-Event 9 '16:04' 'Power' 'Windows started' 'Info' 'Startup time'
     New-Event 11 '03:08' 'Update' 'Installed Intel Corporation - Net - 23.110.0.5' 'Info' 'Last update installed'
     New-Event 12 '13:30' 'Change' 'Windows Fix-Up: repaired Windows files and the Microsoft Store' 'Info' '' 'Run by CONTOSO\it-admin'

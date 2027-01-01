@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.10'
+$ScriptVersion = '2027.01.01.11'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1161,6 +1161,225 @@ function Get-PlannedSteps([string[]]$On) {
         }
     }
     return $Planned
+}
+
+# --- Blue screens ---
+# A stop code's name and what most often causes it (the usual ones only).
+function Get-StopCodeInfo([uint64]$Code) {
+    $Known = @{
+        0x0A = 'IRQL_NOT_LESS_OR_EQUAL|usually a driver'; 0x18 = 'REFERENCE_BY_POINTER|a driver'; 0x19 = 'BAD_POOL_HEADER|a driver or memory'
+        0x1A = 'MEMORY_MANAGEMENT|often failing memory'; 0x1E = 'KMODE_EXCEPTION_NOT_HANDLED|usually a driver'; 0x24 = 'NTFS_FILE_SYSTEM|the drive, or damage to its files'
+        0x3B = 'SYSTEM_SERVICE_EXCEPTION|usually a driver'; 0x44 = 'MULTIPLE_IRP_COMPLETE_REQUESTS|a driver'; 0x4E = 'PFN_LIST_CORRUPT|memory or a driver'
+        0x50 = 'PAGE_FAULT_IN_NONPAGED_AREA|a driver or memory'; 0x7A = 'KERNEL_DATA_INPAGE_ERROR|the drive or its cable'; 0x7B = 'INACCESSIBLE_BOOT_DEVICE|the drive, its driver or a storage setting in the BIOS'
+        0x7E = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED|usually a driver'; 0x7F = 'UNEXPECTED_KERNEL_MODE_TRAP|a driver or hardware'; 0x9F = 'DRIVER_POWER_STATE_FAILURE|a driver, around sleep'
+        0xA0 = 'INTERNAL_POWER_ERROR|power management: a driver or the battery'; 0xBE = 'ATTEMPTED_WRITE_TO_READONLY_MEMORY|a driver'; 0xC2 = 'BAD_POOL_CALLER|a driver'
+        0xC4 = 'DRIVER_VERIFIER_DETECTED_VIOLATION|a driver that Driver Verifier caught'; 0xC5 = 'DRIVER_CORRUPTED_EXPOOL|a driver'; 0xCE = 'DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS|a driver'
+        0xD1 = 'DRIVER_IRQL_NOT_LESS_OR_EQUAL|a driver'; 0xD5 = 'DRIVER_PAGE_FAULT_IN_FREED_SPECIAL_POOL|a driver'; 0xEF = 'CRITICAL_PROCESS_DIED|damaged system files or the drive'
+        0xED = 'UNMOUNTABLE_BOOT_VOLUME|the drive'; 0xF4 = 'CRITICAL_OBJECT_TERMINATION|the drive or damaged system files'; 0xFC = 'ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY|a driver'
+        0x101 = 'CLOCK_WATCHDOG_TIMEOUT|the processor: overheating, overclocking or the BIOS'; 0x109 = 'CRITICAL_STRUCTURE_CORRUPTION|a driver, memory or security software'; 0x10D = 'WDF_VIOLATION|a driver'
+        0x116 = 'VIDEO_TDR_FAILURE|the graphics driver or card'; 0x119 = 'VIDEO_SCHEDULER_INTERNAL_ERROR|the graphics driver'; 0x124 = 'WHEA_UNCORRECTABLE_ERROR|hardware: processor, memory, overheating'
+        0x12B = 'FAULTY_HARDWARE_CORRUPTED_PAGE|memory'; 0x133 = 'DPC_WATCHDOG_VIOLATION|a driver or the drive firmware'; 0x139 = 'KERNEL_SECURITY_CHECK_FAILURE|a driver or memory'
+        0x13A = 'KERNEL_MODE_HEAP_CORRUPTION|a driver'; 0x154 = 'UNEXPECTED_STORE_EXCEPTION|the drive'
+    }
+    # (0x1000007E and the like: the same stop, reported by a newer part of Windows.)
+    $Text = $Known[[int]($Code % 0x10000000)]
+    if (-not $Text) { return $null }
+    $Name, $Cause = $Text -split '\|', 2
+    return [pscustomobject]@{ Name = $Name; Cause = $Cause }
+}
+
+# What a stop code's parameters say, for the ones where they say something plain.
+function Get-StopCodeMeaning([uint64]$Code, [uint64[]]$P) {
+    if (@($P).Count -lt 4) { return '' }
+    $Low = { param([uint64]$V) [uint64]($V % 4294967296) } # an NTSTATUS, without the sign extension
+    switch ([int64]($Code % 0x10000000)) {
+        { $_ -in 0x0A, 0xD1 } {
+            $Access = switch ([int64]$P[2]) { 0 { 'read' } 1 { 'change' } 8 { 'run code in' } default { '' } }
+            if ($Access) { return "A driver tried to $Access memory it could not use at that moment." }
+        }
+        0x9F {
+            switch ([int64]$P[0]) {
+                1 { return 'A device was removed while it still had power work waiting.' }
+                3 { return 'A device did not finish going to sleep, waking up or turning off in time.' }
+                4 { return 'Going to sleep or waking up took too long while devices were being set up.' }
+            }
+        }
+        0x133 {
+            if ($P[0] -eq 0) { return 'One piece of driver work kept the processor too long.' }
+            if ($P[0] -eq 1) { return 'Drivers kept the processor busy for too long in total: often a storage or network driver, or the drive''s firmware.' }
+        }
+        { $_ -in 0x1E, 0x7E, 0x3B, 0x8E } {
+            switch ([int64](& $Low $P[0])) {
+                3221225477 { return 'It tried to use memory it had no access to.' }                       # 0xC0000005
+                2147483651 { return 'It stopped at a breakpoint: usually a test (debug) version of a driver.' } # 0x80000003
+                3221225501 { return 'It ran an instruction the processor does not have: damaged code, or an overclocked or faulty processor.' } # 0xC000001D
+                3221225620 { return 'It divided by zero.' }                                                # 0xC0000094
+            }
+        }
+        0x124 { if ($P[0] -eq 0) { return 'The processor reported an error it could not correct (a machine check): often overheating, overclocking, the power supply, or the processor itself.' } }
+        0x139 {
+            if ($P[0] -eq 2) { return 'A buffer on the stack was overrun.' }
+            if ($P[0] -eq 3) { return 'A list in memory was found damaged, usually by a driver.' }
+        }
+        0x7F { if ($P[0] -eq 8) { return 'A double fault: often a driver that ran out of stack, or failing hardware.' } }
+    }
+    return ''
+}
+
+# A small crash dump (%windir%\Minidump\*.dmp) read the way crash analysers do: its stop code, when it happened, the
+# drivers that were loaded, and the drivers the crash points at. Suspects, in order: the drivers a stop code parameter,
+# the exception or the processor's last instruction points into, then those on the crashed thread's stack (nearest
+# first); never the kernel itself (ntoskrnl, hal), which is on every crash's stack. The list of drivers is found by
+# checking each entry's fields, not by fixed positions, since they move between versions of Windows. A dump that is
+# not a small one (MEMORY.DMP) gives its stop code and time only. Needs administrator rights.
+function Read-CrashDump([string]$Path) {
+    $Fs = $null
+    try {
+        $Fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        $B = New-Object byte[] ([int][Math]::Min($Fs.Length, 64MB))
+        $Got = 0; while ($Got -lt $B.Length) { $N = $Fs.Read($B, $Got, $B.Length - $Got); if ($N -le 0) { break }; $Got += $N }
+    } catch { return [pscustomobject]@{ Path = $Path; Read = $false; Denied = $_.Exception -is [UnauthorizedAccessException] -or $_.Exception.InnerException -is [UnauthorizedAccessException] } }
+    finally { if ($Fs) { $Fs.Dispose() } }
+    if ($B.Length -lt 0x2000 -or [Text.Encoding]::ASCII.GetString($B, 0, 8) -ne 'PAGEDU64') { return [pscustomobject]@{ Path = $Path; Read = $false; Denied = $false } }
+    $Len = $B.Length
+    $U32 = { param([long]$O) if ($O -ge 0 -and $O + 4 -le $Len) { [BitConverter]::ToUInt32($B, $O) } else { [uint32]0 } }
+    $U64 = { param([long]$O) if ($O -ge 0 -and $O + 8 -le $Len) { [BitConverter]::ToUInt64($B, $O) } else { [uint64]0 } }
+    $R = [ordered]@{ Path = $Path; Read = $true; Denied = $false; Code = [uint64](& $U32 0x38); Params = [uint64[]]@(0..3 | ForEach-Object { & $U64 (0x40 + 8 * $_) }); Time = $null; Small = $false; Drivers = 0; Suspects = @() }
+    $Ft = [int64](& $U64 0xFA8)
+    if ($Ft -gt 0) { try { $R.Time = [DateTime]::FromFileTime($Ft) } catch { } }
+    if ((& $U32 0xF98) -ne 4) { return [pscustomobject]$R } # not a small (triage) dump
+    # The triage header, right after the dump header; its offsets count from the start of the file.
+    $T = 0x2000; $R.Small = $true
+    $CallStack = [long](& $U32 ($T + 0x28)); $StackSize = [long](& $U32 ($T + 0x2C))
+    $List = [long](& $U32 ($T + 0x30)); $Count = [long](& $U32 ($T + 0x34))
+    $Pool = [long](& $U32 ($T + 0x38)); $PoolSize = [long](& $U32 ($T + 0x3C))
+    if ($Count -lt 1 -or $Count -gt 4000 -or $List -lt $T -or $Pool -lt $T -or $Pool + $PoolSize -gt $Len) { return [pscustomobject]$R }
+    # A name in the string pool: a character count, then the characters.
+    $NameAt = { param([long]$O)
+        if ($O -lt $Pool -or $O + 4 -gt $Pool + $PoolSize) { return $null }
+        $Chars = [long](& $U32 $O)
+        if ($Chars -lt 1 -or $Chars -gt 260 -or $O + 4 + 2 * $Chars -gt $Pool + $PoolSize) { return $null }
+        $S = [Text.Encoding]::Unicode.GetString($B, [int]($O + 4), [int](2 * $Chars)).TrimEnd([char]0)
+        if ($S -match '^[^\x00-\x1F\\/:*?"<>|]+$') { $S } else { $null }
+    }
+    # Each entry starts with the offset of its name; the entry size is the one that gives a name for each of the first few.
+    $Probe = @(0..([Math]::Min($Count, 8) - 1)) + @($Count - 1) | Select-Object -Unique
+    $Size = 0
+    foreach ($S in (8..64 | ForEach-Object { $_ * 8 })) {
+        if ($List + $S * $Count -gt $Len) { break }
+        if (@($Probe | Where-Object { -not (& $NameAt (& $U32 ($List + $S * $_))) }).Count -eq 0) { $Size = $S; break }
+    }
+    if (-not $Size) { return [pscustomobject]$R }
+    # Where in an entry the driver's start address is: a kernel address on a page boundary, followed by its entry point
+    # and its size (the layout of the kernel's own list of loaded drivers).
+    $KernelMin = [uint64]::Parse('FFFF800000000000', 'HexNumber')
+    $BaseAt = 0
+    foreach ($O in @(0x38) + @(1..([int]($Size / 8) - 3) | ForEach-Object { $_ * 8 })) {
+        $Good = @($Probe | Where-Object {
+            $E = $List + $Size * $_; $Base = & $U64 ($E + $O); $Img = [uint64](& $U32 ($E + $O + 16))
+            $Base -ge $KernelMin -and ($Base % 4096) -eq 0 -and $Img -ge 4096 -and $Img -le 0x20000000
+        }).Count
+        if ($Good -eq $Probe.Count) { $BaseAt = $O; break }
+    }
+    if (-not $BaseAt) { return [pscustomobject]$R }
+    $Core = 'ntoskrnl.exe', 'ntkrnlmp.exe', 'ntkrnlpa.exe', 'ntkrpamp.exe', 'hal.dll', 'halmacpi.dll', 'halacpi.dll'
+    $Mods = @(for ($I = 0; $I -lt $Count; $I++) {
+        $E = $List + $Size * $I; $Name = & $NameAt (& $U32 $E); $Base = & $U64 ($E + $BaseAt)
+        if ($Name -and $Base -ge $KernelMin) { [pscustomobject]@{ Name = $Name; Base = $Base; End = $Base + [uint64](& $U32 ($E + $BaseAt + 16)); Core = $Core -contains $Name.ToLower() } }
+    })
+    $R.Drivers = $Mods.Count
+    if (-not $Mods) { return [pscustomobject]$R }
+    $Lo = $Mods[0].Base; $Hi = $Mods[0].End
+    foreach ($M in $Mods) { if ($M.Base -lt $Lo) { $Lo = $M.Base }; if ($M.End -gt $Hi) { $Hi = $M.End } }
+    $Owner = { param([uint64]$A) if ($A -lt $Lo -or $A -ge $Hi) { return $null }; foreach ($M in $Mods) { if ($A -ge $M.Base -and $A -lt $M.End) { return $M } }; $null }
+    $Seen = @{}
+    $Suspects = New-Object System.Collections.Generic.List[object]
+    $Note = { param($M, [string]$How) if ($M -and -not $M.Core -and -not $Seen.ContainsKey($M.Name.ToLower())) { $Seen[$M.Name.ToLower()] = $true; $Suspects.Add([pscustomobject]@{ Name = $M.Name; How = $How }) } }
+    # What the crash points at: the stop code's parameters, the exception address and the last instruction (RIP).
+    foreach ($A in @($R.Params) + @((& $U64 0xF10), (& $U64 (0x348 + 0xF8)))) { & $Note (& $Owner $A) 'Pointed at' }
+    # The crashed thread's stack, nearest first.
+    if ($CallStack -gt 0 -and $StackSize -gt 0) {
+        $End = [Math]::Min($CallStack + [Math]::Min($StackSize, 0x10000), $Len)
+        for ($O = $CallStack; $O + 8 -le $End; $O += 8) {
+            $V = [BitConverter]::ToUInt64($B, $O)
+            if ($V -ge $Lo -and $V -lt $Hi) { & $Note (& $Owner $V) 'On the stack' }
+            if ($Suspects.Count -ge 12) { break }
+        }
+    }
+    $R['Suspects'] = [object[]]$Suspects.ToArray()
+    return [pscustomobject]$R
+}
+
+# Each blue screen since -Days ago (or in -Events, Windows' "rebooted from a bugcheck" events): when it happened, its
+# stop code, its name and parameters and what they mean, the crash dump Windows saved, and the driver that most likely
+# caused it, with what that driver is (its description, maker and version, from its file). Newest first. The driver:
+# the first one the crash points at; otherwise the first one on the stack that is not part of Windows, or failing that
+# the first one there. Stop code and parameters come from the event, which needs no administrator rights; the dumps do.
+function Get-BlueScreenInfo([int]$Days = 30, $Events = $null) {
+    if ($null -eq $Events) { $Events = @(Get-WinEvent -MaxEvents 200 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = (Get-Date).AddDays(-$Days) }) }
+    $Events = @($Events | Where-Object { $_ } | Sort-Object TimeCreated -Descending)
+    if (-not $Events) { return @() }
+    $Dumps = @(Get-ChildItem "$env:windir\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue)
+    $Files = @{}; $About = @{}
+    # A driver's file, description, maker and version (from the file it was loaded from, if it is still there).
+    $Describe = { param([string]$Name)
+        $Key = $Name.ToLower()
+        if ($About.ContainsKey($Key)) { return $About[$Key] }
+        if (-not $Files.Count) {
+            foreach ($D in @(Get-CimInstance Win32_SystemDriver -Property PathName -ErrorAction SilentlyContinue)) {
+                $P = "$($D.PathName)".Trim('"') -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:windir\" -replace '^System32\\', "$env:windir\System32\"
+                if ($P) { $Files[[IO.Path]::GetFileName($P).ToLower()] = $P }
+            }
+        }
+        $File = if ($Files[$Key]) { $Files[$Key] } else { Join-Path "$env:windir\System32\drivers" $Name }
+        $V = if (Test-Path -LiteralPath $File) { try { [Diagnostics.FileVersionInfo]::GetVersionInfo($File) } catch { $null } }
+        $Info = [pscustomobject]@{
+            Name = $Name; File = $(if ($V) { $File } else { '' }); Found = [bool]$V
+            What = $(if ($V) { "$($V.FileDescription)".Trim() } else { '' }); Maker = $(if ($V) { "$($V.CompanyName)".Trim() } else { '' })
+            Version = $(if ($V -and $V.FileMajorPart) { "$($V.FileMajorPart).$($V.FileMinorPart).$($V.FileBuildPart).$($V.FilePrivatePart)" } else { '' })
+            Windows = $(if ($V) { "$($V.CompanyName)" -match 'Microsoft' } else { $false })
+        }
+        $About[$Key] = $Info
+        return $Info
+    }
+    foreach ($E in $Events) {
+        $Text = "$(@($E.Properties | ForEach-Object { "$($_.Value)" }) -join ' ') $($E.Message)"
+        $Code = [uint64]0; $Params = @()
+        if ($Text -match '0x([0-9a-fA-F]{1,16})\s*\(0x([0-9a-fA-F]{1,16}),\s*0x([0-9a-fA-F]{1,16}),\s*0x([0-9a-fA-F]{1,16}),\s*0x([0-9a-fA-F]{1,16})\)') {
+            $Code = [Convert]::ToUInt64($Matches[1], 16); $Params = [uint64[]]@(2..5 | ForEach-Object { [Convert]::ToUInt64($Matches[$_], 16) })
+        } elseif ($Text -match '0x([0-9a-fA-F]{8})') { $Code = [Convert]::ToUInt64($Matches[1], 16) }
+        # The dump it names, or else a small dump written within half an hour of the event.
+        $Named = if ($Text -match '([A-Za-z]:\\[^\s"]+?\.dmp)') { $Matches[1] } else { '' }
+        $Dump = if ($Named -and $Named -match '\\Minidump\\' -and (Test-Path -LiteralPath $Named)) { $Named }
+                else { @($Dumps | Where-Object { [Math]::Abs(($_.LastWriteTime - $E.TimeCreated).TotalMinutes) -lt 30 } | Sort-Object { [Math]::Abs(($_.LastWriteTime - $E.TimeCreated).TotalMinutes) } | Select-Object -First 1 | ForEach-Object { $_.FullName }) | Select-Object -First 1 }
+        $Read = if ($Dump) { Read-CrashDump $Dump }
+        if ($Read -and $Read.Read -and -not $Code) { $Code = $Read.Code; $Params = $Read.Params }
+        $When = if ($Read -and $Read.Time -and $Read.Time -le $E.TimeCreated -and $Read.Time -gt $E.TimeCreated.AddDays(-2)) { $Read.Time } else { $E.TimeCreated }
+        $Suspects = @(if ($Read -and $Read.Read) { $Read.Suspects })
+        $Pick = @($Suspects | Where-Object How -eq 'Pointed at' | Select-Object -First 1)
+        if (-not $Pick) { $Pick = @($Suspects | Where-Object { -not (& $Describe $_.Name).Windows } | Select-Object -First 1) }
+        if (-not $Pick) { $Pick = @($Suspects | Select-Object -First 1) }
+        $Driver = if ($Pick) { & $Describe $Pick[0].Name }
+        $Info = if ($Code) { Get-StopCodeInfo $Code }
+        [pscustomobject]@{
+            When = $When; Logged = $E.TimeCreated; Code = $Code
+            CodeText = $(if ($Code) { '0x{0:X8}' -f $Code } else { '' })
+            Params = @($Params | ForEach-Object { '0x{0:X}' -f $_ })
+            Name = $(if ($Info) { $Info.Name } else { '' }); Cause = $(if ($Info) { $Info.Cause } else { '' })
+            Meaning = $(if ($Code) { Get-StopCodeMeaning $Code $Params } else { '' })
+            Saved = [bool]($Named -or $Dump); Dump = "$Dump"; DumpRead = [bool]($Read -and $Read.Read); Denied = [bool]($Read -and $Read.Denied)
+            Driver = $Driver; How = $(if ($Pick) { $Pick[0].How } else { '' })
+            Others = @($Suspects | Where-Object { -not $Pick -or $_.Name -ne $Pick[0].Name } | Select-Object -First 4 | ForEach-Object { $_.Name })
+        }
+    }
+}
+
+# A driver in a sentence: "Netwtw14.sys (Intel(R) Wireless WiFi Link Driver, by Intel Corporation, version 23.60.0.7)".
+function Format-CrashDriver($Driver) {
+    if (-not $Driver) { return '' }
+    if (-not $Driver.Found) { return "$($Driver.Name) (no longer on this computer)" }
+    $Parts = @($(if ($Driver.What -and $Driver.What -ne $Driver.Name) { $Driver.What }), $(if ($Driver.Windows) { 'part of Windows' } elseif ($Driver.Maker) { "by $($Driver.Maker)" }), $(if ($Driver.Version) { "version $($Driver.Version)" })) | Where-Object { $_ }
+    return "$($Driver.Name)$(if ($Parts) { " ($($Parts -join ', '))" })"
 }
 #endregion
 # -ComputerName: another computer. This computer's own name (or localhost) means this one.
@@ -3997,14 +4216,36 @@ Invoke-Check 'Reliability index' {
     }
 }
 Invoke-Check 'Blue screens (30 days)' {
-    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since30 }
+    $Crashes = @(Get-BlueScreenInfo 30)
     $Dumps = @(Get-ChildItem "$env:windir\Minidump" -Filter *.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
-    if ($Ev) {
-        $Codes = Get-TopList ($Ev | ForEach-Object { if ($_.Message -match '(0x[0-9a-fA-F]{8})') { $Matches[1] } else { 'unknown' } } | Group-Object)
+    if ($Crashes) {
+        # Each one on a line: when, its name and stop code, and the driver that most likely caused it; what its
+        # parameters mean, and the other drivers it points at, when the mouse is over it.
+        $Fields = @($Crashes | Select-Object -First 8 | ForEach-Object {
+            $What = if ($_.Name) { "$($_.Name) ($($_.CodeText))" } elseif ($_.CodeText) { "Stop code $($_.CodeText)" } else { 'Blue screen' }
+            $Tip = @($_.Meaning, $(if ($_.Params) { "Parameters: $($_.Params -join ', ')." }), $(if ($_.Others) { "Also involved: $($_.Others -join ', ')." })) | Where-Object { $_ }
+            New-Field $_.When.ToString('g') "$What$(if ($_.Driver) { ", caused by $($_.Driver.Name)" })" ($Tip -join ' ')
+        })
+        $Top = @($Crashes | Where-Object Driver | Group-Object { $_.Driver.Name } | Sort-Object Count -Descending | Select-Object -First 1)
+        $Text = if ($Top) {
+            $D = $Top[0].Group[0].Driver
+            "Most likely cause$(if ($Crashes.Count -gt 1) { " ($($Top[0].Count) of $($Crashes.Count))" }): $(Format-CrashDriver $D). " + $(
+                if ($D.Windows) { 'That part of Windows is where it stopped; the cause is usually a device driver that works through it, or the hardware: update the drivers from the computer maker''s website, and test the memory.' }
+                elseif (-not $D.Found) { 'It is no longer on this computer: if the blue screens stopped when it was removed, that was the cause.' }
+                else { 'Update it from the computer maker''s or the device maker''s website, or roll it back in Device Manager if the blue screens started after it was updated.' })
+        } else { 'Search a stop code to see what usually causes it; drivers (graphics, network, storage) and failing memory are the most common.' }
+        $Usual = @($Crashes | Where-Object Cause | Group-Object Name | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name), $($_.Group[0].Cause)" })
+        if ($Usual) { $Text += " What the stop code$(if ($Usual.Count -gt 1) { 's' }) usually come$(if ($Usual.Count -eq 1) { 's' }) from: $($Usual -join '; ')." }
+        # Why a driver could not be named.
+        $Unnamed = @($Crashes | Where-Object { -not $_.Driver })
+        if (@($Unnamed | Where-Object Denied)) { $Text += ' Run Windows Fix-Up as administrator to see which driver caused them.' }
+        elseif (@($Unnamed | Where-Object { -not $_.Saved })) { $Text += " Windows could not save crash details for $(@($Unnamed | Where-Object { -not $_.Saved }).Count) of them: the page file may be turned off or too small, or the drive too full." }
+        elseif (@($Unnamed | Where-Object { $_.Saved -and -not $_.Dump })) { $Text += ' The crash details Windows saved have since been deleted (by a cleanup), so the driver cannot be named.' }
         $DumpText = if ($Dumps) { " Crash details: $($Dumps.Count) file(s) in $env:windir\Minidump." } else { '' }
-        # (Windows logs a blue screen when it starts again, so one during a run that it cut short counts as during it.)
-        $Own = Get-DuringFixUpText $Ev 'its repairs work the drive, memory and processor hard, which can bring out a hardware or driver fault that is there anyway.'
-        Add-Item 'Blue screens (30 days)' "$($Ev.Count), last on $($Ev[0].TimeCreated.ToString('g'))" 'Problem' "Stop codes: $Codes. Search a stop code to see what usually causes it; drivers (graphics, network, storage) and failing memory are the most common.$DumpText$Own"
+        # (When a crash's time is not known, Windows' event is from when it started again, so one during a run that it
+        # cut short counts as during it.)
+        $Own = Get-DuringFixUpText @($Crashes | ForEach-Object { [pscustomobject]@{ TimeCreated = $_.When } }) 'its repairs work the drive, memory and processor hard, which can bring out a hardware or driver fault that is there anyway.'
+        Add-Item 'Blue screens (30 days)' "$($Crashes.Count), last on $($Crashes[0].When.ToString('g'))" 'Problem' "$Text$DumpText$Own" $Fields
     } else {
         Add-Item 'Blue screens (30 days)' 'None' 'OK' $(if ($Dumps) { "Older crash details: $($Dumps.Count) file(s) in $env:windir\Minidump, newest from $($Dumps[0].LastWriteTime.ToString('d'))." } else { '' })
     }
@@ -4369,23 +4610,18 @@ Invoke-Check 'Timeline' {
     }
 
     # Problems.
-    # The usual stop codes by name, and what they most often mean.
-    $StopCodes = @{ 0x0A = 'IRQL_NOT_LESS_OR_EQUAL (usually a driver)'; 0x1A = 'MEMORY_MANAGEMENT (often failing memory)'; 0x1E = 'KMODE_EXCEPTION_NOT_HANDLED (usually a driver)'
-                    0x3B = 'SYSTEM_SERVICE_EXCEPTION (usually a driver)'; 0x50 = 'PAGE_FAULT_IN_NONPAGED_AREA (a driver or memory)'; 0x7A = 'KERNEL_DATA_INPAGE_ERROR (the drive or its cable)'
-                    0x7E = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (usually a driver)'; 0x9F = 'DRIVER_POWER_STATE_FAILURE (a driver, around sleep)'; 0xC2 = 'BAD_POOL_CALLER (a driver)'
-                    0xD1 = 'DRIVER_IRQL_NOT_LESS_OR_EQUAL (a driver)'; 0xEF = 'CRITICAL_PROCESS_DIED (damaged system files or the drive)'; 0x116 = 'VIDEO_TDR_FAILURE (the graphics driver or card)'
-                    0x119 = 'VIDEO_SCHEDULER_INTERNAL_ERROR (the graphics driver)'; 0x124 = 'WHEA_UNCORRECTABLE_ERROR (hardware: processor, memory, overheating)'; 0x133 = 'DPC_WATCHDOG_VIOLATION (a driver or the drive firmware)'
-                    0x139 = 'KERNEL_SECURITY_CHECK_FAILURE (a driver or memory)'; 0x154 = 'UNEXPECTED_STORE_EXCEPTION (the drive)'; 0x19 = 'BAD_POOL_HEADER (a driver or memory)'; 0x1000007E = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (usually a driver)' }
-    foreach ($E in (& $From 'Microsoft-Windows-WER-SystemErrorReporting')) {
-        $Code = if ($E.Message -match '(0x[0-9a-fA-F]{8})') { $Matches[1] } else { '' }
-        $Known = if ($Code) { $StopCodes[[int64]$Code -band 0xFFFFFFFFL] } else { $null }
-        Add-Event $E.TimeCreated 'Problem' "Blue screen$(if ($Known) { ": $(($Known -split ' ')[0])" })" 'Problem' 'Blue screens (30 days)' $(if ($Code) { "Stop code $Code$(if ($Known) { ", $Known" })." })
+    # Blue screens, at the time they happened (from the crash dump; else when Windows started again), with the driver that
+    # most likely caused them and a link to the crash dump.
+    foreach ($X in @(Get-BlueScreenInfo -Events (& $From 'Microsoft-Windows-WER-SystemErrorReporting'))) {
+        $Detail = @($(if ($X.CodeText) { "Stop code $($X.CodeText)$(if ($X.Cause) { " ($($X.Cause))" })." }), $X.Meaning, $(if ($X.Driver) { "Caused by: $(Format-CrashDriver $X.Driver)." })) | Where-Object { $_ }
+        $More = @($(if ($X.Params) { "Parameters: $($X.Params -join ', ')" }), $(if ($X.Others) { "Also involved: $($X.Others -join ', ')" }), $(if ($X.When -ne $X.Logged) { "Windows started again at $($X.Logged.ToString('t'))" }), $(if (-not $X.Saved) { 'Windows could not save crash details' }))
+        Add-Event -Items $More -ItemsLabel 'details' -Open $(if ($X.Dump) { @{ File = $X.Dump } }) $X.When 'Problem' "Blue screen$(if ($X.Name) { ": $($X.Name)" })" 'Problem' 'Blue screens (30 days)' ($Detail -join ' ')
     }
     foreach ($E in @((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 41 })) {
         # Its fields by name (their order differs between versions of Windows).
         $F = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $F["$($D.Name)"] = "$($D.'#text')" } } catch { }
         $Bug = try { [int64]$F.BugcheckCode } catch { 0 }
-        $Why = if ($Bug) { "A blue screen stopped it (stop code 0x{0:X8})." -f $Bug }
+        $Why = if ($Bug) { "A blue screen stopped it (stop code 0x{0:X8}{1})." -f $Bug, $(if ($I = Get-StopCodeInfo $Bug) { ", $($I.Name)" }) }
                elseif ($F.LongPowerButtonPressDetected -eq 'true' -or ($F.PowerButtonTimestamp -and $F.PowerButtonTimestamp -ne '0')) { 'The power button was held down to turn it off.' }
                elseif ($F.SleepInProgress -and $F.SleepInProgress -ne '0' -and $F.SleepInProgress -ne 'false') { 'It stopped while going to sleep or waking up: often a driver, or the battery or power supply.' }
                else { 'It lost power or froze: a power cut, a loose power cable, the battery, or a freeze that needed a hard reset.' }
@@ -9071,7 +9307,7 @@ function Show-SystemDetails {
 }
 
 # The collector with the functions it borrows from this script put in front.
-function Get-DetailCollector { "function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`nfunction Get-FileAssociationProblem {$(${function:Get-FileAssociationProblem})}`n$DiagnosticsScript" }
+function Get-DetailCollector { "$(foreach ($F in 'Get-StopCodeInfo', 'Get-StopCodeMeaning', 'Read-CrashDump', 'Get-BlueScreenInfo', 'Format-CrashDriver') { "function $F {$((Get-Item "function:$F").ScriptBlock)}`n" })function Get-PendingRestartReason {$(${function:Get-PendingRestartReason})}`nfunction Get-PendingRestartInfo {$(${function:Get-PendingRestartInfo})}`nfunction Get-FileAssociationProblem {$(${function:Get-FileAssociationProblem})}`n$DiagnosticsScript" }
 
 # --- System details for another computer, over PowerShell remoting (WinRM) ---
 # The collector runs there, in a few workers side by side as it does here, and each message it makes comes back as
@@ -14760,10 +14996,13 @@ Invoke-Task -Description 'Running SFC again to fix any remaining issues...' -Scr
 # Run Disk Cleanup
 if ($RunDiskCleanup) {
     Invoke-Task -Description 'Configuring and running Disk Cleanup for all categories...' -ScriptBlock {
-        # Set registry keys to select all items for Disk Cleanup
+        # Set registry keys to select all items for Disk Cleanup, except Downloads and the crash dumps (the step below
+        # keeps the recent ones: they show which driver caused a blue screen)
         $RegPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
         Get-ChildItem -Path $RegPath | ForEach-Object {
-            if ($_.PSChildName -ne 'DownloadsFolder') {
+            if ($_.PSChildName -in 'System error memory dump files', 'System error minidump files') {
+                Set-ItemProperty -Path $_.PSPath -Name 'StateFlags0333' -Value 0 -ErrorAction SilentlyContinue
+            } elseif ($_.PSChildName -ne 'DownloadsFolder') {
                 Set-ItemProperty -Path $_.PSPath -Name 'StateFlags0333' -Value 2 -ErrorAction SilentlyContinue
             }
         }
@@ -14820,10 +15059,14 @@ if ($RunDiskCleanup) {
         Remove-Item -Path "$env:windir\Panther\*" -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    # Clear crash dump files
-    Invoke-Task -Description 'Clearing crash dump files...' -ScriptBlock {
-        Remove-Item -Path "$env:windir\Minidump\*" -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path "$env:windir\MEMORY.DMP" -Force -ErrorAction SilentlyContinue
+    # Clear crash dump files older than 30 days. Newer ones are kept: they show which driver caused a blue screen
+    # (System details and the summary read them).
+    Invoke-Task -Description 'Clearing old crash dump files...' -ScriptBlock {
+        $Keep = (Get-Date).AddDays(-30)
+        $All = @(Get-ChildItem -Path "$env:windir\Minidump" -File -Force -ErrorAction SilentlyContinue) + @(Get-Item -Path "$env:windir\MEMORY.DMP" -Force -ErrorAction SilentlyContinue)
+        $All | Where-Object { $_.LastWriteTime -lt $Keep } | Remove-Item -Force -ErrorAction SilentlyContinue
+        $Kept = @($All | Where-Object { $_.LastWriteTime -ge $Keep })
+        if ($Kept) { Write-HostTimestamp "  Kept $($Kept.Count) crash dump file(s) from the last 30 days ($('{0:N0} MB' -f (($Kept | Measure-Object Length -Sum).Sum / 1MB))): they show what caused a blue screen." }
     }
 
     # Clear Delivery Optimization cache (can be several GB on managed machines)
@@ -15479,11 +15722,16 @@ Invoke-Task -Description 'Looking for recent crashes and device problems...' -Sc
     $Since = (Get-Date).AddDays(-30)
 
     # Blue screens ("The computer has rebooted from a bugcheck. The bugcheck was: 0x...")
-    $Bugchecks = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since } -ErrorAction SilentlyContinue)
+    # With the driver that most likely caused them, from the crash dumps (see Get-BlueScreenInfo).
+    $Bugchecks = @(Get-BlueScreenInfo 30)
     if ($Bugchecks) {
-        $Codes = @($Bugchecks | ForEach-Object { if ($_.Message -match 'bugcheck was:\s*(0x[0-9a-fA-F]+)') { $Matches[1] } } | Select-Object -Unique)
+        $Codes = @($Bugchecks | Where-Object CodeText | ForEach-Object { if ($_.Name) { "$($_.Name) ($($_.CodeText))" } else { $_.CodeText } } | Select-Object -Unique)
         $CodeText = if ($Codes) { " (stop code $($Codes -join ', '))" } else { '' }
-        Add-Finding Warning "Windows crashed with a blue screen $($Bugchecks.Count) time(s) in the last 30 days$CodeText. If it keeps happening, update the drivers from the computer maker's website; search the stop code to see what it usually means.$(if (-not $ScheduleMemoryTest) { " To rule out faulty memory, run again with 'Test the memory at the next restart' switched on." })"
+        $Top = @($Bugchecks | Where-Object Driver | Group-Object { $_.Driver.Name } | Sort-Object Count -Descending | Select-Object -First 1)
+        $DriverText = if (-not $Top) { " If it keeps happening, update the drivers from the computer maker's website; search the stop code to see what it usually means." }
+            elseif ($Top[0].Group[0].Driver.Windows) { " It stopped in $(Format-CrashDriver $Top[0].Group[0].Driver): usually a device driver that works through it, or the hardware. Update the drivers from the computer maker's website." }
+            else { " The most likely cause is $(Format-CrashDriver $Top[0].Group[0].Driver)$(if ($Bugchecks.Count -gt 1) { " ($($Top[0].Count) of $($Bugchecks.Count))" }): update it from the computer maker's or the device maker's website, or roll it back if the blue screens started after it was updated." }
+        Add-Finding Warning "Windows crashed with a blue screen $($Bugchecks.Count) time(s) in the last 30 days$CodeText.$DriverText$(if (-not $ScheduleMemoryTest) { " To rule out faulty memory, run again with 'Test the memory at the next restart' switched on." })"
     }
 
     # Restarts without a clean shutdown (power loss, freezes, holding the power button)

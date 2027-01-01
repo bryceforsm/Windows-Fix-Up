@@ -72,7 +72,7 @@ What it looks at:
 - **Processor and memory:** cores, speed and virtualization, each memory module, the page file, and slowdowns from heat.
 - **Power and sleep:** battery wear, the power plan, sleep and lid settings, Fast Startup, and what wakes the computer.
 - **Drives:** free space on every drive, disk health, wear and temperature, partitions drawn to scale, disk errors, OneDrive, and **what fills the Windows drive**, biggest first, with what to do about each.
-- **Crashes and stability:** the reliability score, blue screens and their stop codes, unexpected shutdowns, hardware errors, programs that keep crashing or freezing, and the last memory test and system file check.
+- **Crashes and stability:** the reliability score, blue screens (each one's stop code and what it means, and the driver that most likely caused it, read from the crash dump Windows saved), unexpected shutdowns, hardware errors, programs that keep crashing or freezing, and the last memory test and system file check.
 - **Updates and recent changes:** failed updates with their error codes, and policies that block updates.
 - **Devices and drivers:** devices with a problem, USB and Bluetooth devices that keep dropping, graphics driver resets, sound, microphone, camera, screens and printers.
 - **Security:** antivirus and Defender scans, firewall, Secure Boot and TPM, Windows Hello, SmartScreen, Remote Desktop, failed sign-ins, scheduled tasks that look like adware coming back, remote access programs that scammers leave behind, browser policies and extensions that did not come from the browser's store.
@@ -141,7 +141,7 @@ It asks for administrator rights and runs in a new window, with one line per ste
 | `-ResetWindowsUpdate` | Stops the update services, clears the download queue and renames the `SoftwareDistribution` and `catroot2` folders, so Windows Update starts fresh. |
 | `-UpdateAllWinGet` | Updates every installed app that winget can update. |
 | `-RepairUpdateRestarts` | For Windows saying it will restart at a set time (often 3 AM) to finish updates and never doing it. Lets a plugged-in computer wake for that restart ("Important wake timers only"), says when Windows plans it, and reports nights it woke and did not restart and Windows Update policies that hold it back. Windows' own update tasks are left alone. |
-| `-RunDiskCleanup` | Runs Disk Cleanup (everything except Downloads), then clears temp folders, error reports, update and setup logs, crash dumps and the Delivery Optimization cache. |
+| `-RunDiskCleanup` | Runs Disk Cleanup (everything except Downloads), then clears temp folders, error reports, update and setup logs, crash dumps older than 30 days and the Delivery Optimization cache. Newer crash dumps are kept: they show which driver caused a blue screen. |
 | `-CleanupUpgradeFolders` | Removes `Windows.old` and the other leftovers of a Windows upgrade (often 10 to 30 GB). You can't go back to the earlier version afterwards. |
 | `-ResetNetwork` | Resets Winsock and TCP/IP, clears the DNS cache and renews the IP address. |
 | `-CleanupNetworking` | Removes every network adapter (`netcfg -d`) so Windows reinstalls them. **Forces a restart.** |
@@ -199,7 +199,7 @@ What a full run does, in order. Steps marked *optional* run only when their fix 
 30. **Disk check.** Schedules one for the next restart only when the Windows drive shows signs of damage (or with `-ScheduleDiskCheck`): a file system check on an SSD, plus a bad-sector scan on a hard drive.
 31. **Memory test and disk optimization** (*optional*, `-ScheduleMemoryTest`, `-RunDiskOptimization`).
 32. **Windows Search.** Rebuilds the index in the background.
-33. **Crashes and devices.** Rescans for devices and reports blue screens, unexpected shutdowns and driver problems from the last 30 days.
+33. **Crashes and devices.** Rescans for devices and reports blue screens (with the driver that most likely caused them), unexpected shutdowns and driver problems from the last 30 days.
 34. **Defender scan** (*optional*, `-RunDefenderScan`).
 35. **Browsers** (*optional*, `-ClearBrowserCache`, `-ClearBrowserHistory`). Closes the browsers open on this desktop the way Windows does before an update restart (with Restart Manager), so they save their windows and tabs and don't report a crash next time; one running in the background, such as Edge's startup boost, is stopped. Then it clears every profile of every account. Browsers open in another signed-in account are left alone.
 36. **Icon cache** (*optional*, `-ResetIconCache`).
