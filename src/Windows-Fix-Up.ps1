@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.4'
+$ScriptVersion = '2027.01.01.5'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -957,14 +957,14 @@ $OptionInfo = @{
     ScheduleMemoryTest    = @{ Group = 'Advanced'; Label = 'Test the memory at the next restart'
                                Detail = 'Schedules Windows Memory Diagnostic. Use this when the computer has blue screens or random crashes: faulty memory causes both.'
                                Caution = (Get-MemoryTestCaution (Get-InstalledMemory)) }
-    # Not part of "Select all" or -All (NotInAll): it changes the disk's partitions.
+    # Not part of -All or the text menu's "all" (NotInAll): it changes the disk's partitions. The window's Select all includes it.
     RebuildRecoveryPartition = @{ Group = 'Advanced'; Label = 'Rebuild the recovery partition'; NotInAll = $true
                                Detail = 'If the recovery partition was deleted, creates a new one at the very end of the disk and puts the Windows Recovery Environment on it ("Reset this PC" and startup repair need it). The space comes from free space at the end of the disk, or from the end of the last partition there; never from the middle of the disk. If its files are gone too, they are taken from Windows installation media for this version (a USB drive, DVD, or an ISO file in Downloads).'
                                Caution = 'Changes the disk''s partitions, which a restore point cannot undo: back up first. The last partition on the disk gets about 1 GB smaller.' }
     ClearBrowserCache     = @{ Group = 'Browsers'; Label = 'Clear browser cache'
                                Detail = 'Clears the saved copies of websites in Edge, Chrome, Firefox, Brave, Opera and Vivaldi, for every account on this computer. Fixes pages that load wrong or look broken, and frees space. Sign-ins, history, bookmarks and passwords stay.'
                                Caution = 'Open browsers are closed, the way Windows closes them for a restart. Your tabs are kept: if they don''t come back when you reopen the browser, press Ctrl+Shift+T or find them in its History. Websites load a little slower the first time.' }
-    # Not part of "Select all" or -All (NotInAll): it erases things people may want to keep.
+    # Not part of -All or the text menu's "all" (NotInAll): it erases things people may want to keep. The window's Select all includes it.
     ClearBrowserHistory   = @{ Group = 'Browsers'; Label = 'Clear browser history and autofill'; NotInAll = $true
                                Detail = 'Deletes browsing and download history, form entries and saved addresses in the same browsers, for every account on this computer. Bookmarks, passwords, payment cards and sign-ins stay.'
                                Caution = 'History and autofill cannot be brought back. Open browsers are closed, and a browser that syncs may bring history back from the cloud.' }
@@ -2777,14 +2777,16 @@ $Ui.RecommendedButton.Add_Click({
     Update-RestartState
 })
 $Ui.SelectAllButton.Add_Click({
-    foreach ($Cb in $CheckBoxes) { if ($Cb.Tag.Available -and -not $OptionInfo[$Cb.Tag.Name].NotInAll) { $Cb.IsChecked = $true } }
+    # Every fix offered for this computer, the ones with a caution too: the summary before starting lists them all.
+    foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = [bool]$Cb.Tag.Available }
     Update-RestartState
 })
 $Ui.ClearButton.Add_Click({
     foreach ($Cb in $CheckBoxes) { $Cb.IsChecked = $false }
     Update-RestartState
 })
-Update-RestartState
+# Hides the fixes this computer has no use for (Configuration Manager, Intune) from the start, not only after switching computers.
+Update-OptionAvailability
 
 # --- Running the script ---
 $script:Proc = $null
