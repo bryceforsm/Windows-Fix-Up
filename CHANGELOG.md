@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### New
+
+- **Fix update restarts that never happen.** A new optional fix under **Updates** for when Windows says it will restart at a set time (often 3 AM) to finish updates, and never does. It lets the computer wake for that restart while it is plugged in, says when Windows plans it, and lists what held it back: nights Windows woke the computer to restart and didn't (usually a program with unsaved work), and Windows Update policies such as "don't restart while anyone is signed in". **Suggest steps** switches it on when updates are waiting for a restart the computer can't wake for.
+
 ### Improved
 
 - **The recovery environment's version in System details.** The **Recovery environment** row now shows its version (for example 10.0.26100.9972), which goes up when a Windows update updates it. Compare it with what an update's instructions ask for when "Reset this PC" or a recovery update fails. When the recovery environment is off, it shows the version of the copy Windows keeps to turn it back on.

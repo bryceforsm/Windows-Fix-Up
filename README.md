@@ -140,6 +140,7 @@ It asks for administrator rights and runs in a new window, with one line per ste
 | `-InstallWindowsUpdates` | Installs all available updates from Microsoft Update, including Office, one at a time so one failure doesn't stop the rest. Up to three passes for updates that wait on others. |
 | `-ResetWindowsUpdate` | Stops the update services, clears the download queue and renames the `SoftwareDistribution` and `catroot2` folders, so Windows Update starts fresh. |
 | `-UpdateAllWinGet` | Updates every installed app that winget can update. |
+| `-RepairUpdateRestarts` | For Windows saying it will restart at a set time (often 3 AM) to finish updates and never doing it. Lets a plugged-in computer wake for that restart ("Important wake timers only"), says when Windows plans it, and reports nights it woke and did not restart and Windows Update policies that hold it back. Windows' own update tasks are left alone. |
 | `-RunDiskCleanup` | Runs Disk Cleanup (everything except Downloads), then clears temp folders, error reports, update and setup logs, crash dumps and the Delivery Optimization cache. |
 | `-CleanupUpgradeFolders` | Removes `Windows.old` and the other leftovers of a Windows upgrade (often 10 to 30 GB). You can't go back to the earlier version afterwards. |
 | `-ResetNetwork` | Resets Winsock and TCP/IP, clears the DNS cache and renews the IP address. |
@@ -190,7 +191,7 @@ What a full run does, in order. Steps marked *optional* run only when their fix 
 22. **Windows Update reset** (*optional*, `-ResetWindowsUpdate`).
 23. **Microsoft Store.** Clears its cache and asks for app updates.
 24. **Built-in apps.** Re-registers them for every account.
-25. **Windows updates** (*optional*, `-InstallWindowsUpdates`).
+25. **Windows updates, and their restart** (*optional*, `-InstallWindowsUpdates`, `-RepairUpdateRestarts`).
 26. **App updates with winget** (*optional*, `-UpdateAllWinGet`).
 27. **Manufacturer services** (*optional*, `-DisableBrandBloat`). After the updates, which could turn them back on. The summary lists what was turned off and how it was set before.
 28. **.NET.** Finishes the work .NET updates leave queued, which otherwise keeps the processor busy.
