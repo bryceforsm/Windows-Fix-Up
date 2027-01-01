@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### Improved
+
+- **Worth a look shows every item.** The list at the top of System details no longer stops after a few lines with a **Show all** link: every problem and warning is listed, a line each. Click the heading to fold the list away.
+
 ### Fixed
 
 - **Section names in System details no longer jump to a second line.** The section being read is shown in bold in the list on the left, and a name such as **Computer and Windows** used to wrap onto a second line when it turned bold. Names now keep their place, and the list is a little wider, so most fit on one line.
