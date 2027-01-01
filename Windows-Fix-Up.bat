@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.12'
+$ScriptVersion = '2027.01.01.13'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -9096,7 +9096,7 @@ function Show-SystemDetails {
     [xml]$DetailsXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up - System details" Width="1060" Height="760" MinWidth="860" MinHeight="480"
+        Title="Windows Fix-Up - System details" Width="1060" Height="760" MinWidth="820" MinHeight="480"
         WindowStartupLocation="CenterScreen" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
   <Window.Resources>
@@ -9224,8 +9224,7 @@ function Show-SystemDetails {
         <Button x:Name="DetailsConnect"
                 ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsCopy" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy report" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsAi" IsEnabled="False" ToolTip="Copies the details with a request to find what is wrong, to paste into Claude, Copilot, ChatGPT or another AI chat. Personal details can be hidden."><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8F2;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy for AI..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsCopy" IsEnabled="False" ToolTip="Copy the report, for an email or a message, or for an AI chat to ask what is wrong"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy" VerticalAlignment="Center"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="8,2,0,0" VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
@@ -9243,7 +9242,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsAi', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -9280,11 +9279,26 @@ function Show-SystemDetails {
     $script:Det.GlanceFoldLink.Add_Click({ Switch-DetailFold 'Glance' })
     Update-GlanceFold
     $script:Det.DetailsConnect.Add_Click({ Show-ConnectDialog })
-    $script:Det.DetailsCopy.Add_Click({
-        Copy-Text (Get-DetailReport)
-        $script:Det.DetailsStatus.Text = 'Copied the report. Paste it into an email or a message.'
-    })
-    $script:Det.DetailsAi.Add_Click({ Show-AiCopyDialog })
+    # Copy: a menu, for a person (the report as it is) or for an AI chat (see Show-AiCopyDialog).
+    $CopyMenu = New-Object System.Windows.Controls.ContextMenu
+    foreach ($Entry in @(
+        @{ Title = 'Copy report'; Text = 'For an email or a message'; Do = { Copy-Text (Get-DetailReport); $script:Det.DetailsStatus.Text = 'Copied the report. Paste it into an email or a message.' } }
+        @{ Title = 'Copy for AI...'; Text = 'To ask Claude, Copilot or ChatGPT what is wrong, with personal details hidden'; Do = { Show-AiCopyDialog } })) {
+        $Header = New-Object System.Windows.Controls.StackPanel
+        $Header.Margin = New-Object System.Windows.Thickness 0, 2, 0, 2
+        $Title = New-Object System.Windows.Controls.TextBlock; $Title.Text = $Entry.Title
+        $Line = New-Object System.Windows.Controls.TextBlock; $Line.Text = $Entry.Text; $Line.FontSize = 12
+        $Line.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'Theme6B7280')
+        [void]$Header.Children.Add($Title); [void]$Header.Children.Add($Line)
+        $Item = New-Object System.Windows.Controls.MenuItem
+        $Item.Header = $Header
+        $Item.Add_Click($Entry.Do)
+        [void]$CopyMenu.Items.Add($Item)
+    }
+    $CopyMenu.PlacementTarget = $script:Det.DetailsCopy
+    $CopyMenu.Placement = 'Top'
+    $script:Det.DetailsCopy.ContextMenu = $CopyMenu
+    $script:Det.DetailsCopy.Add_Click({ $this.ContextMenu.IsOpen = $true })
     $script:Det.DetailsFooter.Add_SizeChanged({ $script:Det.DetailsFooterNote.Visibility = if ($script:Det.DetailsFooter.ActualWidth - $script:Det.DetailsButtons.ActualWidth -lt 200) { 'Collapsed' } else { 'Visible' } })
     $script:Det.DetailsSave.Add_Click({
         $Dialog = New-Object Microsoft.Win32.SaveFileDialog
@@ -9398,7 +9412,6 @@ function Complete-RemoteFailure($Msg) {
     if ($script:Det.Items.Count) {
         Complete-DetailOrder
         $script:Det.DetailsCopy.IsEnabled = $true
-        $script:Det.DetailsAi.IsEnabled = $true
         $script:Det.DetailsSave.IsEnabled = $true
         $script:Det.DetailsStatus.Text = "$($Why.Title) after $($script:Det.Items.Count) details, shown below. Refresh tries again."
         return
@@ -9951,7 +9964,7 @@ function Start-DetailCollection {
     Update-Timeline
     # Each program's network traffic is counted from now on, for "Using the network now" (this computer only).
     if (-not $Target -and ('FixUpGui.NetTrace' -as [type])) { try { [void][FixUpGui.NetTrace]::Start() } catch { } }
-    foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsAi', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
+    foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $false }
     $script:Det.DetailsProgress.Visibility = 'Visible'
     $script:Det.DetailsStatus.Text = 'Collecting... This takes a few seconds, up to half a minute on a slower computer.'
     $script:Det.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
@@ -10092,7 +10105,7 @@ function Receive-DetailItem {
             $Tally = if ($Problems -or $Warnings) { "$Problems problem(s) and $Warnings warning(s), listed below." } else { 'Nothing looks wrong.' }
             $script:Det.CollectedAt = Get-Date
             $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $($script:Det.Computer). $Tally"
-            foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsAi', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
+            foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
             if (-not $script:Det.Target) {
                 $script:Det.DetailsLive.Visibility = 'Visible'
                 Start-DetailLive
