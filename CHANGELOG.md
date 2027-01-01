@@ -6,6 +6,10 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ## Unreleased
 
+### Improved
+
+- **The recovery environment's version in System details.** The **Recovery environment** row now shows its version (for example 10.0.26100.9972), which goes up when a Windows update updates it. Compare it with what an update's instructions ask for when "Reset this PC" or a recovery update fails. When the recovery environment is off, it shows the version of the copy Windows keeps to turn it back on.
+
 ## 2027.01.01.6 (2027-01-01)
 
 System details gets a **Timeline**: everything that happened on the computer in the last 14 days, day by day, from updates, crashes and restarts to sign-ins, network drops and new scheduled tasks, each explained in plain words. System details also opens faster and bigger, shows live drive and network activity, merges rows that repeated each other, and opens the matching Windows tool for any line. **Choose steps** can now suggest the steps a computer seems to need.

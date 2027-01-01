@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.6'
+$ScriptVersion = '2027.01.01.7'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3737,18 +3737,31 @@ Invoke-Check 'Clock' {
 Invoke-Check 'Recovery environment' {
     $Info = (& reagentc.exe /info 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { Add-Item 'Recovery environment' 'Could not be read' 'Info'; return }
-    if ($Info -match 'GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)') {
-        $DiskNo = [int]$Matches[1]; $PartNo = [int]$Matches[2]
+    # Its version: Windows records it (WinREVersion) once a recovery update is installed; otherwise it is read from the
+    # image itself, winre.wim (in its folder when on; in System32\Recovery when off, ready to be turned back on).
+    $Recorded = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).WinREVersion)".Trim()
+    $GetVersion = {
+        param([string]$Wim)
+        if ($Recorded) { return New-Field 'Version' $Recorded }
+        try {
+            $Image = Get-WindowsImage -ImagePath $Wim -Index 1 -ErrorAction Stop
+            $V = "$($Image.Version)"
+            if (($V -split '\.').Count -lt 4 -and $Image.SPBuild) { $V += ".$($Image.SPBuild)" }
+            if ($V) { New-Field 'Version' $V }
+        } catch { }
+    }
+    if ($Info -match '(\\\\\?\\GLOBALROOT\\device\\harddisk(\d+)\\partition(\d+)\S*)') {
+        $Folder = $Matches[1].Trim(); $DiskNo = [int]$Matches[2]; $PartNo = [int]$Matches[3]
         $Where = Get-Partition -DiskNumber $DiskNo -PartitionNumber $PartNo -ErrorAction SilentlyContinue
-        $Location = New-Field 'Location' "Disk $DiskNo, partition $PartNo"
+        $Location = @((New-Field 'Location' "Disk $DiskNo, partition $PartNo"), (& $GetVersion "$Folder\winre.wim") | Where-Object { $_ })
         # On a partition of its own (the recovery type), or on the Windows drive when the recovery partition is gone.
         if ($Where -and "$($Where.GptType)" -ne '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -and [int]$Where.MbrType -ne 0x27) {
-            Add-Item 'Recovery environment' 'On, without a recovery partition' 'Info' 'It works from the Windows drive, but a recovery update may fail. The option "Rebuild the recovery partition" gives it a partition of its own at the end of the disk.' @($Location)
+            Add-Item 'Recovery environment' 'On, without a recovery partition' 'Info' 'It works from the Windows drive, but a recovery update may fail. The option "Rebuild the recovery partition" gives it a partition of its own at the end of the disk.' $Location
         } else {
-            Add-Item 'Recovery environment' 'On' 'OK' '' @($Location)
+            Add-Item 'Recovery environment' 'On' 'OK' '' $Location
         }
     } else {
-        Add-Item 'Recovery environment' 'Off' 'Warning' '"Reset this PC", startup repair and some updates need it, and fail with unclear errors while it is off. The standard repairs turn it back on (step "Checking the Windows Recovery Environment"); if its recovery partition was deleted, the option "Rebuild the recovery partition" makes a new one.'
+        Add-Item 'Recovery environment' 'Off' 'Warning' '"Reset this PC", startup repair and some updates need it, and fail with unclear errors while it is off. The standard repairs turn it back on (step "Checking the Windows Recovery Environment"); if its recovery partition was deleted, the option "Rebuild the recovery partition" makes a new one.' @(& $GetVersion (Join-Path $env:windir 'System32\Recovery\winre.wim'))
     }
 }
 
