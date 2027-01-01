@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.5'
+$ScriptVersion = '2027.01.01.6'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3451,12 +3451,7 @@ Invoke-Check 'Computer' {
     $Board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
     $BoardName = "$($Board.Manufacturer) $($Board.Product)".Trim()
     $Model = if ("$($Cs.Model)".Trim() -notmatch $Placeholder) { "$($Cs.Manufacturer) $($Cs.Model)".Trim() } elseif ($BoardName) { "Custom-built, motherboard $BoardName" } else { "$($Cs.Manufacturer)".Trim() }
-    # Joined to an organization's Microsoft Entra ID (work or school), from dsregcmd (its labels are not translated).
-    $Join = @{}
-    foreach ($Line in @(& dsregcmd.exe /status 2>$null)) { if ($Line -match '^\s*(AzureAdJoined|WorkplaceJoined|TenantName)\s*:\s*(.+?)\s*$') { $Join[$Matches[1]] = $Matches[2] } }
-    $Entra = if ($Join.AzureAdJoined -eq 'YES') { "Joined$(if ($Join.TenantName) { " ($($Join.TenantName))" })" } else { '' }
-    $Workplace = if ($Join.WorkplaceJoined -eq 'YES') { 'Added (a work or school account is signed in)' } else { '' }
-    Add-Item 'Computer' $Model 'Info' '' -Fields @((New-Field 'Computer name' $env:COMPUTERNAME), $Member, (New-Field 'Microsoft Entra ID' $Entra), (New-Field 'Work or school account' $Workplace))
+    Add-Item 'Computer' $Model 'Info' '' -Fields @((New-Field 'Computer name' $env:COMPUTERNAME), $Member)
     $Bios = Get-CimInstance Win32_BIOS
     $Serial = "$($Bios.SerialNumber)".Trim()
     if ($Serial -match $Placeholder) { $Serial = "$((Get-CimInstance Win32_SystemEnclosure).SerialNumber)".Trim() }
@@ -3477,18 +3472,97 @@ Invoke-Check 'Computer' {
         Add-Item 'BIOS / firmware' $Version 'Info' '' -Fields $Facts
     }
 }
+# One row for Windows: which one, when it was installed, whether it is activated and how long it gets security
+# updates. Its level and advice are the worst of those.
+# Security updates, from Microsoft's release information: each version of Home and Pro (also Pro Education and Pro for
+# Workstations) gets 24 months, of Enterprise and Education 36, and the LTSC editions have their own dates. Add each new
+# version here when Microsoft publishes it.
 Invoke-Check 'Windows' {
-    $Os = Get-CimInstance Win32_OperatingSystem -Property Caption, InstallDate, LastBootUpTime, OSArchitecture
+    $Os = Get-CimInstance Win32_OperatingSystem -Property Caption, InstallDate, LastBootUpTime, OSArchitecture, ProductType
     $Cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    $Version = if ($Cv.DisplayVersion) { $Cv.DisplayVersion } else { $Cv.ReleaseId }
+    $Version = if ($Cv.DisplayVersion) { "$($Cv.DisplayVersion)" } else { "$($Cv.ReleaseId)" }
     $WindowsText = "$($Os.Caption) $Version (build $($Cv.CurrentBuild).$($Cv.UBR), $($Os.OSArchitecture))"
-    Add-Item 'Windows' $WindowsText 'Info' '' -Fields @(
-        (New-Field 'Edition' ($Os.Caption -replace '^Microsoft\s+', ''))
-        (New-Field 'Version' $Version)
-        (New-Field 'Build' "$($Cv.CurrentBuild).$($Cv.UBR)")
-        (New-Field 'Installed' "$($Os.InstallDate.ToString('yyyy-MM-dd')) ($(Format-Age $Os.InstallDate))")
-        (New-Field 'Product ID' $Cv.ProductId)
-    )
+    $Level = 'OK'; $Advice = New-Object System.Collections.Generic.List[string]; $Also = New-Object System.Collections.Generic.List[string]
+    $Rank = @{ OK = 0; Info = 0; Note = 1; Warning = 2; Problem = 3 }
+    # (Dot-sourced, so it changes $Level here.)
+    $Raise = { param([string]$To, [string]$Text, [string]$Short) if ($Rank[$To] -gt $Rank[$Level]) { $Level = $To }; if ($Text) { $Advice.Add($Text) }; if ($Short) { $Also.Add($Short) } }
+    $Fields = New-Object System.Collections.Generic.List[object]
+    $Fields.Add((New-Field 'Edition' ($Os.Caption -replace '^Microsoft\s+', '')))
+    $Fields.Add((New-Field 'Version' $Version))
+    $Fields.Add((New-Field 'Build' "$($Cv.CurrentBuild).$($Cv.UBR)"))
+    $Fields.Add((New-Field 'Installed' "$($Os.InstallDate.ToString('yyyy-MM-dd')) ($(Format-Age $Os.InstallDate))"))
+    $Fields.Add((New-Field 'Product ID' $Cv.ProductId))
+
+    $Lic = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" | Select-Object -First 1
+    if ($Lic -and $Lic.LicenseStatus -eq 1) { $Fields.Add((New-Field 'Activation' 'Activated')) }
+    elseif ($Lic) {
+        $Fields.Add((New-Field 'Activation' "Not activated (status $($Lic.LicenseStatus))"))
+        . $Raise 'Warning' 'Windows is not activated: some settings are locked and it shows reminders until it is.' 'not activated'
+    }
+
+    if ($Os.ProductType -eq 1) { # (Windows Server has a lifecycle of its own)
+        $Build = [int]$Cv.CurrentBuild
+        $EditionId = "$($Cv.EditionID)"
+        $Iot = $EditionId -like 'IoT*'
+        $Long = $EditionId -match '^(Enterprise|Education|IoTEnterprise|ServerRdsh)' # 36 months (ServerRdsh: Enterprise multi-session)
+        $Name = ''; $End = $null
+        if ($EditionId -match '^(IoT)?EnterpriseSN?$') {
+            # Long-Term Servicing Channel: by build. Dates: Enterprise, IoT Enterprise.
+            $Ltsc = @{
+                14393 = @('Windows 10 Enterprise LTSB 2016', '2026-10-13', '2026-10-13')
+                17763 = @('Windows 10 Enterprise LTSC 2019', '2029-01-09', '2029-01-09')
+                19044 = @('Windows 10 Enterprise LTSC 2021', '2027-01-12', '2032-01-13')
+                26100 = @('Windows 11 Enterprise LTSC 2024', '2029-10-09', '2034-10-10')
+            }
+            $D = $Ltsc[$Build]
+            if ($D) { $Name = if ($Iot) { $D[0] -replace 'Enterprise', 'IoT Enterprise' } else { $D[0] }; $End = [datetime]$D[$(if ($Iot) { 2 } else { 1 })] }
+        } elseif ($Build -ge 22000) {
+            # Windows 11. Dates: Home and Pro, Enterprise and Education.
+            $Win11 = @{
+                '21H2' = @('2023-10-10', '2024-10-08'); '22H2' = @('2024-10-08', '2025-10-14'); '23H2' = @('2025-11-11', '2026-11-10')
+                '24H2' = @('2026-10-13', '2027-10-12'); '25H2' = @('2027-10-12', '2028-10-10'); '26H2' = @('2028-10-10', '2029-10-09')
+            }
+            $D = $Win11[$Version]
+            $Name = "Windows 11 $Version"
+            if ($D) { $End = [datetime]$D[$(if ($Long) { 1 } else { 0 })] }
+        } else {
+            # Windows 10: version 22H2 was the last; every version ended by 2025-10-14.
+            $Win10 = @{ '21H2' = @('2023-06-13', '2024-06-11'); '22H2' = @('2025-10-14', '2025-10-14') }
+            $D = $Win10[$Version]
+            $Name = "Windows 10 $Version"
+            $End = if ($D) { [datetime]$D[$(if ($Long) { 1 } else { 0 })] } else { [datetime]'2023-05-09' } # (older versions: ended by then)
+        }
+        if ($Name -match 'LTS[BC]') { $Fields[1] = New-Field 'Version' $Name }
+        if (-not $End) {
+            $Fields.Add((New-Field 'Security updates until' 'Not known for this version'))
+            . $Raise 'Info' 'This version of Windows is newer than this version of Windows Fix-Up knows: Settings > Windows Update shows whether updates arrive.'
+        } else {
+            $EndText = $End.ToString('yyyy-MM-dd')
+            $Left = ($End - (Get-Date)).TotalDays
+            if ($Left -lt 0) {
+                # Windows 10 22H2 can still get updates through Extended Security Updates (ESU): an ESU license is then active.
+                $Esu = $null
+                if ($Build -lt 22000) { $Esu = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "Name LIKE '%ESU%' AND LicenseStatus=1" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+                if ($Esu) {
+                    $Fields.Add((New-Field 'Security updates until' "Ended $EndText; gets them through Extended Security Updates ($($Esu.Name))"))
+                    . $Raise 'Note' "Windows 10 itself stopped getting security updates on $EndText; this computer gets them through Extended Security Updates (ESU) for a while longer. Plan the move to Windows 11 or a new computer." 'on Extended Security Updates'
+                } elseif ($Build -ge 22000) {
+                    $Fields.Add((New-Field 'Security updates until' "Ended $EndText"))
+                    . $Raise 'Warning' "This version of Windows no longer gets security updates. Install the newer version: Settings > Windows Update offers it (Check for updates, then Download and install). If it does not, Microsoft's Windows 11 Installation Assistant installs it, keeping files and programs." "security updates ended $EndText"
+                } else {
+                    $Fields.Add((New-Field 'Security updates until' "Ended $EndText"))
+                    . $Raise 'Warning' 'Windows 10 no longer gets security updates, so new security holes stay open. Upgrade to Windows 11 if the computer can (see Windows 11 compatibility), or enroll in Extended Security Updates (Settings > Windows Update) for a while longer.' "security updates ended $EndText"
+                }
+            } elseif ($Left -le 120) {
+                $Fields.Add((New-Field 'Security updates until' "$EndText (in $([int][Math]::Ceiling($Left)) days)"))
+                . $Raise 'Note' "Security updates for this version end in $([int][Math]::Ceiling($Left)) days. Before then, install the newer version from Settings > Windows Update." "security updates end $EndText"
+            } else {
+                $Fields.Add((New-Field 'Security updates until' $EndText))
+            }
+        }
+    }
+    if ($Also.Count) { $WindowsText += ": $($Also -join ', ')" }
+    Add-Item 'Windows' $WindowsText $Level ($Advice -join ' ') -Fields $Fields.ToArray()
     $Up = (Get-Date) - $Os.LastBootUpTime
     # Fast Startup works only with hibernation on; with hibernation off its switch stays on but does nothing.
     $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1 -and (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue).HibernateEnabled -ne 0
@@ -3505,88 +3579,12 @@ Invoke-Check 'Windows' {
     }
     if (-not $Pending) { Add-Item 'Pending restart' 'None' 'OK' }
 }
-# How long this version of Windows gets security updates, from Microsoft's release information: each version of Home
-# and Pro (also Pro Education and Pro for Workstations) gets 24 months, of Enterprise and Education 36, and the LTSC
-# editions have their own dates. Add each new version here when Microsoft publishes it.
-Invoke-Check 'Windows support' {
-    $Os = Get-CimInstance Win32_OperatingSystem -Property Caption, ProductType
-    if ($Os.ProductType -ne 1) { return } # Windows Server has a lifecycle of its own
-    $Cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    $Build = [int]$Cv.CurrentBuild
-    $Edition = "$($Cv.EditionID)"
-    $Version = if ($Cv.DisplayVersion) { "$($Cv.DisplayVersion)" } else { "$($Cv.ReleaseId)" }
-    $Iot = $Edition -like 'IoT*'
-    $Long = $Edition -match '^(Enterprise|Education|IoTEnterprise|ServerRdsh)' # 36 months (ServerRdsh: Enterprise multi-session)
-    $Name = ''; $End = $null
-    if ($Edition -match '^(IoT)?EnterpriseSN?$') {
-        # Long-Term Servicing Channel: by build. Dates: Enterprise, IoT Enterprise.
-        $Ltsc = @{
-            14393 = @('Windows 10 Enterprise LTSB 2016', '2026-10-13', '2026-10-13')
-            17763 = @('Windows 10 Enterprise LTSC 2019', '2029-01-09', '2029-01-09')
-            19044 = @('Windows 10 Enterprise LTSC 2021', '2027-01-12', '2032-01-13')
-            26100 = @('Windows 11 Enterprise LTSC 2024', '2029-10-09', '2034-10-10')
-        }
-        $D = $Ltsc[$Build]
-        if ($D) { $Name = if ($Iot) { $D[0] -replace 'Enterprise', 'IoT Enterprise' } else { $D[0] }; $End = [datetime]$D[$(if ($Iot) { 2 } else { 1 })] }
-    } elseif ($Build -ge 22000) {
-        # Windows 11. Dates: Home and Pro, Enterprise and Education.
-        $Win11 = @{
-            '21H2' = @('2023-10-10', '2024-10-08'); '22H2' = @('2024-10-08', '2025-10-14'); '23H2' = @('2025-11-11', '2026-11-10')
-            '24H2' = @('2026-10-13', '2027-10-12'); '25H2' = @('2027-10-12', '2028-10-10'); '26H2' = @('2028-10-10', '2029-10-09')
-        }
-        $D = $Win11[$Version]
-        $Name = "Windows 11 $Version"
-        if ($D) { $End = [datetime]$D[$(if ($Long) { 1 } else { 0 })] }
-    } else {
-        # Windows 10: version 22H2 was the last; every version ended by 2025-10-14.
-        $Win10 = @{ '21H2' = @('2023-06-13', '2024-06-11'); '22H2' = @('2025-10-14', '2025-10-14') }
-        $D = $Win10[$Version]
-        $Name = "Windows 10 $Version"
-        $End = if ($D) { [datetime]$D[$(if ($Long) { 1 } else { 0 })] } else { [datetime]'2023-05-09' } # (older versions: ended by then)
-    }
-    $Edition = $Os.Caption -replace '^Microsoft\s+Windows\s+\d+\s*', ''
-    if (-not $End) {
-        Add-Item 'Windows support' "Not known for $Name" 'Info' 'This version of Windows is newer than this version of Windows Fix-Up knows. Settings > Windows Update shows whether updates arrive.'
-        return
-    }
-    $Fields = @((New-Field 'Version' $(if ($Name -match 'LTS[BC]') { $Name } else { "$Name $Edition".Trim() })), (New-Field 'Security updates until' $End.ToString('yyyy-MM-dd')))
-    $Left = ($End - (Get-Date)).TotalDays
-    if ($Left -lt 0) {
-        # Windows 10 22H2 can still get updates through Extended Security Updates (ESU): an ESU license is then active.
-        $Esu = $null
-        if ($Build -lt 22000) { $Esu = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "Name LIKE '%ESU%' AND LicenseStatus=1" -ErrorAction SilentlyContinue | Select-Object -First 1 }
-        if ($Esu) {
-            Add-Item 'Windows support' "Extended Security Updates ($Name)" 'Note' "Windows 10 itself stopped getting security updates on $($End.ToString('yyyy-MM-dd')); this computer gets them through Extended Security Updates (ESU) for a while longer. Plan the move to Windows 11 or a new computer." ($Fields + @(New-Field 'ESU license' "$($Esu.Name)"))
-        } elseif ($Build -ge 22000) {
-            Add-Item 'Windows support' "Ended $($End.ToString('yyyy-MM-dd')) ($Name)" 'Warning' "This version of Windows no longer gets security updates. Install the newer version: Settings > Windows Update offers it (Check for updates, then Download and install). If it does not, Microsoft's Windows 11 Installation Assistant installs it, keeping files and programs." $Fields
-        } else {
-            Add-Item 'Windows support' "Ended $($End.ToString('yyyy-MM-dd')) ($Name)" 'Warning' 'Windows 10 no longer gets security updates, so new security holes stay open. Upgrade to Windows 11 if the computer can (see Windows 11 compatibility), or enroll in Extended Security Updates (Settings > Windows Update) for a while longer.' $Fields
-        }
-    } elseif ($Left -le 120) {
-        Add-Item 'Windows support' "Ends $($End.ToString('yyyy-MM-dd')) ($Name)" 'Note' "Security updates for this version end in $([int][Math]::Ceiling($Left)) days. Before then, install the newer version from Settings > Windows Update." $Fields
-    } else {
-        Add-Item 'Windows support' "Until $($End.ToString('yyyy-MM-dd')) ($Name)" 'OK' '' $Fields
-    }
-}
-Invoke-Check 'Activation' {
-    $Lic = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" | Select-Object -First 1
-    if ($Lic) {
-        if ($Lic.LicenseStatus -eq 1) { Add-Item 'Activation' 'Activated' 'OK' }
-        else { Add-Item 'Activation' "Not activated (status $($Lic.LicenseStatus))" 'Warning' 'Some settings are locked and Windows shows reminders until it is activated.' }
-    }
-}
 Invoke-Check 'Language and region' {
     $Ui = (Get-UICulture).DisplayName
     $Languages = try { @(Get-WinUserLanguageList -ErrorAction Stop | ForEach-Object { $_.Autonym }) } catch { @() }
-    $Zone = Get-TimeZone
-    $Offset = $Zone.GetUtcOffset((Get-Date))
-    $OffsetText = 'UTC{0}{1:hh\:mm}' -f $(if ($Offset -lt [TimeSpan]::Zero) { '-' } else { '+' }), $Offset
-    $ZoneName = $Zone.DisplayName -replace '^\(UTC[^)]*\)\s*', ''
-    Add-Item 'Language and region' "$Ui, $($Zone.Id)" 'Info' '' -Fields @(
-        (New-Field 'Display language' $Ui)
+    $Region = (Get-Culture).DisplayName
+    Add-Item 'Language and region' $(if ($Region -ne $Ui) { "$Ui, region format $Region" } else { $Ui }) 'Info' '' -Fields @(
         (New-Field 'Languages and keyboards' ($Languages -join ', '))
-        (New-Field 'Region format' (Get-Culture).DisplayName)
-        (New-Field 'Time zone' "$ZoneName ($OffsetText)")
     )
 }
 Invoke-Check 'Product key' {
@@ -3604,9 +3602,12 @@ Invoke-Check 'Management' {
     $M = Get-Management
     $Gpos = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\GPO-List' -ErrorAction SilentlyContinue |
         ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DisplayName } | Where-Object { $_ -and $_ -ne 'Local Group Policy' } | Select-Object -Unique)
+    # Joined to an organization's Microsoft Entra ID (work or school), from dsregcmd (its labels are not translated).
+    $Join = @{}
+    foreach ($Line in @(& dsregcmd.exe /status 2>$null)) { if ($Line -match '^\s*(WorkplaceJoined|TenantName)\s*:\s*(.+?)\s*$') { $Join[$Matches[1]] = $Matches[2] } }
     $Fields = @(
-        if ($M.Domain) { New-Field 'Domain' $M.Domain }
-        if ($M.Entra) { New-Field 'Microsoft Entra ID' 'Joined (work or school)' }
+        if ($M.Entra) { New-Field 'Microsoft Entra ID' "Joined$(if ($Join.TenantName) { " ($($Join.TenantName))" })" }
+        if ($Join.WorkplaceJoined -eq 'YES') { New-Field 'Work or school account' 'Added (a work or school account is signed in)' }
         foreach ($E in $M.Mdm) { New-Field 'Device management' "$($E.Provider)$(if ($E.Account) { " ($($E.Account))" })" }
         if ($Gpos) { New-Field 'Group Policy' "$($Gpos.Count) from the domain: $(($Gpos | Select-Object -First 8) -join ', ')$(if ($Gpos.Count -gt 8) { ', ...' })" }
     )
@@ -3771,9 +3772,6 @@ Invoke-Check 'Windows 11 compatibility' {
         else { Add-Item $Name $Value 'OK' $Detail }
     }
 
-    if (-not $IsWin11) {
-        Add-Item 'Windows 10 support' 'Ended' 'Warning' 'Windows 10 stopped getting free security updates on 14 October 2025, and the paid one-year extension ended on 13 October 2026. Upgrade to Windows 11 if the "Windows 11 requirements" line below says it is ready; otherwise this computer keeps working but is no longer protected by updates.'
-    }
 
     # Windows Update's own verdict, if it has checked: under TargetVersionUpgradeExperienceIndicators, one key per
     # Windows version it checked for (NI22H2, GE24H2, GE26H2...), the newest by its year and half (22H2 < 26H2).
@@ -3889,11 +3887,14 @@ Invoke-Check 'Windows 11 compatibility' {
         Add-Item "Windows Update's check ($($Latest.Name))" $(switch ($Latest.UpgEx) { 'Green' { 'Can upgrade' } 'Red' { 'Cannot upgrade' } default { $Latest.UpgEx } }) $Level $Reason
     }
 
+    # Secure Boot and the TPM have a row of their own under Security: only the summary names them here.
+    $Shared = @(@($Failed) + @($Unsure) | Where-Object { $_ -in 'Secure Boot', 'TPM' })
+    $SeeSecurity = if ($Shared) { " $($Shared -join ' and '): see Secure Boot and TPM under Security." } else { '' }
     if ($Failed.Count) {
         $Summary = if ($IsWin11) { "Windows 11 is installed, but this computer does not meet: $($Failed -join ', ')" } else { "Not ready: $($Failed -join ', ')" }
-        Add-Item 'Windows 11 requirements' $Summary $FailLevel $(if ($IsWin11) { 'Microsoft may not offer it feature updates. The Windows In-Place Upgrade tool (Additional folder on GitHub) can still update it.' } else { 'Some of these can be fixed in the firmware settings (TPM, Secure Boot, UEFI); an old processor cannot.' })
+        Add-Item 'Windows 11 requirements' $Summary $FailLevel "$(if ($IsWin11) { 'Microsoft may not offer it feature updates. The Windows In-Place Upgrade tool (Additional folder on GitHub) can still update it.' } else { 'Some of these can be fixed in the firmware settings (TPM, Secure Boot, UEFI); an old processor cannot.' })$SeeSecurity"
     } elseif ($Unsure.Count) {
-        Add-Item 'Windows 11 requirements' "Probably ready (check: $($Unsure -join ', '))" 'Note'
+        Add-Item 'Windows 11 requirements' "Probably ready (check: $($Unsure -join ', '))" 'Note' $SeeSecurity.Trim()
     } else {
         Add-Item 'Windows 11 requirements' $(if ($IsWin11) { 'All met' } else { 'Ready to upgrade' }) 'OK' $(if (-not $IsWin11) { 'Settings > Windows Update offers the upgrade, or use Microsoft''s Windows 11 Installation Assistant.' } else { '' })
     }
@@ -3903,7 +3904,7 @@ Invoke-Check 'Windows 11 compatibility' {
         Start-Section 'Windows 11 compatibility'
         foreach ($Row in $Rows) {
             # Passing requirements are left out, except the summary line (always last).
-            if ($Row[2] -ne 'OK' -or $Row[0] -eq 'Windows 11 requirements') { & $EmitItem $Row[0] $Row[1] $Row[2] $Row[3] }
+            if (($Row[2] -ne 'OK' -or $Row[0] -eq 'Windows 11 requirements') -and $Row[0] -notin 'Secure Boot', 'TPM') { & $EmitItem $Row[0] $Row[1] $Row[2] $Row[3] }
         }
     }
 }
@@ -5237,8 +5238,8 @@ Invoke-Check 'Timeline' {
         Add-Event -At $G.Group $Last.E.TimeCreated 'Problem' "$What$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" $Last.Level '' "$First$(if ($Last.Name -eq 'Volume Shadow Copy') { ' Restore points and backups use it, so they may fail too.' } else { ' Check that the backup drive is connected and has room.' })"
     }
     foreach ($E in @(try { Get-WinEvent -MaxEvents 50 -ErrorAction Stop -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-User Profiles Service'; Id = 1511, 1515; StartTime = $Since14 } } catch { })) {
-        if ($E.Id -eq 1511) { Add-Event $E.TimeCreated 'Problem' 'Signed in with a temporary profile' 'Problem' 'Profile' "Windows could not load the account's own profile, so its files, desktop and settings were missing, and what is changed is lost at sign-out. Restart; if it happens again, the profile needs repairing." }
-        else { Add-Event $E.TimeCreated 'Problem' 'Profile backed up after a problem loading it' 'Warning' 'Profile' 'Windows will try the backup next time if the profile cannot be loaded.' }
+        if ($E.Id -eq 1511) { Add-Event $E.TimeCreated 'Problem' 'Signed in with a temporary profile' 'Problem' 'Signed in' "Windows could not load the account's own profile, so its files, desktop and settings were missing, and what is changed is lost at sign-out. Restart; if it happens again, the profile needs repairing." }
+        else { Add-Event $E.TimeCreated 'Problem' 'Profile backed up after a problem loading it' 'Warning' 'Signed in' 'Windows will try the backup next time if the profile cannot be loaded.' }
     }
     $Printing = @(try { Get-WinEvent -MaxEvents 300 -ErrorAction Stop -FilterHashtable @{ LogName = 'Microsoft-Windows-PrintService/Admin'; Level = 2, 3; StartTime = $Since14 } } catch { })
     foreach ($G in @($Printing | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
@@ -6922,9 +6923,7 @@ Invoke-Check 'Connections' {
     if ($ByProgram) {
         Add-Item 'Listening' "$($AllPorts.Count) TCP ports, $($ByProgram.Count) programs" 'Info' 'Other computers can connect to these ports, as far as Windows Firewall lets them. Most belong to Windows itself.' -Fields $ByProgram
     }
-    if ($AllPorts -contains 3389) {
-        Add-Item 'Remote Desktop' 'On: this computer accepts Remote Desktop connections' 'Note' 'Anyone with an administrator or Remote Desktop Users account and the password can sign in from another computer. If you do not use it, turn it off in Settings > System > Remote Desktop.'
-    }
+
 }
 # Network ports: each connection a program opens takes a port from a range Windows sets aside (usually 16,384 for TCP
 # and as many for UDP). When one program takes them all, new connections fail until it lets go, which feels like the
@@ -7202,8 +7201,16 @@ Invoke-Check 'Secure Boot and TPM' {
     $SbText = if ($Sb -eq 1) { 'Secure Boot on' } elseif ($null -ne $Sb) { 'Secure Boot off' } else { 'Secure Boot not supported (older BIOS mode)' }
     $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $Tpm = if ($IsAdmin) { Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue } # (administrators only)
-    $TpmText = if ($Tpm) { "TPM $(("$($Tpm.SpecVersion)" -split ',')[0].Trim())$(if (-not $Tpm.IsEnabled_InitialValue) { ' (disabled)' })" } elseif ($IsAdmin) { 'no TPM found' } else { 'TPM not readable without administrator rights' }
-    Add-Item 'Secure Boot and TPM' "$SbText, $TpmText" 'Info'
+    $TpmVersion = if ($Tpm) { ("$($Tpm.SpecVersion)" -split ',')[0].Trim() } else { '' }
+    $TpmText = if ($Tpm) { "TPM $TpmVersion$(if (-not $Tpm.IsEnabled_InitialValue) { ' (disabled)' })" } elseif ($IsAdmin) { 'no TPM found' } else { 'TPM not readable without administrator rights' }
+    $Advice = @(
+        if ($Sb -eq 0) { 'Secure Boot stops malware that loads before Windows: turn it on in the firmware settings.' }
+        elseif ($null -eq $Sb) { 'Secure Boot needs UEFI firmware, which Windows 11 needs too.' }
+        if ($Tpm -and -not $Tpm.IsEnabled_InitialValue) { 'Turn the TPM on in the firmware settings.' }
+        elseif ($Tpm -and $TpmVersion -notlike '2*') { 'Windows 11 needs TPM 2.0. Some computers can be updated from 1.2 to 2.0 with a firmware update from the maker.' }
+        elseif ($IsAdmin -and -not $Tpm) { 'Windows 11 and BitLocker need a TPM. Many computers have one that is switched off: look for TPM, PTT (Intel) or fTPM (AMD) in the firmware settings.' }
+    )
+    Add-Item 'Secure Boot and TPM' "$SbText, $TpmText" 'Info' ($Advice -join ' ')
 }
 
 # Remote access programs: scammers who call pretending to be support install one of these to control the computer, and
@@ -7504,18 +7511,14 @@ Invoke-Check 'BitLocker' {
 # Local accounts and groups, read through ADSI (WinNT://), which works in both PowerShell versions, and where the
 # LocalAccounts module stops at a group member it cannot name (an account deleted, or one from Microsoft Entra ID).
 Start-Section 'Accounts and groups'
+# The signed-in account, and its profile (its folder and settings): signed in to a temporary one, which looks like
+# files and settings are gone, and the profile service's errors and warnings.
 Invoke-Check 'Signed in' {
     $Signed = "$((Get-CimInstance Win32_ComputerSystem).UserName)"
     $Running = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    if ($Signed) {
-        $Detail = if ($Running -ne $Signed) { "Windows Fix-Up runs as $Running, the account given on the permission prompt." } else { '' }
-        Add-Item 'Signed in' $Signed 'Info' $Detail
-    }
-}
-# The signed-in user's profile (their folder and settings): signed in to a temporary one, which looks like files and
-# settings are gone, and the profile service's errors and warnings.
-Invoke-Check 'Profile' {
-    if (-not $UserSid) { return }
+    $RunsAs = if ($Signed -and $Running -ne $Signed) { " Windows Fix-Up runs as $Running, the account given on the permission prompt." } else { '' }
+    $Who = if ($Signed) { $Signed } else { 'Nobody' }
+    if (-not $UserSid) { Add-Item 'Signed in' $Who 'Info' $RunsAs.Trim(); return }
     $List = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     $Path = "$((Get-ItemProperty -LiteralPath "$List\$UserSid" -ErrorAction SilentlyContinue).ProfileImagePath)"
     $Backup = Test-Path -LiteralPath "$List\$UserSid.bak"
@@ -7527,16 +7530,17 @@ Invoke-Check 'Profile' {
         foreach ($G in @($Ev | Group-Object Id | Sort-Object Count -Descending | Select-Object -First 4)) { New-Field "Event $($G.Name) x$($G.Count)" "Last $($G.Group[0].TimeCreated.ToString('g')): $((("$($G.Group[0].Message)" -split '(?<=\.)\s+')[0]))" }
     )
     $Fix = 'Restart first. If it keeps happening, the profile needs repair (in the registry, under ProfileList): best done by someone experienced or IT. Your files are usually still in your own folder under C:\Users.'
+    $Fields = @(New-Field 'Profile folder' $Path) + @($Fields | Select-Object -Skip 1)
     if ($Path -match '\\TEMP(\.[^\\]*)?$') {
-        Add-Item 'Profile' 'Signed in with a temporary profile' 'Problem' "Windows could not load this account's own profile, so its files, desktop and settings seem gone, and changes are lost at sign-out. $Fix" $Fields
+        Add-Item 'Signed in' "${Who}: signed in with a temporary profile" 'Problem' "Windows could not load this account's own profile, so its files, desktop and settings seem gone, and changes are lost at sign-out. $Fix$RunsAs" $Fields
     } elseif ($Path -and -not (Test-Path -LiteralPath $Path)) {
-        Add-Item 'Profile' 'Profile folder missing' 'Problem' "The folder Windows has for this account is not there. $Fix" $Fields
+        Add-Item 'Signed in' "${Who}: profile folder missing" 'Problem' "The folder Windows has for this account is not there. $Fix$RunsAs" $Fields
     } elseif ($Temp) {
-        Add-Item 'Profile' "Temporary profile used $($Temp.Count) time(s) in 30 days" 'Warning' "Windows could not load an account's own profile at sign-in and used a temporary one, where files seem gone and changes are lost. $Fix" $Fields
+        Add-Item 'Signed in' "${Who}: temporary profile used $($Temp.Count) time(s) in 30 days" 'Warning' "Windows could not load an account's own profile at sign-in and used a temporary one, where files seem gone and changes are lost. $Fix$RunsAs" $Fields
     } elseif ($Ev) {
-        Add-Item 'Profile' "$($Ev.Count) error(s) or warning(s) in 30 days" 'Note' 'From the service that loads profiles at sign-in. Slow sign-ins or settings that do not stick can come from these.' $Fields
+        Add-Item 'Signed in' "${Who}: $($Ev.Count) profile error(s) or warning(s) in 30 days" 'Note' "From the service that loads profiles at sign-in. Slow sign-ins or settings that do not stick can come from these.$RunsAs" $Fields
     } else {
-        Add-Item 'Profile' 'Loaded normally' 'OK' $(if ($Backup) { 'A backup entry (.bak) is left from an earlier profile problem; while sign-in works normally it can stay.' } else { '' }) $Fields
+        Add-Item 'Signed in' $Who 'OK' "$(if ($Backup) { 'Its profile loads normally. A backup entry (.bak) is left from an earlier profile problem; while sign-in works normally it can stay.' })$RunsAs".Trim() $Fields
     }
 }
 # Every user profile stored on this computer, also those of people who signed in once (cached profiles), and when each
@@ -8454,7 +8458,7 @@ $OpenTargets = @(
 # (Check: rows named as they are found, such as a network adapter or a disk). The first that matches is used.
 $RowTools = @(
     @{ Row = '^(Computer|Serial number|BIOS / firmware|Processor|Memory \(RAM\)|Windows 11 requirements)$'; Label = 'Open System Information'; Target = 'msinfo32.exe' }
-    @{ Row = '^(Windows|Windows support|Windows 10 support)$'; Label = 'Open About Windows'; Target = 'winver.exe' }
+    @{ Row = '^Windows$'; Label = 'Open About Windows'; Target = 'winver.exe' }
     @{ Row = '^Activation$'; Label = 'Open Activation settings'; Target = 'ms-settings:activation' }
     @{ Row = '^(Antivirus|Microsoft Defender|Threats found)'; Label = 'Open Virus & threat protection'; Target = 'windowsdefender://threat' }
     @{ Row = '^Firewall$|^(In|Out): '; Label = 'Open Windows Defender Firewall'; Target = 'wf.msc' }
