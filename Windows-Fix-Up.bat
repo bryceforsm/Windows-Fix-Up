@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.16'
+$ScriptVersion = '2026.12.31.17'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4536,7 +4536,7 @@ Invoke-Check 'Timeline' {
     foreach ($G in @($Ports | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
         $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
         $Which = @($G.Group | ForEach-Object { if ($_.Id -eq 4231) { 'TCP' } else { 'UDP' } } | Select-Object -Unique) -join ' and '
-        Add-Event $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Connections' 'A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If it keeps happening, a program is leaking connections: often a VPN, a game launcher, a download or torrent program, or security software.'
+        Add-Event $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Connections now' 'A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software): Connections now lists each program with how many it has open.'
     }
     # Restore points and Windows Fix-Up's runs.
     try {
