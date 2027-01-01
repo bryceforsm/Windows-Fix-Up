@@ -71,6 +71,10 @@ function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [stri
 }
 $Events = @(
     New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'Last woken by the keyboard'
+    New-Event 0 '12:05' 'Session' 'Locked for 48 min' 'Info' '' 'Unlocked at 12:53 PM.'
+    New-Event 0 '08:41' 'Session' 'Signed in: AzureAD\MariaGarcia' 'Info' 'Signed in' 'At this computer.'
+    New-Event 1 '18:02' 'Session' 'Locked for 14 h 39 min' 'Info' '' 'Unlocked at 8:41 AM, Thu 31 Dec.'
+    New-Event 3 '21:15' 'Session' 'Signed in: CONTOSO\it-admin' 'Info' 'Signed in' 'Remotely, from 203.0.113.25 (Remote Desktop).'
     New-Event 0 '08:47' 'Change' 'Windows Fix-Up: checked for problems' 'Info' '' 'Nothing was changed'
     New-Event 1 '17:32' 'Problem' 'OUTLOOK stopped responding (2 times that day)' 'Warning' 'Program crashes (7 days)' 'OUTLOOK.EXE 16.0.18129'
     New-Event 1 '11:05' 'Program' 'Installed Zoom Workplace 6.3.0' 'Info' 'Installed programs' 'Zoom Video Communications, Inc.'

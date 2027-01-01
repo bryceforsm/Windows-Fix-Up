@@ -88,7 +88,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.10'
+$ScriptVersion = '2026.12.31.11'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -1223,6 +1223,8 @@ $ThemePalette = [ordered]@{
     'B42318' = 'B42318', 'FF8B80'   # red
     '6E3FC4' = '6E3FC4', 'B69CF2'   # purple (the timeline's programs)
     'F1EBFB' = 'F1EBFB', '2B2338'
+    'B4236C' = 'B4236C', 'F28DB8'   # magenta (the timeline's sign-ins and locks)
+    'FCE7F3' = 'FCE7F3', '3A2230'
     '0E7490' = '0E7490', '5FC9DE'   # teal (the timeline's drivers)
     'E6F4F7' = 'E6F4F7', '1B2E33'
 }
@@ -4061,7 +4063,8 @@ Start-Section 'Updates and recent changes'
 # The timeline: what happened in the last 14 days, for System details' Timeline view (its own message, not a row), so
 # what came just before a problem is easy to spot ("it started on Tuesday"). Updates, programs and drivers; problems
 # (blue screens, unexpected shutdowns, hardware and disk errors, program crashes and freezes, services that stopped,
-# display driver resets, threats); starts, restarts, shutdowns and sleep; restore points and Windows Fix-Up's runs.
+# display driver resets, threats); starts, restarts, shutdowns and sleep; signing in and out and locking; restore points
+# and Windows Fix-Up's runs.
 # Crashes of one program on one day, and the times it slept on one day, are one entry each. Each entry names the row
 # with its details (Row), where a click on it goes. Newest first, at most 400 (each one costs the window time to draw).
 Invoke-Check 'Timeline' {
@@ -4174,6 +4177,51 @@ Invoke-Check 'Timeline' {
     foreach ($G in @($Sleeps | Where-Object { $_.Id -eq 1 } | Group-Object { $_.TimeCreated.ToString('yyyyMMdd') })) {
         $Last = @($G.Group | Sort-Object TimeCreated -Descending)[0]
         Add-Event $Last.TimeCreated 'Power' "Woke from sleep$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" })" -Row 'Waking up'
+    }
+
+    # Signing in and out (the session manager's log: who, and from where) and locking (Winlogon's log: notifications 4,
+    # lock, and 5, unlock, which each of its subscribers logs; one is used). A lock and the unlock after it are one
+    # entry, with how long the computer stayed locked; the lock Windows makes for a moment while signing in is left
+    # out. A day with many locks is one entry. Both logs are readable without administrator rights.
+    $Sessions = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 23, 25; StartTime = $Since14 })
+    foreach ($E in $Sessions) {
+        $Who = "$($E.Properties[0].Value)"
+        if ($Who -notmatch '\\') { continue } # (the system's own sessions)
+        $Source = if ($E.Properties.Count -gt 2) { "$($E.Properties[2].Value)" } else { '' }
+        $Where = if ($Source -and $Source -ne 'LOCAL') { "Remotely, from $Source (Remote Desktop)." } elseif ($Source) { 'At this computer.' } else { '' }
+        switch ($E.Id) {
+            21 { Add-Event $E.TimeCreated 'Session' "Signed in: $Who" -Row 'Signed in' -Detail $Where }
+            23 { Add-Event $E.TimeCreated 'Session' "Signed out: $Who" -Row 'Signed in' }
+            25 { Add-Event $E.TimeCreated 'Session' "Reconnected: $Who" -Row 'Signed in' -Detail $Where }
+        }
+    }
+    $Notes = @(Get-WinEvent -MaxEvents 6000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Winlogon/Operational'; Id = 811; StartTime = $Since14 } |
+        Where-Object { "$($_.Properties[0].Value)" -in '4', '5' })
+    $By = @($Notes | Group-Object { "$($_.Properties[1].Value)" } | Sort-Object { $_.Name -ne 'Sens' }, { - $_.Count })
+    $Locks = New-Object System.Collections.Generic.List[object]
+    if ($By) {
+        # A lock ends with its unlock, or without one at a sign-out, a start of Windows or the next lock.
+        $Ends = @(@($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object { @{ When = $_.TimeCreated; Why = 'signed out' } }) + @((& $From 'Microsoft-Windows-Kernel-General') | Where-Object { $_.Id -eq 12 } | ForEach-Object { @{ When = $_.TimeCreated; Why = 'Windows restarted' } }))
+        $Unended = { param($At, $Until)
+            $End = @($Ends | Where-Object { $_.When -gt $At -and (-not $Until -or $_.When -lt $Until) } | Sort-Object { $_.When })[0]
+            $Locks.Add(@{ When = $At; What = 'Locked'; Detail = $(if ($End) { "Then $($End.Why) at $($End.When.ToString('t'))$(if ($End.When.Date -ne $At.Date) { ", $($End.When.ToString('ddd d MMM'))" })." } else { 'Not unlocked since: still locked, or it was signed out or shut down.' }) })
+        }
+        $Locked = $null
+        foreach ($E in @($By[0].Group | Sort-Object TimeCreated)) {
+            if ($Locked -and @($Ends | Where-Object { $_.When -gt $Locked -and $_.When -lt $E.TimeCreated }).Count) { & $Unended $Locked $E.TimeCreated; $Locked = $null }
+            if ("$($E.Properties[0].Value)" -eq '4') { if ($Locked) { & $Unended $Locked $E.TimeCreated }; $Locked = $E.TimeCreated; continue }
+            if ($Locked) {
+                $Span = $E.TimeCreated - $Locked
+                $Long = if ($Span.TotalDays -ge 1) { '{0} day(s) {1} h' -f [int][Math]::Floor($Span.TotalDays), $Span.Hours } elseif ($Span.TotalHours -ge 1) { '{0} h {1} min' -f [int][Math]::Floor($Span.TotalHours), $Span.Minutes } else { '{0} min' -f [Math]::Max(1, [int][Math]::Floor($Span.TotalMinutes)) }
+                if ($Span.TotalSeconds -ge 15) { $Locks.Add(@{ When = $Locked; What = "Locked for $Long"; Detail = "Unlocked at $($E.TimeCreated.ToString('t'))$(if ($E.TimeCreated.Date -ne $Locked.Date) { ", $($E.TimeCreated.ToString('ddd d MMM'))" }).$(if (@($Sleeps | Where-Object { $_.Id -eq 42 -and $_.TimeCreated -gt $Locked -and $_.TimeCreated -lt $E.TimeCreated }).Count) { ' It slept part of that time.' })" }) }
+            } else { $Locks.Add(@{ When = $E.TimeCreated; What = 'Unlocked'; Detail = '' }) }
+            $Locked = $null
+        }
+        if ($Locked) { & $Unended $Locked $null }
+    }
+    foreach ($G in @($Locks | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+        if ($G.Count -le 8) { foreach ($L in $G.Group) { Add-Event $L.When 'Session' $L.What -Detail $L.Detail } }
+        else { $Last = @($G.Group | Sort-Object { $_.When } -Descending)[0]; Add-Event $Last.When 'Session' "Locked $($G.Count) times that day" -Detail "The last: $($Last.What.ToLower()). $($Last.Detail)" }
     }
 
     # Restore points and Windows Fix-Up's runs.
@@ -7175,7 +7223,7 @@ function Show-SystemDetails {
                 <RadioButton x:Name="ViewDetails" GroupName="DetailView" IsChecked="True" Style="{StaticResource ViewTab}" ToolTip="Everything about the computer, by section">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
-                <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, drivers, problems, restarts and repairs">
+                <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, drivers, problems, restarts, sign-ins and locks, and repairs">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
                     <Border x:Name="TimelineBadge" Background="#B42318" CornerRadius="8" Padding="6,0,6,1" Margin="7,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock x:Name="TimelineBadgeText" Foreground="#FFFFFF" FontSize="11" FontWeight="SemiBold"/></Border>
                   </StackPanel>
@@ -9771,6 +9819,7 @@ $TimelineKinds = [ordered]@{
     Program = @{ Label = 'Programs'; Glyph = 0xE71D; Accent = '#6E3FC4'; Tint = '#F1EBFB' }
     Driver  = @{ Label = 'Drivers'; Glyph = 0xE772; Accent = '#0E7490'; Tint = '#E6F4F7' }
     Power   = @{ Label = 'Starts and sleep'; Glyph = 0xE7E8; Accent = '#4B5563'; Tint = '#F1F2F4' }
+    Session = @{ Label = 'Sign-ins and locks'; Glyph = 0xE72E; Accent = '#B4236C'; Tint = '#FCE7F3' }
     Change  = @{ Label = 'Repairs and restore points'; Glyph = 0xE90F; Accent = '#107C10'; Tint = '#E7F4E7' }
 }
 $TimelinePage = 150 # events drawn at a time (each costs the window time); "Show more" adds as many again
@@ -9781,6 +9830,7 @@ function Get-TimelineLook($Event) {
         'Warning' { return @{ Glyph = 0xE7BA; Accent = '#B54708'; Tint = '#FEF0C7' } }
     }
     $Kind = $TimelineKinds["$($Event.Kind)"]
+    if ($Event.Kind -eq 'Session' -and "$($Event.What)" -notlike 'Locked*' -and "$($Event.What)" -ne 'Unlocked') { return @{ Glyph = 0xE77B; Accent = $Kind.Accent; Tint = $Kind.Tint } } # (a person: signing in and out)
     if ($Kind) { return $Kind } else { return $TimelineKinds.Change }
 }
 function Test-TimelineKind($Event, [string]$Filter) {
