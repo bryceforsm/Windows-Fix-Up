@@ -67,11 +67,11 @@ Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' '
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
 # The timeline: the last 14 days, newest first (times relative to now, so it always looks current).
 $Day = (Get-Date).Date
-function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly) {
-    @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly }
+function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [string[]]$At = @()) {
+    @{ When = $Day.AddDays(-$Ago).Add([timespan]$Time); Kind = $Kind; What = $What; Level = $Level; Row = $Row; Detail = $Detail; DayOnly = [bool]$DayOnly; At = [datetime[]]@($At | ForEach-Object { $Day.AddDays(-$Ago).Add([timespan]$_) }) }
 }
 $Events = @(
-    New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'The last time: asleep 7 h 20 min, woken by HID Keyboard Device.'
+    New-Event 0 '09:12' 'Power' 'Woke from sleep (3 times that day)' 'Info' 'Waking up' 'The last time: asleep 7 h 20 min, woken by HID Keyboard Device.' -At '01:47', '05:31', '09:12'
     New-Event 0 '12:53' 'Session' 'Unlocked after 48 min: AzureAD\MariaGarcia' 'Info' '' 'Locked since 12:05 PM.'
     New-Event 0 '12:05' 'Session' 'Locked: AzureAD\MariaGarcia' 'Info' '' 'Unlocked 48 min later, at 12:53 PM.'
     New-Event 0 '08:41' 'Session' 'Signed in: AzureAD\MariaGarcia' 'Info' 'Signed in' 'At this computer.'
