@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.3'
+$ScriptVersion = '2027.01.01.4'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3422,6 +3422,34 @@ function Get-GroupMembers([string]$GroupSid) {
         [PSCustomObject]@{ Name = $Name; Sid = $Sid.Value }
     })
 }
+# The email of each account that signs in with a Microsoft account or a work or school (Microsoft Entra) account, by
+# the account's SID: @{ Email; Kind }. Windows keeps it in its identity cache (readable by administrators) and its
+# logon cache: there work accounts go by their own SID, and Microsoft accounts by a second one (S-1-11-96-...), known
+# here only for the account running this (from its sign-in token).
+function Get-AccountEmails {
+    $Map = @{}
+    $Store = 'HKLM:\SOFTWARE\Microsoft\IdentityStore'
+    foreach ($Account in @(Get-ChildItem -LiteralPath "$Store\Cache" -ErrorAction SilentlyContinue)) {
+        foreach ($Entry in @(Get-ChildItem -LiteralPath (Join-Path $Account.PSPath 'IdentityCache') -ErrorAction SilentlyContinue)) {
+            $P = Get-ItemProperty -LiteralPath $Entry.PSPath -ErrorAction SilentlyContinue
+            if ("$($P.UserName)" -match '@') { $Map[$Account.PSChildName] = @{ Email = "$($P.UserName)"; Kind = $(if ("$($P.ProviderName)" -match 'AzureAD|Entra' -or $Account.PSChildName -like 'S-1-12-1-*') { 'work or school account' } else { 'Microsoft account' }) } }
+        }
+    }
+    foreach ($Entry in @(Get-ChildItem -LiteralPath "$Store\LogonCache\B16898C6-A148-4967-9171-64D755DA8520\Sid2Name" -ErrorAction SilentlyContinue)) {
+        $Name = "$((Get-ItemProperty -LiteralPath $Entry.PSPath -ErrorAction SilentlyContinue).IdentityName)"
+        if ($Name -match '@' -and -not $Map.ContainsKey($Entry.PSChildName)) { $Map[$Entry.PSChildName] = @{ Email = $Name; Kind = 'work or school account' } }
+    }
+    try {
+        $Me = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if (-not $Map.ContainsKey($Me.User.Value)) {
+            foreach ($Online in @($Me.Groups | Where-Object { $_.Value -like 'S-1-11-96-*' } | ForEach-Object Value)) {
+                $Name = "$((Get-ItemProperty -LiteralPath "$Store\LogonCache\D7F9888F-E3FC-49b0-9EA6-A85B5F392A4F\Sid2Name\$Online" -ErrorAction SilentlyContinue).IdentityName)"
+                if ($Name -match '@') { $Map[$Me.User.Value] = @{ Email = $Name; Kind = 'Microsoft account' } }
+            }
+        }
+    } catch { }
+    $Map
+}
 $Since30 = (Get-Date).AddDays(-30); $Since14 = (Get-Date).AddDays(-14); $Since7 = (Get-Date).AddDays(-7)
 # Windows Fix-Up's own runs (written by Save-RunTime). A run without an end (stopped, or still running) counts for 4 hours.
 $FixUpRuns = @(Get-Content -LiteralPath (Join-Path $env:ProgramData 'Windows-Fix-Up\Fix-Up-runs.txt') -ErrorAction SilentlyContinue | ForEach-Object {
@@ -6632,8 +6660,19 @@ Invoke-Check 'Network adapters' {
         if ($Line -match '^\s*Name\s*:\s*(.+?)\s*$') { $WlanName = $Matches[1] }
         elseif ($WlanName -and $Line -match '^\s*SSID\s*:\s*(.+?)\s*$') { $Ssids[$WlanName] = $Matches[1] }
     }
+    # Each network's type (Windows asks when first connecting): Public hides this computer from the network, Private
+    # lets other devices find it and share with it, Domain is an organization's network, recognized by its domain.
+    $Kinds = @{}
+    foreach ($NetProfile in @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)) { $Kinds[[int]$NetProfile.InterfaceIndex] = $NetProfile }
+    $KindText = @{
+        Public              = @('Public', 'this computer is hidden from other devices on the network, and file and printer sharing are off: right for cafes and hotels, but other devices at home cannot reach it')
+        Private             = @('Private', 'other devices on the network can find this computer, and file and printer sharing can be on: right for home and trusted networks')
+        DomainAuthenticated = @('Domain', 'the organization''s network, recognized by its domain: its IT sets what is allowed')
+    }
     foreach ($C in $Up) {
         $Ip = @($C.IPv4Address | ForEach-Object IPAddress) -join ', '
+        $Net = $Kinds[[int]$C.InterfaceIndex]
+        $Kind = $KindText["$($Net.NetworkCategory)"]
         $Ip6 = @($C.IPv6Address | ForEach-Object IPAddress) -join ', '
         $Gw = @($C.IPv4DefaultGateway | ForEach-Object NextHop) -join ', '
         $Dns = @($C.DNSServer | Where-Object AddressFamily -eq 2 | ForEach-Object ServerAddresses | Select-Object -Unique) -join ', '
@@ -6657,6 +6696,7 @@ Invoke-Check 'Network adapters' {
         }
         $Facts = @(
             (New-Field 'Wi-Fi network' $Ssid)
+            (New-Field 'Network type' $(if ($Kind) { "$($Kind[0]) ($($Net.Name)): $($Kind[1]). Change it in Settings > Network and internet > the connection's Properties." }))
             (New-Field 'IPv4 address' $(if ($Ip) { $Ip } else { 'none' }))
             (New-Field 'IPv6 address' $Ip6)
             (New-Field 'Gateway' $(if ($Gw) { $Gw } else { 'none' }))
@@ -6666,7 +6706,7 @@ Invoke-Check 'Network adapters' {
         )
         $Wired = $C.NetAdapter.HardwareInterface -and "$($C.NetAdapter.PhysicalMediaType)" -eq '802.3' -and -not $Ssid
         $Probe = if ($Wired) { @{ Adapter = $C.InterfaceAlias } } else { $null }
-        Add-Item $C.InterfaceAlias "$($C.NetAdapter.InterfaceDescription), $($C.NetAdapter.LinkSpeed)" $Level $Hint -Fields $Facts -Probe $Probe
+        Add-Item $C.InterfaceAlias "$($C.NetAdapter.InterfaceDescription), $($C.NetAdapter.LinkSpeed)$(if ($Kind) { ", $($Kind[0]) network" })" $Level $Hint -Fields $Facts -Probe $Probe
     }
     # Adapters that are not connected right now, for their MAC address (asked for by IT, or to allow a computer on a network).
     foreach ($A in @(Get-NetAdapter -Physical | Where-Object { $_.Status -ne 'Up' -and $_.MacAddress } | Sort-Object Name)) {
@@ -7586,6 +7626,7 @@ Invoke-Check 'User profiles' {
     Get-Events @{ LogName = 'Microsoft-Windows-User Profile Service/Operational'; Id = 1, 3 } 5000 |
         ForEach-Object { $Who = "$($_.UserId)"; if ($Who -and -not $Logged.ContainsKey($Who)) { $Logged[$Who] = $_.TimeCreated } }
     $ListKey = Get-Item -LiteralPath $ListPath -ErrorAction Stop
+    $Emails = Get-AccountEmails
     $Found = New-Object System.Collections.Generic.List[object]
     foreach ($Key in @(Get-ChildItem -LiteralPath $ListPath -ErrorAction Stop)) {
         $Sid = $Key.PSChildName
@@ -7638,7 +7679,7 @@ Invoke-Check 'User profiles' {
         }
         if (-not $FolderExists) { $Notes += 'folder missing' }
         $Found.Add([PSCustomObject]@{
-            UserName = if ($Account) { $Account } else { "(unknown) $Leaf" }; Type = $Type; Folder = $Folder; Sid = $Sid
+            UserName = if ($Account) { $Account } else { "(unknown) $Leaf" }; Type = $Type; Folder = $Folder; Sid = $Sid; Email = $Emails[$Sid]
             LastUsed = if ($Best) { $Best.Time } else { $null }; Source = if ($Best) { $Best.Source } else { 'unknown' }
             Notes = $Notes; HiveTime = $HiveTime; Orphan = $false
         })
@@ -7664,7 +7705,7 @@ Invoke-Check 'User profiles' {
         if ($Dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
         if ($Keep.Contains($Dir.FullName.TrimEnd('\'))) { continue }
         $Last = @(@($Dir.LastWriteTime) + @(foreach ($F in 'NTUSER.DAT', 'AppData\Local\Microsoft\Windows\UsrClass.dat') { $I = Get-Item -LiteralPath (Join-Path $Dir.FullName $F) -Force -ErrorAction SilentlyContinue; if ($I) { $I.LastWriteTime } }) | Sort-Object -Descending)[0]
-        $Found.Add([PSCustomObject]@{ UserName = "(orphaned folder) $($Dir.Name)"; Type = 'Orphaned folder'; Folder = $Dir.FullName; Sid = ''; LastUsed = $Last; Source = 'estimate: folder last changed'; Notes = @('no profile uses it'); HiveTime = $null; Orphan = $true })
+        $Found.Add([PSCustomObject]@{ UserName = "(orphaned folder) $($Dir.Name)"; Type = 'Orphaned folder'; Folder = $Dir.FullName; Sid = ''; Email = $null; LastUsed = $Last; Source = 'estimate: folder last changed'; Notes = @('no profile uses it'); HiveTime = $null; Orphan = $true })
     }
     if (-not $Found.Count) { return }
     $Old = 90
@@ -7674,7 +7715,7 @@ Invoke-Check 'User profiles' {
     $Stale = @($Profiles | Where-Object { $_.LastUsed -and ($Now - $_.LastUsed).TotalDays -ge $Old })
     $Fields = @(foreach ($P in $Sorted) {
         $When = if ($P.LastUsed) { "last used $($P.LastUsed.ToString('yyyy-MM-dd')) ($(Format-Age $P.LastUsed))" } else { 'last use unknown' }
-        $Kind = if ($P.Orphan) { '' } else { "$($P.Type) account" }
+        $Kind = if ($P.Orphan) { '' } else { "$($P.Type) account$(if ($P.Email) { " ($($P.Email.Kind): $($P.Email.Email))" })" }
         $Line = (@($When, $Kind) + @($P.Notes) | Where-Object { $_ }) -join ', '
         New-Field $P.UserName $Line "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })"
     })
@@ -7682,7 +7723,7 @@ Invoke-Check 'User profiles' {
     if ($Stale) { $Value += ", $($Stale.Count) not used in $Old days" }
     if ($Orphans) { $Value += ", $($Orphans.Count) orphaned folder$(if ($Orphans.Count -ne 1) { 's' })" }
     $Level = if ($Stale -or $Orphans) { 'Note' } else { 'Info' }
-    $Table = (@("User`tAccount type`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
+    $Table = (@("User`tAccount type`tEmail`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.Email) { $_.Email.Email })`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
     $Detail = 'Every profile stored on this computer, also of people who signed in only once (cached profiles); oldest first. "Last used" comes from Windows'' sign-in records, not the date Windows shows, which backups and updates move. Hover a line for its folder. Old profiles take up space: Windows Profile Cleanup (in Additional on the Windows Fix-Up GitHub page) shows their sizes and removes the ones you choose.'
     Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table
 }
@@ -7750,12 +7791,14 @@ Invoke-Check 'Local account passwords' {
     $Users = @(Get-LocalUser -ErrorAction Stop | Where-Object Enabled)
     if (-not $Users) { return }
     $AdminSids = @(Get-GroupMembers 'S-1-5-32-544' | ForEach-Object Sid)
+    $Emails = Get-AccountEmails
     $Stale = New-Object System.Collections.Generic.List[string]
     $Fields = @(foreach ($U in $Users | Sort-Object Name) {
         $Admin = $AdminSids -contains "$($U.SID)"
         $Parts = @(if ($Admin) { 'administrator' } else { 'standard user' })
         if ("$($U.PrincipalSource)" -eq 'MicrosoftAccount') {
-            $Parts += 'signs in with a Microsoft account (its password is changed at account.microsoft.com)'
+            $Online = $Emails["$($U.SID)"]
+            $Parts += "signs in with a Microsoft account$(if ($Online) { ", $($Online.Email)" }) (its password is changed at account.microsoft.com)"
         } else {
             if ($U.PasswordLastSet) {
                 $Parts += "password changed $($U.PasswordLastSet.ToString('yyyy-MM-dd')) ($(Format-Age $U.PasswordLastSet))"

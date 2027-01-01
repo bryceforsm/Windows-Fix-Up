@@ -52,7 +52,7 @@ Add-Item 'Administrators' 'AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info'
 Start-Section 'BitLocker drive encryption'
 Add-Item 'Drive C:' 'Encrypted, protection on' 'OK' 'A copy of the recovery key is saved to the work or school account.'
 Start-Section 'Network'
-Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
+Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps, Public network' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'Network type' 'Public (CONTOSO-Guest): this computer is hidden from other devices on the network, and file and printer sharing are off: right for cafes and hotels, but other devices at home cannot reach it. Change it in Settings > Network and internet > the connection''s Properties.'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
 Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
 Add-Item 'Connections now' '18 open' 'Info'
