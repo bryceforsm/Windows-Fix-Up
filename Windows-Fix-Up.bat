@@ -148,7 +148,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2026.12.31.21'
+$ScriptVersion = '2026.12.31.22'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4156,7 +4156,7 @@ Invoke-Check 'Timeline' {
     # Each log read once, for all its kinds of events (opening a log is what takes the time).
     $System = @(Get-WinEvent -MaxEvents 8000 -ErrorAction SilentlyContinue -FilterHashtable @(
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19, 20; StartTime = $Since14 }
-        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001, 20003; StartTime = $Since14 }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-UserPnp'; Id = 20001, 20002, 20003; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41, 42, 86, 88, 107, 109; StartTime = $Since14 }
         @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $Since14 }
@@ -4228,7 +4228,7 @@ Invoke-Check 'Timeline' {
         try { Add-Event ([datetime]::ParseExact("$($A.InstallDate)", 'yyyyMMdd', $null)) 'Program' "Installed or updated: $("$($A.DisplayName) $($A.DisplayVersion)".Trim())" -Row 'Installed programs' -Detail 'This installer records only the day.' -DayOnly } catch { }
     }
     # Drivers, by device name where Windows still has it.
-    $Drivers = @((& $From 'Microsoft-Windows-UserPnp') | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { [PSCustomObject]@{ When = $_.TimeCreated; Inf = $Matches[1] } } })
+    $Drivers = @((& $From 'Microsoft-Windows-UserPnp') | Where-Object { $_.Id -eq 20001 } | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { [PSCustomObject]@{ When = $_.TimeCreated; Inf = $Matches[1] } } })
     if ($Drivers) {
         $Infs = @($Drivers | ForEach-Object Inf | Select-Object -Unique)
         $Named = @{}
@@ -4653,6 +4653,47 @@ Invoke-Check 'Timeline' {
         $Sorted = @($G.Group | Sort-Object When -Descending)
         if ($G.Count -le 6) { foreach ($X in $Sorted) { Add-Event $X.When 'Driver' "New device: $($X.Name)" -Row 'Devices' -Detail "$(if ($X.Maker) { "Driver from $($X.Maker)." })" }; continue }
         Add-Event $Sorted[0].When 'Driver' "$($G.Count) new devices set up" -Row 'Devices' -Detail "$((@($Sorted | ForEach-Object Name | Select-Object -Unique | Select-Object -First 8)) -join ', ')$(if ($G.Count -gt 8) { ', and more' }). Often a new dock, monitor or computer part, or Windows setting up its own devices after an update."
+    }
+
+    # Drivers removed from a device (rolled back or uninstalled in Device Manager, or by a program), by the driver's name.
+    $Unloaded = @(foreach ($E in @((& $From 'Microsoft-Windows-UserPnp') | Where-Object { $_.Id -eq 20002 })) {
+        $P = $E.Properties; if ($P.Count -lt 10) { continue }
+        [pscustomobject]@{ When = $E.TimeCreated; Driver = "$(if ("$($P[9].Value)") { $P[9].Value } else { $P[0].Value })"; Version = "$($P[1].Value)"; Maker = "$($P[2].Value)"; Device = "$($P[3].Value)"; Status = [int64]"$($P[8].Value)" }
+    })
+    foreach ($G in @($Unloaded | Group-Object { "$($_.Driver)|$($_.When.ToString('yyyyMMddHHmm'))" })) {
+        $X = $G.Group[0]
+        if ($X.Status -ne 0) { Add-Event $X.When 'Driver' "Driver could not be removed: $($X.Driver)" 'Info' 'Devices' ("Status 0x{0:X}. Restart the computer and try again." -f $X.Status); continue }
+        Add-Event $X.When 'Driver' "Driver removed: $($X.Driver)$(if ($X.Version) { " ($($X.Version))" })" -Row 'Devices' -Detail "$(if ($X.Maker) { "From $($X.Maker). " })$(if ($G.Count -gt 1) { "From $($G.Count) devices." } else { "From $(& $DeviceName $X.Device)." }) Rolled back or uninstalled in Device Manager, or by a program. Windows puts in another driver if it has one."
+    }
+
+    # Devices removed (uninstalled). Windows deletes the device's name with it, so it is named by its kind. Devices
+    # Windows makes for itself and drives' volumes are left out; a device whose driver was removed is listed once, above.
+    # Many network adapters at once is a network reset (or a VPN uninstalled).
+    $DeviceKinds = @{ Net = 'network adapter'; HIDClass = 'input device (mouse, keyboard, touchpad, pen or the like)'; Keyboard = 'keyboard'; Mouse = 'mouse'; USB = 'USB device'
+                MEDIA = 'sound device'; Bluetooth = 'Bluetooth device'; CDROM = 'disc drive'; DiskDrive = 'drive'; Display = 'display adapter'; Monitor = 'monitor'
+                Camera = 'camera'; Image = 'camera or scanner'; Printer = 'printer'; Biometric = 'fingerprint reader'; SmartCardReader = 'card reader'; Ports = 'port (COM or LPT)' }
+    $Deleted = @(foreach ($E in @(Get-WinEvent -MaxEvents 1000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Kernel-PnP/Configuration'; Id = 420; StartTime = $Since14 })) {
+        $Id = "$($E.Properties[0].Value)"
+        $Class = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{$($E.Properties[1].Value)}" -Name Class -ErrorAction SilentlyContinue).Class)"
+        [pscustomobject]@{ When = $E.TimeCreated; Id = $Id; Class = $Class; Present = ([int64]"$($E.Properties[2].Value)" -ne 45) }
+    })
+    $Reset = @($Deleted | Where-Object Class -eq 'Net' | Group-Object { $_.When.ToString('yyyyMMddHHmm') } | Where-Object { $_.Count -ge 3 })
+    foreach ($G in $Reset) { Add-Event $G.Group[0].When 'Network' "$($G.Count) network adapters removed at once" -Row 'Network adapters' -Detail 'Usually a network reset (in Settings or a repair) or a VPN being uninstalled. Windows sets the adapters up again, after a restart if needed; Wi-Fi passwords have to be entered again.' }
+    $Gone = @(foreach ($X in $Deleted) {
+        if ($X.Id -match '^(SWD|ROOT|SW|STORAGE|HTREE|ACPI_HAL|UMB|SCSI\\Disk)\\' -or $X.Class -in 'Volume', 'VolumeSnapshot', 'SoftwareDevice', 'AudioEndpoint') { continue }
+        if ($X.Class -eq 'Net' -and @($Reset | Where-Object Name -eq $X.When.ToString('yyyyMMddHHmm')).Count) { continue }
+        $At = $X.When; $Of = $X.Id
+        if (@($Unloaded | Where-Object { $_.Device -eq $Of -and [Math]::Abs(($_.When - $At).TotalMinutes) -le 2 }).Count) { continue }
+        $Name = if (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$Of") { & $DeviceName $Of } elseif ($DeviceKinds[$X.Class]) { $DeviceKinds[$X.Class] } else { ($Of -split '\\')[0] + ' device' }
+        $X | Add-Member Name $Name -PassThru | Add-Member Hardware ((($Of -split '\\') | Select-Object -First 2) -join '\') -PassThru
+    })
+    foreach ($G in @($Gone | Group-Object { $_.When.ToString('yyyyMMdd') })) {
+        $Sorted = @($G.Group | Sort-Object When -Descending)
+        if ($G.Count -le 6) {
+            foreach ($X in $Sorted) { Add-Event $X.When 'Driver' "Device removed: $($X.Name)" -Row 'Devices' -Detail "$($X.Hardware). $(if ($X.Present) { 'It was connected: uninstalled in Device Manager or by a program. If it is still there, Windows set it up again.' } else { 'It was not connected: removed in Device Manager, or by Windows clearing out devices not used for a while.' })" }
+            continue
+        }
+        Add-Event $Sorted[0].When 'Driver' "$($G.Count) devices removed" -Row 'Devices' -Detail "$((@($Sorted | ForEach-Object Name | Select-Object -Unique | Select-Object -First 8)) -join ', ')$(if (@($Sorted | ForEach-Object Name | Select-Object -Unique).Count -gt 8) { ', and more' }). Usually devices that were not connected, cleared out in Device Manager or by Windows."
     }
 
     # Devices that disconnected without being ejected (USB, HID and Bluetooth; the same as Devices that dropped): a
