@@ -87,7 +87,18 @@ $DriverGrid = @{ Noun = 'drivers'; New = 'Installed'; Filter = $true; Sort = @{ 
         @(foreach ($D in $WindowsSample) { @{ Name = $D[0]; Kind = $D[1]; Maker = 'Microsoft'; Version = $D[2]; Date = '2006-06-21'; Installed = ''; _Extra = $true } }) }
 Add-Item 'Drivers' "$($DriverSample.Count) from other makers, $($WindowsSample.Count) of Windows' own" 'Info' 'The drivers from other makers: the ones that go wrong, and the ones the computer maker''s update tool updates. Click a heading to sort by it.' @($DriverSample | ForEach-Object { New-Field $_[0] "$($_[2]), $($_[3])" }) -Grid $DriverGrid
 Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%' 'OK'
-Add-Item 'Printers' 'Default: HP LaserJet Pro M404 (ready)' 'OK'
+# Printers: a generic sample, with a print server's printers for one account and one for another.
+$PrinterSample = @(
+    @('HP LaserJet Pro M404', 'Ready', 2, 'USB', 'Everyone', 'HP Universal Printing PCL 6', 1), @('Microsoft Print to PDF', 'Ready', 0, 'Saves a file', 'Everyone', 'Microsoft Print To PDF'),
+    @('\\PRINT01\Floor2-Color', 'Offline', 0, 'Print server', 'MariaGarcia', 'Xerox Global Print Driver PCL6'), @('\\PRINT01\Lobby', 'Ready', 0, 'Print server', 'Everyone', 'Canon Generic Plus PCL6'),
+    @('\\PRINT01\HR-Mono', "Another account's", 0, 'Print server', 'it-admin', ''))
+$PrinterGrid = @{ Noun = 'printers'; Sort = @{ Key = 'Name' }
+    Columns = @(@{ Key = 'Name'; Title = 'Printer'; Star = 1.6; Min = 160 }, @{ Key = 'State'; Title = 'Status'; Width = 116 }, @{ Key = 'Waiting'; Title = 'Waiting'; Kind = 'Number'; Width = 76; Down = $true },
+        @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 104 }, @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 100 }, @{ Key = 'Driver'; Title = 'Driver'; Star = 1.2; Min = 90 })
+    Rows = @(foreach ($P in $PrinterSample) { $R = @{ _Key = $P[0]; Name = $P[0]; State = $P[1]; Waiting = $P[2]; Via = $P[3]; For = $P[4]; Driver = $P[5]; _NotNew = $true; _Tip = $P[0] }
+        $R._Badge = @(if ($P[6]) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = 'The printer apps use unless another is picked.' } }; if ($P[1] -eq 'Offline') { @{ Text = 'Offline'; Level = 'Warning'; Tip = 'Windows cannot reach it.' } })
+        $R }) }
+Add-Item 'Printers' '4, default: HP LaserJet Pro M404; 1 more for other accounts' 'Note' '2 documents are waiting to print.' @($PrinterSample | ForEach-Object { New-Field $_[0] $_[1] }) -Grid $PrinterGrid
 Start-Section 'Security'
 Add-Item 'Antivirus' 'Microsoft Defender Antivirus' 'OK' '' @((New-Field 'Definitions' 'Updated today'))
 Add-Item 'Firewall' 'On for all networks' 'OK'

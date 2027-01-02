@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.38'
+$ScriptVersion = '2027.01.01.39'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -8255,7 +8255,76 @@ Invoke-Check 'Printers' {
     $Level = 'Info'; $Detail = @()
     if ($Default.WorkOffline) { $Level = 'Note'; $Detail += "The default printer is set to work offline, so documents wait instead of printing (open it in Settings > Bluetooth & devices > Printers & scanners and turn that off)." }
     if ($Jobs.Count) { $Level = 'Note'; $Detail += "$($Jobs.Count) document$(if ($Jobs.Count -ne 1) { 's are' } else { ' is' }) waiting to print. A stuck document blocks the ones after it; Windows Fix-Up clears stuck print jobs when it runs." }
-    Add-Item 'Printers' "$($Printers.Count)$(if ($Default) { ", default: $($Default.Name)" })" $Level ($Detail -join ' ') -Fields $Fields
+    # As a table (see New-DetailGrid): each printer's state, the documents waiting for it (a print job is named
+    # "printer, number"), how it is connected (from its port) and its driver.
+    $Waiting = @{}
+    foreach ($J in $Jobs) { $Of = "$($J.Name)" -replace ',\s*\d+$', ''; $Waiting[$Of] = 1 + [int]$Waiting[$Of] }
+    # Who each printer is for. A printer installed on the computer is for everyone, and so is a print server's printer
+    # added for the whole computer (by IT: Control\Print\Connections). One added from a print server by an account
+    # (\\server\printer) is that account's alone: it is in the account's own registry (Printers\Connections, a key
+    # named ",,server,printer"), read here for every account signed in now. Windows lists only the printers of the
+    # account that runs this, so another account's appear from its registry, without a state.
+    $Owners = @{}; $ForAll = @{}
+    function ConvertFrom-ConnectionKey([string]$Key) { if ($Key -match '^,,([^,]+),(.+)$') { "\\$($Matches[1])\$($Matches[2])" } else { '' } }
+    foreach ($Sub in @(Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Connections' -ErrorAction SilentlyContinue)) {
+        $Path = "$((Get-ItemProperty -LiteralPath $Sub.PSPath -ErrorAction SilentlyContinue).Printer)"
+        if (-not $Path) { $Path = ConvertFrom-ConnectionKey $Sub.PSChildName }
+        if ($Path) { $ForAll[$Path.ToLowerInvariant()] = $Path }
+    }
+    foreach ($Sid in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match '^S-1-5-21-[\d-]+$' })) {
+        $Who = try { ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value } catch { $Sid }
+        foreach ($Sub in @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS\$Sid\Printers\Connections" -ErrorAction SilentlyContinue)) {
+            $Path = ConvertFrom-ConnectionKey $Sub.PSChildName
+            if (-not $Path -or $ForAll.ContainsKey($Path.ToLowerInvariant())) { continue }
+            $K = $Path.ToLowerInvariant()
+            if (-not $Owners[$K]) { $Owners[$K] = @{ Path = $Path; Who = @() } }
+            $Owners[$K].Who += $Who
+        }
+    }
+    $Me = try { [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { '' }
+    $Listed = @{}
+    $List = @(foreach ($P in $Printers) {
+        $Listed["$($P.Name)".ToLowerInvariant()] = $true
+        $K = "$($P.Name)".ToLowerInvariant()
+        $For = if ("$($P.Name)" -notmatch '^\\\\' -or $ForAll.ContainsKey($K)) { @() } elseif ($Owners[$K]) { @($Owners[$K].Who) } elseif ($Me) { @($Me) } else { @() }
+        $Port = "$($P.PortName)"
+        $Via = if ("$($P.Name)" -match '^\\\\') { 'Print server' }
+            elseif ($Port -match '^USB\d+') { 'USB' }
+            elseif ($Port -match '^WSD') { 'Network (found by Windows)' }
+            elseif ($Port -match '^(IP_)?\d{1,3}(\.\d{1,3}){3}' -or $Port -match '^(IP_|TCP)') { 'Network' }
+            elseif ($Port -match '^(PORTPROMPT:|FILE:|nul:?|SHRFAX:|XPS|PDF|Microsoft\.Office\.OneNote|.*OneNote)' -or "$($P.Name)" -match 'PDF|XPS|OneNote|Fax') { 'Saves a file' }
+            elseif ($Port -match '^(LPT|COM)\d') { "Cable ($($Port.TrimEnd(':')))" }
+            elseif ($Port -match '^BTH|Bluetooth') { 'Bluetooth' }
+            else { '' }
+        $State = if ($P.WorkOffline) { 'Set to work offline' } else { switch ([int]$P.PrinterStatus) { 3 { 'Ready' } 4 { 'Printing' } 5 { 'Warming up' } 6 { 'Stopped' } 7 { 'Offline' } default { 'Ready' } } }
+        [PSCustomObject]@{ Name = "$($P.Name)"; State = $State; Waiting = [int]$Waiting["$($P.Name)"]; Via = $Via; Driver = "$($P.DriverName)"; Port = $Port; Default = [bool]$P.Default
+            Shared = $(if ($P.Shared) { "$($P.ShareName)" } else { '' }); Location = "$($P.Location)".Trim(); For = $For }
+    })
+    foreach ($O in @($Owners.Values | Where-Object { -not $Listed.ContainsKey($_.Path.ToLowerInvariant()) } | Sort-Object { $_.Path })) {
+        $List += [PSCustomObject]@{ Name = $O.Path; State = 'Another account''s'; Waiting = 0; Via = 'Print server'; Driver = ''; Port = ''; Default = $false; Shared = ''; Location = ''; For = @($O.Who) }
+    }
+    function Format-PrinterFor($P) { if (-not @($P.For).Count) { 'Everyone' } else { (@($P.For) | ForEach-Object { ($_ -split '\\')[-1] }) -join ', ' } }
+    $Grid = @{ Noun = 'printers'; Sort = @{ Key = 'Name' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Printer'; Star = 1.6; Min = 160 }
+            @{ Key = 'State'; Title = 'Status'; Width = 116 }
+            @{ Key = 'Waiting'; Title = 'Waiting'; Kind = 'Number'; Width = 76; Down = $true; Tip = 'Sort by the documents waiting to print, most first' }
+            @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 104 }
+            @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 100 }
+            @{ Key = 'Driver'; Title = 'Driver'; Star = 1.2; Min = 90 })
+        Rows = @(foreach ($P in $List) {
+            $Row = @{ _Key = $P.Name; Name = $P.Name; State = $P.State; Waiting = $P.Waiting; Via = $P.Via; Driver = $P.Driver; For = (Format-PrinterFor $P); _NotNew = $true
+                _Tip = (@($P.Name, "For: $(if (@($P.For).Count) { (@($P.For) -join ', ') + ' (added by the account: other accounts do not have it)' } else { 'every account on this computer' })", $(if ($P.Port) { "Port: $($P.Port)" } else { 'Added by another account: Windows shows its state only to that account.' }), $(if ($P.Location) { "Location: $($P.Location)" }), $(if ($P.Shared) { "Shared as: $($P.Shared)" }), $(if ($P.Waiting) { "$($P.Waiting) document$(if ($P.Waiting -ne 1) { 's' }) waiting" })) | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($P.Default) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = 'The printer apps use unless another is picked.' } }
+                if ($P.State -in 'Offline', 'Set to work offline') { @{ Text = 'Offline'; Level = 'Warning'; Tip = $(if ($P.State -eq 'Offline') { 'Windows cannot reach it: check that it is on and connected (cable, Wi-Fi or network).' } else { 'Set to work offline, so documents wait instead of printing: open it in Settings > Bluetooth & devices > Printers & scanners and turn that off.' }) } }
+                if ($P.State -eq 'Stopped') { @{ Text = 'Stopped'; Level = 'Problem'; Tip = 'Paused or stopped: open its queue (Settings > Bluetooth & devices > Printers & scanners > Open print queue) and resume it.' } }
+            )
+            $Row
+        }) }
+    $Table = (@("Printer`tStatus`tWaiting`tConnection`tFor`tDriver`tPort`tDefault`tShared as`tLocation") + @($List | ForEach-Object { "$($_.Name)`t$($_.State)`t$($_.Waiting)`t$($_.Via)`t$(Format-PrinterFor $_)`t$($_.Driver)`t$($_.Port)`t$(if ($_.Default) { 'Yes' })`t$($_.Shared)`t$($_.Location)" })) -join "`r`n"
+    $Others = $List.Count - $Printers.Count
+    Add-Item 'Printers' "$($Printers.Count)$(if ($Default) { ", default: $($Default.Name)" })$(if ($Others) { "; $Others more for other accounts" })" $Level ($Detail -join ' ') -Fields $Fields -Table $Table -Grid $Grid
 }
 
 # ---------------------------------------------------------------------------
