@@ -101,7 +101,7 @@ $Window.Add_ContentRendered({
         Show-DetailView 'Timeline'; Wait-Ui 1
         Save-WindowPicture $Dw 'timeline'
         # Check a connection, filled with sample steps (nothing is checked), the tiles and Worth a look folded away.
-        Show-DetailView 'Details'; Wait-Ui 0.5
+        Show-DetailView 'Connection'; Wait-Ui 0.5
         $script:Det.AttentionFolded = $true; $script:Det.GlanceFolded = $true; Update-GlanceFold; Update-AttentionList
         $St = @(Find-Children $Dw ([System.Windows.Controls.Button]) | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Pipeline') })[0].Tag
         $St.TargetBox.Text = 'https://intranet.contoso.com/status'; $St.PortBox.Text = '443'
@@ -121,9 +121,7 @@ $Window.Add_ContentRendered({
         )
         foreach ($S in $Sample) { Add-EndpointStepRow $St $S }
         Complete-EndpointCheck $St @{ Done = $true }
-        Wait-Ui 0.6
-        Show-DetailSection $script:Det.Sections['Check a connection'].Parent
-        Wait-Ui 1
+        Wait-Ui 1.2
         Save-WindowPicture $Dw 'connection-check'
         $Dw.Close(); Wait-Ui 0.5
 

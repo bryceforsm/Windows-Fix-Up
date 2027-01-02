@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.21'
+$ScriptVersion = '2027.01.01.22'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -8120,13 +8120,6 @@ Invoke-Check 'Network ports' {
     Add-Item 'Network ports in use' $Value $Level $Detail -Fields $Fields -Action @{ Kind = $(if ($Task) { 'WatchOff' } else { 'WatchOn' }) }
 }
 
-# ---------------------------------------------------------------------------
-# Check a connection: one row, and the window gives it a panel of its own (New-EndpointPanel) where a server, address
-# or web address and a port are typed and checked step by step. On this computer only.
-Start-Section 'Check a connection'
-Invoke-Check 'Check a connection' {
-    Add-Item 'Check a server' '' 'Info' '' -Probe @{ Kind = 'Endpoint' }
-}
 
 # ---------------------------------------------------------------------------
 Start-Section 'Security'
@@ -9927,7 +9920,7 @@ function Show-SystemDetails {
           <TextBlock x:Name="GlanceFold" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"><Run x:Name="GlanceFoldGlyph" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" BaselineAlignment="Center"/><Run Text=" "/><Hyperlink x:Name="GlanceFoldLink" Foreground="#0067C0"><Run x:Name="GlanceFoldText"/></Hyperlink></TextBlock>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <!-- Details (by section) or Timeline (the last 14 days, by day): see Show-DetailView. -->
+            <!-- Details (by section), Timeline (the last 14 days, by day) or Check a connection: see Show-DetailView. -->
             <Border Margin="18,0,0,0" Background="#F1F2F4" CornerRadius="8" Padding="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="ViewDetails" GroupName="DetailView" IsChecked="True" Style="{StaticResource ViewTab}" ToolTip="Everything about the computer, by section">
@@ -9936,6 +9929,9 @@ function Show-SystemDetails {
                 <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, devices, problems, restarts, sign-ins and locks, the network, and checks and repairs">
                   <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
                   </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="ViewConnection" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="Check whether this computer can reach a server, an address or a web address, and what blocks it: ready right away, while the details load">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
               </StackPanel>
             </Border>
@@ -10006,6 +10002,10 @@ function Show-SystemDetails {
         </ScrollViewer>
       </DockPanel>
     </Border>
+    <!-- Check a connection, in place of the sections (see New-EndpointPanel): made once, when the window opens. -->
+    <ScrollViewer x:Name="ConnectionScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+      <StackPanel x:Name="ConnectionHost" Margin="0,0,6,0"/>
+    </ScrollViewer>
     <!-- The buttons keep their width; the note takes what is left, and goes when that is too little (see DetailsFooter). -->
     <Grid x:Name="DetailsFooter" Grid.Row="2" Margin="0,14,0,0">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -10033,7 +10033,7 @@ function Show-SystemDetails {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
@@ -10041,6 +10041,9 @@ function Show-SystemDetails {
     $script:Det.View = 'Details'
     $script:Det.ViewDetails.Add_Checked({ Show-DetailView 'Details' })
     $script:Det.ViewTimeline.Add_Checked({ Show-DetailView 'Timeline' })
+    $script:Det.ViewConnection.Add_Checked({ Show-DetailView 'Connection' })
+    $script:Det.ConnectionScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
+    [void]$script:Det.ConnectionHost.Children.Add((New-EndpointPanel @{ Name = 'Check a connection'; Fields = @() } $null))
     $script:Det.TimelineScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     # The list of sections is wider by its scroll bar while it has one, so the names keep the room they have without it
     # (a name that fits on one line does not wrap because the scroll bar took some of its width). It only widens until
@@ -10105,7 +10108,7 @@ function Show-SystemDetails {
     $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
     Initialize-GlanceTiles
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
-    $Details.Add_Closed({ Stop-DetailCollection; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
+    $Details.Add_Closed({ Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
     # The collection starts once the window has drawn itself: starting it takes a moment, and the window would stay blank.
     $Details.Add_ContentRendered({ Start-DetailCollection })
     if ($DetailsOnly -and -not $Window.IsVisible) {
@@ -10728,7 +10731,6 @@ function Remove-DetailRow($Row) {
 function Stop-DetailCollection {
     Stop-DetailLive
     Stop-SwitchProbe
-    Stop-EndpointCheck
     Stop-RunningAction
     $script:Det.Poll.Stop()
     $Shells = @($script:Det.Shells)
@@ -10778,6 +10780,9 @@ function Start-DetailCollection {
     for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $script:Det.Order.ContainsKey($Names[$i])) { $script:Det.Order[$Names[$i]] = $i } }
     $script:Det.SectionRank = @{}
     $script:Det.Seq = 0
+    # Check a connection checks from this computer, so it is not offered for another one.
+    $script:Det.ViewConnection.Visibility = if ($Target) { 'Collapsed' } else { 'Visible' }
+    if ($Target -and $script:Det.View -eq 'Connection') { Show-DetailView 'Details' }
     if ($Target) {
         # One runspace here, which reads the other computer (see $RemoteDetailScript); it says Done or Failed.
         $script:Det.DetailsStatus.Text = "Connecting to $($Target.Name)..."
@@ -10793,6 +10798,7 @@ function Start-DetailCollection {
         $script:Det.Poll.Start()
         return
     }
+
     # The checks run side by side in a few workers: most of the time each one waits on Windows (WMI, the event logs),
     # so together they finish in a fraction of the time. Each worker goes down the list and takes the next check no
     # other worker has taken. Each row still goes where it would in check order.
@@ -10887,9 +10893,8 @@ function Receive-DetailItem {
         if ($Msg.Kind -eq 'Section') { if ($script:Det.Workers -eq 1) { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." } }
         elseif ($Msg.Kind -eq 'Item') {
             $Msg.Seq = ++$script:Det.Seq
-            # The row buttons would run on this computer, not on the one the row is about (and Check a connection is
-            # left out: it is all a panel that runs here).
-            if ($script:Det.Target) { if ("$($Msg.Probe.Kind)" -eq 'Endpoint') { continue }; $Msg.Probe = $null; $Msg.Action = $null }
+            # The row buttons would run on this computer, not on the one the row is about.
+            if ($script:Det.Target) { $Msg.Probe = $null; $Msg.Action = $null }
             [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg; Move-DetailRowToPlace $Msg; Update-GlanceFromItem $Msg; Update-SectionBadge $Msg.Section
             if ($script:Det.Workers -gt 1) { $script:Det.DetailsStatus.Text = "Collecting$Where... $($script:Det.Items.Count) details so far." }
         }
@@ -10982,7 +10987,7 @@ function New-DetailIcon([string]$Level) {
 $SectionGlyphs = @{
     'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor' = 0xE950; 'Memory' = 0xE964
     'Graphics and displays' = 0xE7F4
-    'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B; 'Check a connection' = 0xE703
+    'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
     'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
     'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
     'Windows 11 compatibility' = 0xE73E; 'Apps, Office and Search' = 0xE71D
@@ -12517,7 +12522,8 @@ function New-EndpointInput([int]$Glyph, [string]$Hint) {
     return @{ Frame = $Frame; Box = $Box; Dock = $Dock; Grid = $Grid }
 }
 
-# The panel of the "Check a connection" row: what to check and the port, a few to try, and the steps as they come.
+# The Check a connection tab: what to check and the port, a few to try, and the steps as they come. Its Tag is the
+# text box to type in (focused when the tab opens).
 function New-EndpointPanel($Item, $Row) {
     $Card = New-Object System.Windows.Controls.Border
     $Card.CornerRadius = New-Object System.Windows.CornerRadius 10
@@ -12526,10 +12532,22 @@ function New-EndpointPanel($Item, $Row) {
     $Card.Background = New-Brush '#FFFFFF'
     $Card.Padding = New-Object System.Windows.Thickness 16, 14, 16, 14
     $Card.Margin = New-Object System.Windows.Thickness 0, 2, 0, 2
-    $Card.MaxWidth = 900
-    $Card.HorizontalAlignment = 'Left'
+    $Card.Padding = New-Object System.Windows.Thickness 20, 16, 20, 18
+    $Card.Margin = New-Object System.Windows.Thickness 0
     $Stack = New-Object System.Windows.Controls.StackPanel
+    $Stack.MaxWidth = 980
+    $Stack.HorizontalAlignment = 'Left'
     $Card.Child = $Stack
+    $Heading = New-Object System.Windows.Controls.StackPanel
+    $Heading.Orientation = 'Horizontal'
+    $Heading.Margin = New-Object System.Windows.Thickness 0, 0, 0, 12
+    $HeadIcon = New-SectionIcon 'Check a connection' 16
+    $HeadIcon.Text = [string][char]0xE703
+    $HeadIcon.Margin = New-Object System.Windows.Thickness 0, 3, 10, 0
+    $HeadText = New-DetailText 'Check a connection' '#1F2328' 'SemiBold' 17
+    $HeadText.FontFamily = $Window.FindResource('HeadingFont')
+    [void]$Heading.Children.Add($HeadIcon); [void]$Heading.Children.Add($HeadText)
+    [void]$Stack.Children.Add($Heading)
 
     $Inputs = New-Object System.Windows.Controls.Grid
     $Wide = New-Object System.Windows.Controls.ColumnDefinition; $Wide.MinWidth = 240
@@ -12673,6 +12691,7 @@ function New-EndpointPanel($Item, $Row) {
     $TargetIn.Box.Tag.State = $State; $PortIn.Box.Tag.State = $State
     $Go.Tag = $State
     $Go.Add_Click({ Start-EndpointCheck $this.Tag })
+    $Card.Tag = $TargetIn.Box
     return $Card
 }
 
@@ -12948,7 +12967,7 @@ function Complete-EndpointCheck($State, $Result) {
     $Banner = New-EndpointBanner $V $Checked
     $State.Results.Children.Insert(0, $Banner)
     Show-EndpointFade $Banner
-    Set-TextBoxMenu $State.Results $State.Row.ContextMenu
+    if ($State.Row) { Set-TextBoxMenu $State.Results $State.Row.ContextMenu }
     # For the menu and the report: what was checked, what it came to, and each step.
     $Fields = @(
         @{ Label = 'Checked'; Value = $Checked }
@@ -13800,7 +13819,7 @@ function Add-DetailRow($Item) {
     if ($Item.Usage) { [void]$Right.Children.Add((New-UsageBar $Item.Usage $Item.Level)) }
     if ($Item.Map) { [void]$Right.Children.Add((New-DiskMap $Item.Map)) }
     if (@($Item.Fields).Count) { [void]$Right.Children.Add((New-FieldList $Item.Fields -Section)) }
-    if ($Item.Probe) { [void]$Right.Children.Add($(if ($Item.Probe.Kind -eq 'Endpoint') { New-EndpointPanel $Item $Row } else { New-SwitchProbePanel $Item $Row })) }
+    if ($Item.Probe) { [void]$Right.Children.Add((New-SwitchProbePanel $Item $Row)) }
     if ($Item.Detail) {
         $DetailText = New-SelectableText $Item.Detail '#6B7280' 12
         $DetailText.Margin = New-Object System.Windows.Thickness -2, 2, 0, 0 # the text box draws its text 2 px in
@@ -13832,7 +13851,6 @@ function Add-DetailRow($Item) {
     }
     [System.Windows.Controls.Grid]::SetColumn($NameBox, 1)
     [System.Windows.Controls.Grid]::SetColumn($Right, 2)
-    if ($Item.Probe.Kind -eq 'Endpoint') { $Icon.Visibility = 'Collapsed'; $NameBox.Visibility = 'Collapsed'; [System.Windows.Controls.Grid]::SetColumn($Right, 0); [System.Windows.Controls.Grid]::SetColumnSpan($Right, 3) } # (Check a connection: its panel across the row)
     foreach ($Element in $Icon, $NameBox, $Right) { [void]$Row.Children.Add($Element) }
     [void]$Stack.Children.Add($Row)
     if ("$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter }
@@ -14034,13 +14052,16 @@ function Show-DetailView([string]$View) {
     if ($D.View -eq $View) { return }
     $D.View = $View
     $Timeline = $View -eq 'Timeline'
-    if ($D.ViewTimeline.IsChecked -ne $Timeline) { $D.ViewTimeline.IsChecked = $Timeline }
-    if ($D.ViewDetails.IsChecked -eq $Timeline) { $D.ViewDetails.IsChecked = -not $Timeline }
-    $D.DetailsBody.Visibility = if ($Timeline) { 'Collapsed' } else { 'Visible' }
+    $Connection = $View -eq 'Connection'
+    foreach ($Tab in @(@($D.ViewDetails, 'Details'), @($D.ViewTimeline, 'Timeline'), @($D.ViewConnection, 'Connection'))) { if ($Tab[0].IsChecked -ne ($Tab[1] -eq $View)) { $Tab[0].IsChecked = $Tab[1] -eq $View } }
+    $D.DetailsBody.Visibility = if ($View -eq 'Details') { 'Visible' } else { 'Collapsed' }
     $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } else { 'Collapsed' }
+    $D.ConnectionScroll.Visibility = if ($Connection) { 'Visible' } else { 'Collapsed' }
+    $D.DetailsSearch.Visibility = if ($Connection) { 'Collapsed' } else { 'Visible' } # (nothing to find in it)
     $D.DetailsSearch.Tag = if ($Timeline) { 'Find in timeline' } else { 'Find in details' }
-    if ($Timeline) { Update-Timeline } else { Update-DetailFilter }
+    if ($Timeline) { Update-Timeline } elseif (-not $Connection) { Update-DetailFilter }
     $D.Window.UpdateLayout()
+    if ($Connection) { $Box = $D.ConnectionHost.Children[0].Tag; if ($Box) { [void]$Box.Focus() } }
 }
 
 
