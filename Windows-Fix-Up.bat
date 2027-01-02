@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.49'
+$ScriptVersion = '2027.01.02.1'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -16557,9 +16557,37 @@ function Get-DetailReport {
 # timeline entries go first, then the rows at the end.
 function Get-DetailAiBody([switch]$Hide, [switch]$Short, [int]$Limit = 9000) {
     $Lines = New-Object System.Collections.Generic.List[string]
+    # A table, a line a row under its headings, with its marks: all of a small one; the busiest 10 of a live one; of a
+    # long one only the rows with a mark or new in the last 30 days (installed programs added or updated, drivers
+    # that are old or not working), and how many more there are. The rest tells an assistant little for its size.
+    $AddGrid = { param($I)
+        $G = $I.Grid; $Cols = @($G.Columns)
+        $All = @(ConvertTo-GridRecords $G $Cols)
+        $Recs = @($All | Where-Object { -not $_.Data._Extra })
+        if ($G.Sort) {
+            $Key = "$($G.Sort.Key)"; $First = $Cols[0].Key
+            $Recs = @($Recs | Sort-Object @{ Expression = { $null -eq $_.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Sort[$Key] }; Descending = [bool]$G.Sort.Down }, @{ Expression = { $_.Sort[$First] }; Descending = $false })
+        }
+        $Live = $I.Name -in 'Programs running now', 'Connections now'
+        $Pick = @(if ($Recs.Count -le 15) { $Recs } elseif ($Live) { $Recs | Select-Object -First 10 } else { $Recs | Where-Object { $_.Badges -or $_.New } | Select-Object -First 40 })
+        $Marked = [bool]@($Recs | Where-Object { $_.Badges -or $_.New }).Count
+        $Lines.Add("        $((@($Cols | ForEach-Object { "$($_.Title)" }) + @(if ($Marked) { 'Marks' })) -join ' | ')")
+        foreach ($Rec in $Pick) {
+            $Values = @($Cols | ForEach-Object { (Get-GridCellText $_ $Rec) -replace '[\r\n\t|]+', ' ' })
+            $Marks = @(@($Rec.Badges | ForEach-Object { "$($_.Text)" }) + @(if ($Rec.New) { 'new' }))
+            $Lines.Add("        $(($Values + @(if ($Marked) { $Marks -join ', ' })) -join ' | ')")
+            # (what a row that needs a look runs, in full: a suspicious scheduled task's command)
+            if (@($Rec.Badges | Where-Object { "$($_.Level)" -in 'Warning', 'Problem' }).Count) { foreach ($C in @($Rec.Data._Copy | Where-Object { $_ -and $_.Row })) { $Lines.Add("          $($C.Row)") } }
+        }
+        $Rest = $Recs.Count - $Pick.Count
+        if ($Rest -gt 0) { $Lines.Add("        ($Rest more $(if ($Live) { 'using less' } elseif ($G.New) { 'without marks and not new in the last 30 days' } else { 'without marks' }), not listed)") }
+        $Extra = $All.Count - $Recs.Count
+        if ($Extra -gt 0 -and $G.Extra) { $Lines.Add("        (and $Extra more: $($G.Extra.Text), not listed)") }
+    }
     $AddItem = { param($I)
         $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)")
         if ($I.Tip) { $Lines.Add("        Program file: $($I.Tip -replace "`n", '; ')") }
+        if ($I.Grid -and @($I.Grid.Rows).Count) { & $AddGrid $I; if ($I.Detail) { $Lines.Add("        $($I.Detail)") }; return }
         foreach ($F in @($I.Fields)) {
             $Tip = if ($F.Tip) { " ($($F.Tip))" } else { '' }
             $Lines.Add($(if ($F.Label) { "        $($F.Label): $($F.Value)$Tip" } else { "        $($F.Value)$Tip" }))
@@ -16666,6 +16694,8 @@ function Hide-PrivateDetail([string]$Text) {
             '^User (.+)$' { & $Account $Matches[1] }
             '^Local groups$' { foreach ($F in @($I.Fields)) { & $Account $F.Value } } # (each member: see Invoke-Check 'Local groups')
         }
+        # Accounts in a table's columns: whose printer, extension or startup program, who failed to sign in.
+        if ($I.Grid) { foreach ($R in @($I.Grid.Rows)) { foreach ($K in 'For', 'Account', 'Member') { if ($R -is [hashtable] -and $R[$K] -and "$($R[$K])" -notmatch '^\(') { & $Account "$($R[$K])" } } } }
         foreach ($F in @($I.Fields)) {
             switch -Regex ($F.Label) {
                 '^Computer name$' { & $Add 'PC' $F.Value }
