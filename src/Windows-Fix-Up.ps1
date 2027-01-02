@@ -90,7 +90,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.22'
+$ScriptVersion = '2027.01.01.23'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -120,41 +120,234 @@ function Start-FixUpQuick([string]$Script) {
     }
 }
 
-# The icon for the title bar and taskbar (instead of PowerShell's): a glyph on a rounded gradient square, drawn
-# here so no image file is needed. The glyph is centered by its outline, so it sits exactly in the middle.
-function New-AppIcon {
-    param(
-        [string]$Glyph = [string][char]0xE90F,
-        [string]$FontName = 'Segoe MDL2 Assets',
-        [string[]]$Colors = @('#0B3A82', '#0067C0', '#1A9BE8')
-    )
-    try {
-        $Size = 64
-        $Background = New-Object System.Windows.Media.LinearGradientBrush
-        $Background.StartPoint = New-Object System.Windows.Point 0, 0
-        $Background.EndPoint = New-Object System.Windows.Point 1, 1
-        for ($i = 0; $i -lt $Colors.Count; $i++) {
-            $Background.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($Colors[$i])), ($i / [Math]::Max(1, $Colors.Count - 1))))
+# --- The app icon ---
+# The Windows logo behind a gold wrench, on a rounded blue tile: in the title bar, the taskbar and the header. It is
+# drawn here, so no image file is needed, as one drawing in a 64 x 64 box that scales to any size and screen.
+function Get-AppIconDrawing {
+    if ($script:AppIconDrawing) { return $script:AppIconDrawing }
+    $Color = { param([string]$Hex) [System.Windows.Media.ColorConverter]::ConvertFromString($Hex) }
+    $Fill = { param([string]$Hex) New-Object System.Windows.Media.SolidColorBrush (& $Color $Hex) }
+    $Blend = {
+        param([string[]]$Colors, [double]$X2 = 1, [double]$Y2 = 1)
+        $Brush = New-Object System.Windows.Media.LinearGradientBrush
+        $Brush.StartPoint = New-Object System.Windows.Point 0, 0
+        $Brush.EndPoint = New-Object System.Windows.Point $X2, $Y2
+        for ($i = 0; $i -lt $Colors.Count; $i++) { $Brush.GradientStops.Add((New-Object System.Windows.Media.GradientStop (& $Color $Colors[$i]), ($i / [Math]::Max(1, $Colors.Count - 1)))) }
+        $Brush
+    }
+    $Group = New-Object System.Windows.Media.DrawingGroup
+    $Dc = $Group.Open()
+    # The tile: a deep blue gradient, a soft light from the top left, and a thin bright edge.
+    $Box = New-Object System.Windows.Rect 0, 0, 64, 64
+    $Dc.DrawRoundedRectangle((& $Blend '#0A2F6E', '#0063B8', '#1A9BE8'), $null, $Box, 14, 14)
+    $Glow = New-Object System.Windows.Media.RadialGradientBrush
+    $Glow.GradientOrigin = New-Object System.Windows.Point 0.2, 0.1
+    $Glow.Center = New-Object System.Windows.Point 0.25, 0.15
+    $Glow.RadiusX = 0.9; $Glow.RadiusY = 0.9
+    $Glow.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.Color]::FromArgb(70, 255, 255, 255)), 0))
+    $Glow.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.Color]::FromArgb(0, 255, 255, 255)), 1))
+    $Dc.DrawRoundedRectangle($Glow, $null, $Box, 14, 14)
+    $Dc.DrawRoundedRectangle($null, (New-Object System.Windows.Media.Pen (& $Blend '#66FFFFFF', '#10FFFFFF' 0 1), 1), (New-Object System.Windows.Rect 0.5, 0.5, 63, 63), 13.5, 13.5)
+    # The Windows logo: four panes in the middle.
+    $Pane = 17; $Gap = 3; $Start = 13.5
+    $PaneFill = & $Blend '#FFFFFF', '#CFE6FA' 0 1
+    foreach ($Row in 0, 1) {
+        foreach ($Col in 0, 1) {
+            $Dc.DrawRoundedRectangle($PaneFill, $null, (New-Object System.Windows.Rect ($Start + $Col * ($Pane + $Gap)), ($Start + $Row * ($Pane + $Gap)), $Pane, $Pane), 2.5, 2.5)
         }
-        $Text = New-Object System.Windows.Media.FormattedText ($Glyph, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
-            (New-Object System.Windows.Media.Typeface $FontName), 38, [System.Windows.Media.Brushes]::White, 1.0)
-        $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
-        $Bounds = $Shape.Bounds
-        $Shape.Transform = New-Object System.Windows.Media.TranslateTransform ((($Size - $Bounds.Width) / 2) - $Bounds.X), ((($Size - $Bounds.Height) / 2) - $Bounds.Y)
+    }
+    # The wrench: a handle, a round head with an open jaw, and a hole at the end, turned to point up and to the right.
+    # A ring of the tile's blue cuts it out of the panes, and a soft shadow lifts it.
+    $Union = [System.Windows.Media.GeometryCombineMode]::Union
+    $Cut = [System.Windows.Media.GeometryCombineMode]::Exclude
+    $Shape = [System.Windows.Media.Geometry]::Combine((New-Object System.Windows.Media.RectangleGeometry (New-Object System.Windows.Rect -21, -4.6, 32, 9.2), 4.6, 4.6),
+        (New-Object System.Windows.Media.EllipseGeometry (New-Object System.Windows.Point 13, 0), 10.5, 10.5), $Union, $null)
+    $Jaw = [System.Windows.Media.Geometry]::Combine((New-Object System.Windows.Media.RectangleGeometry (New-Object System.Windows.Rect 14, -4.3, 12, 8.6)),
+        (New-Object System.Windows.Media.EllipseGeometry (New-Object System.Windows.Point 14, 0), 4.3, 4.3), $Union, $null)
+    $Shape = [System.Windows.Media.Geometry]::Combine($Shape, $Jaw, $Cut, $null)
+    $Shape = [System.Windows.Media.Geometry]::Combine($Shape, (New-Object System.Windows.Media.EllipseGeometry (New-Object System.Windows.Point -16.2, 0), 2, 2), $Cut, $null)
+    $Turn = New-Object System.Windows.Media.TransformGroup
+    $Turn.Children.Add((New-Object System.Windows.Media.RotateTransform -45))
+    $Turn.Children.Add((New-Object System.Windows.Media.TranslateTransform 33.5, 33.5))
+    $Shape.Transform = $Turn
+    $Wrench = $Shape.GetFlattenedPathGeometry()
+    $Shadow = $Wrench.Clone()
+    $Shadow.Transform = New-Object System.Windows.Media.TranslateTransform 1.2, 1.8
+    $Ring = New-Object System.Windows.Media.Pen (& $Fill '#0A4C98'), 5
+    $Ring.LineJoin = 'Round'
+    $Dc.DrawGeometry($null, $Ring, $Wrench)
+    $Dc.DrawGeometry((New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(90, 0, 20, 60))), $null, $Shadow)
+    $Dc.DrawGeometry((& $Blend '#FFE69A', '#FFC83D', '#F59E0B'), (New-Object System.Windows.Media.Pen (& $Fill '#C2610C'), 0.7), $Wrench)
+    # A small four-point sparkle above the wrench's head.
+    $Star = [System.Windows.Media.Geometry]::Parse('M 0,-5 C 0.6,-1.2 1.2,-0.6 5,0 C 1.2,0.6 0.6,1.2 0,5 C -0.6,1.2 -1.2,0.6 -5,0 C -1.2,-0.6 -0.6,-1.2 0,-5 Z').Clone()
+    $Star.Transform = New-Object System.Windows.Media.TranslateTransform 52.5, 11.5
+    $Dc.DrawGeometry((& $Fill '#FFF4C7'), $null, $Star)
+    $Dc.Close()
+    $Group.Freeze()
+    $script:AppIconDrawing = $Group
+    return $Group
+}
+
+# The icon as a picture for a window's title bar and taskbar button (instead of PowerShell's), drawn at 128 px so it
+# stays sharp on large and high-DPI taskbars. $null if it cannot be drawn: the default icon stays.
+function New-AppIcon {
+    try {
+        $Size = 128
         $Visual = New-Object System.Windows.Media.DrawingVisual
         $Context = $Visual.RenderOpen()
-        $Context.DrawRoundedRectangle($Background, $null, (New-Object System.Windows.Rect 0, 0, $Size, $Size), 14, 14)
-        $Context.DrawGeometry([System.Windows.Media.Brushes]::White, $null, $Shape)
+        $Context.PushTransform((New-Object System.Windows.Media.ScaleTransform ($Size / 64), ($Size / 64)))
+        $Context.DrawDrawing((Get-AppIconDrawing))
+        $Context.Pop()
         $Context.Close()
         $Bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
         $Bitmap.Render($Visual)
         $Bitmap.Freeze()
         return $Bitmap
     } catch {
-        return $null # Keep the default icon rather than fail
+        return $null
     }
 }
 
+# The icon as a picture that scales without blurring, for the header.
+function Get-AppIconImage {
+    try {
+        $Image = New-Object System.Windows.Media.DrawingImage (Get-AppIconDrawing)
+        $Image.Freeze()
+        return $Image
+    } catch {
+        return $null
+    }
+}
+
+# --- Glyphs beside words ---
+# Segoe MDL2 Assets draws a glyph in the middle of a box as tall as its size, but the words beside it sit lower in
+# theirs: in Segoe UI the middle of the capitals is about 0.9 px below the middle of a 14 px line, in Bahnschrift
+# 0.85 px above it, and a few glyphs are not in the middle of their box at all. So a margin picked by eye is right at
+# one size and wrong at the next. Instead, once a glyph is laid out, it is moved (a render transform, so nothing
+# else moves) until the middle of its outline is level with the middle of the capitals of the words beside it (their
+# first line, when they wrap), rounded to whole screen pixels so it stays sharp. A glyph with no words beside it (in
+# a badge or an icon button) is centered by its outline instead. This works for every window: a class handler sees
+# each TextBlock as it is laid out, and it does it again when the glyph changes, is shown again or its row changes size.
+$GlyphFont = 'Segoe MDL2 Assets'
+$GlyphOutlines = @{}
+$CapMiddles = @{}
+function Register-GlyphAlignment {
+    if ($script:GlyphAlignmentOn) { return }
+    try {
+        $script:GlyphSeen = New-Object 'System.Runtime.CompilerServices.ConditionalWeakTable[object,object]'
+        $script:GlyphTextChanged = [EventHandler] { param($S, $E) Set-GlyphPlace $S }
+        # Shown again (a folded list opened, a tab chosen): once it is laid out.
+        $script:GlyphShown = [System.Windows.DependencyPropertyChangedEventHandler] {
+            param($S, $E)
+            if ($S.IsVisible) { [void]$S.Dispatcher.BeginInvoke([Action[object]] { param($G) Set-GlyphPlace $G }, [System.Windows.Threading.DispatcherPriority]::Loaded, $S) }
+        }
+        $script:GlyphRowResized = [System.Windows.SizeChangedEventHandler] {
+            param($S, $E)
+            foreach ($Kid in $S.Children) { if ($Kid -is [System.Windows.Controls.TextBlock] -and $Kid.FontFamily.Source -eq $GlyphFont) { Set-GlyphPlace $Kid } }
+        }
+        # (Size changed, not Loaded: WPF raises Loaded only on elements with a handler of their own, so a class handler never
+        # sees it. Every element's size changes from nothing when it is first laid out.)
+        [System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.TextBlock], [System.Windows.FrameworkElement]::SizeChangedEvent,
+            [System.Windows.SizeChangedEventHandler] { param($S, $E) if ($S.FontFamily.Source -eq $GlyphFont) { Set-GlyphPlace $S } })
+        $script:GlyphAlignmentOn = $true
+    } catch { }
+}
+
+# Where a glyph's outline is in its box, at a size (cached: the same few glyphs come again and again).
+function Get-GlyphOutline([string]$Text, [double]$Size) {
+    $Key = "$Text/$Size"
+    if (-not $GlyphOutlines.ContainsKey($Key)) {
+        $Shape = (New-Object System.Windows.Media.FormattedText ($Text, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
+            (New-Object System.Windows.Media.Typeface $GlyphFont), $Size, [System.Windows.Media.Brushes]::Black, 1.0)).BuildGeometry((New-Object System.Windows.Point 0, 0))
+        $GlyphOutlines[$Key] = $Shape.Bounds
+    }
+    $GlyphOutlines[$Key]
+}
+
+# How far below the top of a TextBlock the middle of its capitals is, on its first line.
+function Get-CapMiddle([System.Windows.Controls.TextBlock]$Words) {
+    $Key = "$($Words.FontFamily.Source)/$($Words.FontSize)/$($Words.FontWeight)/$($Words.FontStyle)"
+    if (-not $CapMiddles.ContainsKey($Key)) {
+        $Face = New-Object System.Windows.Media.Typeface $Words.FontFamily, $Words.FontStyle, $Words.FontWeight, $Words.FontStretch
+        $Cap = (New-Object System.Windows.Media.FormattedText ('H', [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
+            $Face, $Words.FontSize, [System.Windows.Media.Brushes]::Black, 1.0)).BuildGeometry((New-Object System.Windows.Point 0, 0)).Bounds
+        $CapMiddles[$Key] = $Cap.Top + $Cap.Height / 2
+    }
+    $CapMiddles[$Key] + $Words.Padding.Top
+}
+
+# The words in an element (itself, or a few levels inside it, as in a button or a hyperlink's line), or $null.
+function Find-GlyphWords($Element, [int]$Depth = 0) {
+    if ($Element -is [System.Windows.Controls.TextBlock]) {
+        if ($Element.FontFamily.Source -ne $GlyphFont -and $Element.IsVisible -and $Element.ActualHeight -gt 0 -and "$($Element.Text)".Trim()) { return $Element }
+        return $null
+    }
+    if ($Depth -ge 4 -or $Element -isnot [System.Windows.Media.Visual]) { return $null }
+    if ($Element -is [System.Windows.UIElement] -and -not $Element.IsVisible) { return $null }
+    for ($i = 0; $i -lt [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Element); $i++) {
+        $Found = Find-GlyphWords ([System.Windows.Media.VisualTreeHelper]::GetChild($Element, $i)) ($Depth + 1)
+        if ($Found) { return $Found }
+    }
+    return $null
+}
+
+function Set-GlyphPlace($Glyph) {
+    try {
+        $Row = [System.Windows.Media.VisualTreeHelper]::GetParent($Glyph)
+        $Seen = $null
+        if (-not $script:GlyphSeen.TryGetValue($Glyph, [ref]$Seen)) {
+            $script:GlyphSeen.Add($Glyph, $true)
+            [System.ComponentModel.DependencyPropertyDescriptor]::FromProperty([System.Windows.Controls.TextBlock]::TextProperty, [System.Windows.Controls.TextBlock]).AddValueChanged($Glyph, $script:GlyphTextChanged)
+            $Glyph.add_IsVisibleChanged($script:GlyphShown)
+            if ($Row -is [System.Windows.Controls.Panel] -and -not $script:GlyphSeen.TryGetValue($Row, [ref]$Seen)) {
+                $script:GlyphSeen.Add($Row, $true)
+                $Row.AddHandler([System.Windows.FrameworkElement]::SizeChangedEvent, $script:GlyphRowResized)
+            }
+        }
+        if (-not $Glyph.IsVisible -or -not "$($Glyph.Text)" -or $Glyph.ActualHeight -le 0) { return }
+        $Move = $Glyph.RenderTransform
+        if ($Move -isnot [System.Windows.Media.TranslateTransform] -or $Move.IsFrozen) {
+            if ($Move -and -not $Move.Value.IsIdentity) { return } # Someone else's (a spin, a fade): leave it
+            $Move = New-Object System.Windows.Media.TranslateTransform
+            $Glyph.RenderTransform = $Move
+        }
+        $Outline = Get-GlyphOutline $Glyph.Text $Glyph.FontSize
+        if ($Outline.IsEmpty) { return }
+        $Scale = 1.0
+        $Source = [System.Windows.PresentationSource]::FromVisual($Glyph)
+        if ($Source -and $Source.CompositionTarget) { $Scale = $Source.CompositionTarget.TransformToDevice.M22 }
+        $OutlineMiddle = $Glyph.Padding.Top + $Outline.Top + $Outline.Height / 2
+        $X = 0.0; $Y = 0.0
+
+        # The words beside it: in the same row, side by side with it and level with some of it.
+        $Words = $null
+        if ($Row -is [System.Windows.Controls.Panel]) {
+            $Kids = @($Row.Children)
+            $At = [array]::IndexOf($Kids, $Glyph)
+            $Here = $Glyph.TranslatePoint((New-Object System.Windows.Point (-$Move.X), (-$Move.Y)), $Row)
+            for ($Step = 1; $Step -lt $Kids.Count -and -not $Words; $Step++) {
+                foreach ($Index in ($At + $Step), ($At - $Step)) {
+                    if ($Index -lt 0 -or $Index -ge $Kids.Count -or $Words) { continue }
+                    $Found = Find-GlyphWords $Kids[$Index]
+                    if (-not $Found) { continue }
+                    $There = $Found.TranslatePoint((New-Object System.Windows.Point 0, 0), $Row)
+                    $Beside = ($There.X -ge $Here.X + $Glyph.ActualWidth - 0.5) -or ($There.X + $Found.ActualWidth -le $Here.X + 0.5)
+                    $Level = ($There.Y -lt $Here.Y + $Glyph.ActualHeight) -and ($There.Y + $Found.ActualHeight -gt $Here.Y)
+                    if ($Beside -and $Level) { $Words = $Found; $WordsTop = $There.Y }
+                }
+            }
+        }
+        if ($Words) {
+            $Y = ($WordsTop + (Get-CapMiddle $Words)) - ($Here.Y + $OutlineMiddle)
+        } else {
+            # On its own: its outline in the middle of its box, on each side it is centered on.
+            if ($Glyph.VerticalAlignment -eq 'Center') { $Y = $Glyph.ActualHeight / 2 - $OutlineMiddle }
+            if ($Glyph.HorizontalAlignment -eq 'Center' -and [double]::IsNaN($Glyph.Width)) { $X = $Glyph.ActualWidth / 2 - ($Glyph.Padding.Left + $Outline.Left + $Outline.Width / 2) }
+        }
+        $Move.X = [Math]::Round($X * $Scale) / $Scale
+        $Move.Y = [Math]::Round($Y * $Scale) / $Scale
+    } catch { }
+}
 # --- Asking for administrator rights, explained ---
 # A small window says why Windows Fix-Up needs administrator rights and what Windows will ask, and waits for
 # Continue before Windows shows its permission prompt. The prompt names PowerShell, not Windows Fix-Up, so the
@@ -195,9 +388,8 @@ function Request-Elevation([scriptblock]$Relaunch) {
     </Border.Effect>
     <DockPanel>
       <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#ACCENT" VerticalAlignment="Top" Margin="0,2,16,0">
-        <!-- The font draws the shield 0.75 px left of the middle of its box; the margin centers it. -->
         <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="White"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1.5,0,0,0"/>
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
       <StackPanel>
         <TextBlock x:Name="PermTitle" FontFamily="Bahnschrift, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
@@ -232,6 +424,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $Colors = [ordered]@{ FFFFFF = @('FFFFFF', '26292E'); D0D7DE = @('D0D7DE', '42474E'); C9CED6 = @('C9CED6', '4A4F57'); '1F2328' = @('1F2328', 'E6E8EB')
         '3D444D' = @('3D444D', 'C5CAD1'); '0067C0' = @('0067C0', '5AAEF0'); E5E7EB = @('E5E7EB', '3A3E45'); ACCENT = @('0067C0', '2A7BC6') }
     foreach ($Key in $Colors.Keys) { $PermissionXaml = $PermissionXaml.Replace("`"#$Key`"", "`"#$($Colors[$Key][[int]$Dark])`"") }
+    Register-GlyphAlignment
     $Perm = [Windows.Markup.XamlReader]::Parse($PermissionXaml)
     $Perm.Icon = New-AppIcon
     $El = @{}
@@ -274,7 +467,6 @@ function Request-Elevation([scriptblock]$Relaunch) {
             while ($Inner.InnerException) { $Inner = $Inner.InnerException }
             $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
             $El.PermIcon.Text = [string][char]0xE7BA # Warning
-            $El.PermIcon.Margin = New-Object System.Windows.Thickness 1.5, 1, 0, 0 # drawn 0.75 px left and 0.5 px high
             $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
             if ($Declined) {
                 $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
@@ -1501,6 +1693,7 @@ $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 # --- Load WPF. If a PowerShell 7 install cannot, fall back to Windows PowerShell 5.1 ---
 try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+    Register-GlyphAlignment
 } catch {
     if ($IsCore -and $PSCommandPath -and (Test-Path -LiteralPath $WinPowerShellExe)) {
         try { [void](Start-Relaunch -Exe $WinPowerShellExe -Elevate:(-not $IsAdmin) -ForceWindowsPowerShell) } catch { }
@@ -2604,9 +2797,10 @@ if (-not $Options) {
         <!-- Falling snow in December (see the holiday touch below); behind the text, never in the way of clicks -->
         <Canvas x:Name="HeaderSnow" Margin="-24,-18" ClipToBounds="True" IsHitTestVisible="False" Visibility="Collapsed"/>
         <DockPanel>
-          <Border x:Name="HeaderIconBox" DockPanel.Dock="Left" Width="52" Height="52" CornerRadius="12" Background="#26FFFFFF" Margin="0,0,16,0">
-            <TextBlock x:Name="HeaderIcon" Text="&#xE90F;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="White"
-                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <Border x:Name="HeaderIconBox" DockPanel.Dock="Left" Width="52" Height="52" Margin="0,0,16,0">
+            <Image x:Name="HeaderIcon" Stretch="Uniform">
+              <Image.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.35" Color="#001A40"/></Image.Effect>
+            </Image>
           </Border>
           <!-- The version, GitHub link and engine badge share the title's line, so the subtitle below gets the full width. -->
           <Grid VerticalAlignment="Center">
@@ -2648,19 +2842,29 @@ if (-not $Options) {
             <Border DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="11" Background="#E8F1FB" Margin="0,0,14,0" VerticalAlignment="Center">
               <TextBlock x:Name="ComputerIcon" Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
-            <TextBlock DockPanel.Dock="Right" Margin="16,3,0,0" VerticalAlignment="Top"><Run FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Foreground="#0067C0" BaselineAlignment="Center"/><Run Text=" "/><Hyperlink x:Name="TargetButton" Foreground="#0067C0"
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,3,0,0" VerticalAlignment="Top">
+              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Foreground="#0067C0" VerticalAlignment="Center" Margin="0,0,6,0"/>
+              <TextBlock VerticalAlignment="Center"><Hyperlink x:Name="TargetButton" Foreground="#0067C0"
                        ToolTip="Repair another computer on your network, over PowerShell remoting">Other computer...</Hyperlink></TextBlock>
+            </StackPanel>
             <StackPanel VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
                 <TextBlock x:Name="SystemInfo" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 <Border x:Name="RemoteBadge" Visibility="Collapsed" Background="#E8F1FB" CornerRadius="10" Padding="9,2" Margin="10,1,0,0" VerticalAlignment="Center">
-                  <TextBlock Foreground="#0067C0" FontSize="12" FontWeight="SemiBold"><Run FontFamily="Segoe MDL2 Assets" Text="&#xE968;" BaselineAlignment="Center"/><Run Text="  Over the network"/></TextBlock>
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE968;" Foreground="#0067C0" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock Foreground="#0067C0" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Text="Over the network"/>
+                  </StackPanel>
                 </Border>
               </StackPanel>
               <WrapPanel Margin="0,3,0,0">
-                <TextBlock Foreground="#4B5563" Margin="0,0,20,0" VerticalAlignment="Center"><Run FontFamily="Segoe MDL2 Assets" Text="&#xE770;" BaselineAlignment="Center"/><Run Text="  "/><Run x:Name="OsText"/></TextBlock>
+                <StackPanel Orientation="Horizontal" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE770;" Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                  <TextBlock Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="OsText"/></TextBlock>
+                </StackPanel>
                 <StackPanel x:Name="DrivePanel" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
-                  <TextBlock Foreground="#4B5563" VerticalAlignment="Center"><Run FontFamily="Segoe MDL2 Assets" Text="&#xEDA2;" BaselineAlignment="Center"/><Run Text="  "/><Run x:Name="DriveText"/></TextBlock>
+                  <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEDA2;" Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                  <TextBlock Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="DriveText"/></TextBlock>
                   <ProgressBar x:Name="DriveBar" Width="96" Height="6" Margin="10,1,0,0" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" VerticalAlignment="Center"/>
                 </StackPanel>
               </WrapPanel>
@@ -2674,11 +2878,11 @@ if (-not $Options) {
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
               <Button x:Name="HistoryButton" Padding="12,5" MinWidth="0" Visibility="Collapsed"
-                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Previous runs" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Previous runs" VerticalAlignment="Center"/></StackPanel></Button>
               <Button x:Name="PickStepsButton" Padding="12,5" MinWidth="0"
-                      ToolTip="Run one step, or a few, instead of the whole repair"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE762;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Choose steps" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="Run one step, or a few, instead of the whole repair"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE762;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Choose steps" VerticalAlignment="Center"/></StackPanel></Button>
               <Button x:Name="DetailsButton" Padding="12,5" MinWidth="0"
-                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="System details" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="System details" VerticalAlignment="Center"/></StackPanel></Button>
             </StackPanel>
             <TextBlock TextWrapping="Wrap" Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
           </DockPanel>
@@ -2793,9 +2997,9 @@ if (-not $Options) {
     <!-- Footer -->
     <DockPanel Grid.Row="2" Margin="18,14,18,16" LastChildFill="False">
       <StackPanel x:Name="SetupButtons" DockPanel.Dock="Left" Orientation="Horizontal">
-        <Button x:Name="RecommendedButton" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE734;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Recommended" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="SelectAllButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B3;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Select all" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="ClearButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE894;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Clear" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="RecommendedButton" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE734;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Recommended" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="SelectAllButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B3;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Select all" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="ClearButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE894;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Clear" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
       <Button x:Name="OpenLogButton" DockPanel.Dock="Left" Content="Open log file" Margin="0" Visibility="Collapsed"/>
       <Button x:Name="RunDetailsButton" DockPanel.Dock="Left" Content="System details" Visibility="Collapsed"/>
@@ -2805,7 +3009,7 @@ if (-not $Options) {
         <Button x:Name="CancelRestartButton" Content="Cancel restart" Visibility="Collapsed"/>
         <Button x:Name="CloseButton" Content="Close" Visibility="Collapsed"/>
         <Button x:Name="RestartNowButton" Content="Restart now" Style="{StaticResource Primary}" Visibility="Collapsed"/>
-        <Button x:Name="StartButton" Style="{StaticResource Primary}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,10,0" VerticalAlignment="Center"/><TextBlock x:Name="StartText" Text="Start Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="StartButton" Style="{StaticResource Primary}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,10,0" VerticalAlignment="Center"/><TextBlock x:Name="StartText" Text="Start Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
     </DockPanel>
   </Grid>
@@ -2819,6 +3023,7 @@ foreach ($Node in $Xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $ElementName = $Node.Attributes | Where-Object { $_.LocalName -eq 'Name' } | Select-Object -ExpandProperty Value -First 1
     $Ui[$ElementName] = $Window.FindName($ElementName)
 }
+$Ui.HeaderIcon.Source = Get-AppIconImage
 
 # --- Small screens ---
 # When the window is short, the header gets slimmer. Shorter still, the setup page scrolls as a whole, with the list of
@@ -2841,7 +3046,6 @@ function Update-WindowDensity {
     $Ui.HeaderSnow.Margin = if ($Short) { New-Object System.Windows.Thickness -20, -10, -20, -10 } else { New-Object System.Windows.Thickness -24, -18, -24, -18 }
     $Ui.HeaderIconBox.Width = $(if ($Short) { 40 } else { 52 }); $Ui.HeaderIconBox.Height = $Ui.HeaderIconBox.Width
     $Ui.HeaderIconBox.Margin = New-Object System.Windows.Thickness 0, 0, $(if ($Short) { 12 } else { 16 }), 0
-    $Ui.HeaderIcon.FontSize = if ($Short) { 20 } else { 26 }
     $Ui.HeaderTitle.FontSize = if ($Short) { 21 } else { 26 }
     $Ui.HeaderSubtitle.Visibility = if ($Short) { 'Collapsed' } else { 'Visible' }
     $Ui.EngineBadgeBox.Visibility = if ($Narrow) { 'Collapsed' } else { 'Visible' }
@@ -3224,14 +3428,23 @@ foreach ($Group in $GroupOrder) {
             $CautionBlock.FontSize = 12
             $CautionBlock.TextWrapping = 'Wrap'
             $CautionBlock.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
-            $CautionGlyph = New-Object System.Windows.Documents.Run ([string][char]0xE7BA)
-            $CautionGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
-            $CautionGlyph.BaselineAlignment = 'Center'
-            [void]$CautionBlock.Inlines.Add($CautionGlyph)
-            $CautionRun = New-Object System.Windows.Documents.Run "  $($Opt.Caution)"
+            $CautionRun = New-Object System.Windows.Documents.Run "$($Opt.Caution)"
             [void]$CautionBlock.Inlines.Add($CautionRun)
             if ($Opt.Name -eq 'ScheduleMemoryTest') { $script:MemoryCautionRun = $CautionRun } # (see Update-OptionAvailability)
-            [void]$Text.Children.Add($CautionBlock)
+            $CautionLine = New-Object System.Windows.Controls.DockPanel
+            $CautionLine.Margin = $CautionBlock.Margin
+            $CautionBlock.Margin = New-Object System.Windows.Thickness 0
+            $CautionGlyph = New-Object System.Windows.Controls.TextBlock
+            $CautionGlyph.Text = [string][char]0xE7BA
+            $CautionGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+            $CautionGlyph.FontSize = 12
+            $CautionGlyph.Foreground = $CautionBlock.Foreground
+            $CautionGlyph.VerticalAlignment = 'Top'
+            $CautionGlyph.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0
+            [System.Windows.Controls.DockPanel]::SetDock($CautionGlyph, 'Left')
+            [void]$CautionLine.Children.Add($CautionGlyph)
+            [void]$CautionLine.Children.Add($CautionBlock)
+            [void]$Text.Children.Add($CautionLine)
         }
 
         $CheckBox = New-Object System.Windows.Controls.CheckBox
@@ -3258,7 +3471,7 @@ function Update-OptionAvailability {
     # shown before starting.
     $MemoryCaution = Get-MemoryTestCaution $(if ($Info) { [double]$Info.Memory } else { Get-InstalledMemory })
     foreach ($Cb in @($CheckBoxes | Where-Object { $_.Tag.Name -eq 'ScheduleMemoryTest' })) { $Cb.Tag.Caution = $MemoryCaution }
-    if ($script:MemoryCautionRun) { $script:MemoryCautionRun.Text = "  $MemoryCaution" }
+    if ($script:MemoryCautionRun) { $script:MemoryCautionRun.Text = "$MemoryCaution" }
     foreach ($Cb in $CheckBoxes) {
         $Cb.Tag.Available = Test-OptionFits $Cb.Tag.Name $Info
         if (-not $Cb.Tag.Available) { $Cb.IsChecked = $false }
@@ -3384,8 +3597,6 @@ function Show-StepList {
         $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
         $Icon.FontSize = 12
         $Icon.Width = 22
-        # 4 px down lines the icon up with the middle of the 13 px text beside it (measured).
-        $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
         $Icon.VerticalAlignment = 'Top'
         [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
         $Label = New-Object System.Windows.Controls.TextBlock
@@ -9293,7 +9504,7 @@ function Show-StepPicker {
         <TextBlock x:Name="PickIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
         <DockPanel Margin="0,12,0,0">
           <Button x:Name="PickSuggest" DockPanel.Dock="Left" Padding="12,5" MinWidth="0" VerticalAlignment="Top">
-            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock x:Name="PickSuggestText" Text="Suggest steps" VerticalAlignment="Center"/></StackPanel>
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock x:Name="PickSuggestText" Text="Suggest steps" VerticalAlignment="Center"/></StackPanel>
           </Button>
           <TextBlock x:Name="PickSuggestNote" Margin="14,0,0,0" TextWrapping="Wrap" Foreground="#4B5563" FontSize="12" VerticalAlignment="Center"/>
         </DockPanel>
@@ -9685,7 +9896,6 @@ function New-FindingRow([string]$Level, [string]$Text) {
     $Icon.Text = $SummaryLook[$Level].Glyph
     $Icon.Foreground = New-Brush $SummaryLook[$Level].Color
     $Icon.Width = 22
-    $Icon.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
     $Icon.VerticalAlignment = 'Top'
     [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
     $Body = New-Object System.Windows.Controls.StackPanel
@@ -9857,21 +10067,24 @@ function Show-SystemDetails {
           <TextBox x:Name="DetailsSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find in details" Width="240"
                    VerticalAlignment="Center" ToolTip="Shows only the rows that mention what you type: a name, a value or a section (Esc clears)"/>
           <!-- Folds the tiles away, or shows them again (kept in glance-folded.txt, see Switch-DetailFold). -->
-          <TextBlock x:Name="GlanceFold" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,16,0" FontSize="12"><Run x:Name="GlanceFoldGlyph" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" BaselineAlignment="Center"/><Run Text=" "/><Hyperlink x:Name="GlanceFoldLink" Foreground="#0067C0"><Run x:Name="GlanceFoldText"/></Hyperlink></TextBlock>
+          <StackPanel x:Name="GlanceFold" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
+            <TextBlock x:Name="GlanceFoldGlyph" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <TextBlock FontSize="12" VerticalAlignment="Center"><Hyperlink x:Name="GlanceFoldLink" Foreground="#0067C0"><Run x:Name="GlanceFoldText"/></Hyperlink></TextBlock>
+          </StackPanel>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
             <!-- Details (by section), Timeline (the last 14 days, by day) or Check a connection: see Show-DetailView. -->
             <Border Margin="18,0,0,0" Background="#F1F2F4" CornerRadius="8" Padding="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="ViewDetails" GroupName="DetailView" IsChecked="True" Style="{StaticResource ViewTab}" ToolTip="Everything about the computer, by section">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, devices, problems, restarts, sign-ins and locks, the network, and checks and repairs">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
                   </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="ViewConnection" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="Check whether this computer can reach a server, an address or a web address, and what blocks it: ready right away, while the details load">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,2,7,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel>
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
               </StackPanel>
             </Border>
@@ -9892,7 +10105,7 @@ function Show-SystemDetails {
             <StackPanel x:Name="AttentionHeader" Orientation="Horizontal" HorizontalAlignment="Left" Background="Transparent" Cursor="Hand" Focusable="True">
               <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
               <TextBlock x:Name="AttentionCount" Foreground="#6B7280" FontSize="12" Margin="10,1,0,0" VerticalAlignment="Center"/>
-              <TextBlock x:Name="AttentionChevron" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#6B7280" Margin="8,2,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="AttentionChevron" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#6B7280" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
           </DockPanel>
           <!-- Its own scroll area on a short window, so the sections below keep most of the room (Update-DetailTopFit). -->
@@ -9953,11 +10166,11 @@ function Show-SystemDetails {
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
       <StackPanel x:Name="DetailsButtons" Grid.Column="1" Orientation="Horizontal">
         <Button x:Name="DetailsConnect"
-                ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsCopy" IsEnabled="False" ToolTip="Copy the report, for an email or a message, or for an AI chat to ask what is wrong"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy" VerticalAlignment="Center"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="8,2,0,0" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,1,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
+                ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsCopy" IsEnabled="False" ToolTip="Copy the report, for an email or a message, or for an AI chat to ask what is wrong"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy" VerticalAlignment="Center"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="8,0,0,0" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
     </Grid>
   </Grid>
@@ -10262,7 +10475,7 @@ function Read-RemoteTarget($Owner, $Target, $Failure, [switch]$Local, [string]$H
       <Border x:Name="ConnectProblem" Visibility="Collapsed" Background="#F1F2F4" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0">
         <StackPanel>
           <DockPanel>
-            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#B42318" Margin="0,2,8,0"/>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#B42318" Margin="0,0,8,0"/>
             <TextBlock x:Name="ConnectProblemTitle" FontWeight="SemiBold" Foreground="#B42318" TextWrapping="Wrap"/>
           </DockPanel>
           <StackPanel x:Name="ConnectProblemBody"/>
@@ -10919,7 +11132,7 @@ function New-DetailIcon([string]$Level) {
     $I.FontSize = 13
     $I.Foreground = New-Brush $Look.Color
     $I.VerticalAlignment = 'Top'
-    $I.Margin = New-Object System.Windows.Thickness 0, 4, 8, 0 # lines up with the middle of the text beside it
+    $I.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
     return $I
 }
 
@@ -10985,7 +11198,8 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
     $Icon.Text = [string][char]$Glyph
     $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
     $Icon.FontSize = 12
-    $Icon.Margin = New-Object System.Windows.Thickness 0, 2, 6, 0
+    $Icon.VerticalAlignment = 'Center'
+    $Icon.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0
     [void]$Head.Children.Add($Icon)
     $Name = New-DetailText $Title '#6B7280' 'Normal' 12
     $Name.TextWrapping = 'NoWrap'; $Name.TextTrimming = 'CharacterEllipsis'
@@ -12538,7 +12752,7 @@ function New-EndpointPanel($Item, $Row) {
     $GoGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
     $GoGlyph.FontSize = 11
     $GoGlyph.VerticalAlignment = 'Center'
-    $GoGlyph.Margin = New-Object System.Windows.Thickness 0, 1, 8, 0
+    $GoGlyph.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
     $GoLabel = New-Object System.Windows.Controls.TextBlock
     $GoLabel.Text = 'Check'
     [void]$GoContent.Children.Add($GoGlyph); [void]$GoContent.Children.Add($GoLabel)
@@ -13314,7 +13528,7 @@ function Show-WingetResult($State, $Result) {
     $Glyph = New-Object System.Windows.Controls.TextBlock
     $Glyph.Text = [string][char]0xE8C8 # Copy
     $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
-    $Glyph.Margin = New-Object System.Windows.Thickness 0, 1, 8, 0
+    $Glyph.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
     $Glyph.VerticalAlignment = 'Center'
     $Label = New-Object System.Windows.Controls.TextBlock
     $Label.Text = 'Copy the command that updates them all'
