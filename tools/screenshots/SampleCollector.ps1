@@ -129,6 +129,25 @@ Add-Item 'Antivirus' 'Microsoft Defender Antivirus' 'OK' '' @((New-Field 'Defini
 Add-Item 'Firewall' 'On for all networks' 'OK'
 Add-Item 'Microsoft Defender' 'Real-time protection on, quick scan today' 'OK' '' @((New-Field 'Last quick scan' 'Today'), (New-Field 'Last full scan' '2026-11-02 (2 months ago)'), (New-Field 'Tamper protection' 'On'))
 Add-Item 'Windows Hello' 'Set up by MariaGarcia' 'Info' '' @((New-Field 'Face recognition' 'Available (a Windows Hello camera)'), (New-Field 'Fingerprint' 'Available'))
+$TaskAgo = { param($Days, $Hours) (Get-Date).Date.AddDays(-$Days).AddHours($Hours).ToString('yyyy-MM-dd HH:mm') }
+$TaskRows = @(
+    @{ Name = 'Contoso Updater Task'; Maker = 'Contoso Ltd.'; When = 'at sign-in, daily'; Ran = (& $TaskAgo 0 9.1); Result = 'OK'; _Key = '\Contoso Updater Task'; _Tip = "\Contoso Updater Task`nRuns: C:\Program Files\Contoso\Updater\ContosoUpdate.exe /check`nAs: MariaGarcia" }
+    @{ Name = 'OneDrive Reporting Task-S-1-5-21-1000'; Maker = 'Microsoft Corporation'; When = 'daily'; Ran = (& $TaskAgo 1 14.5); Result = 'OK'; _Key = '\OneDrive Reporting'; _Tip = "\OneDrive Reporting Task-S-1-5-21-1000`nAs: MariaGarcia" }
+    @{ Name = 'GoogleUpdaterTaskSystem'; Maker = 'Google LLC'; When = 'daily, at startup'; Ran = (& $TaskAgo 0 8.2); Result = 'OK'; _Key = '\GoogleUpdater'; _Tip = "\GoogleUpdaterTaskSystem`nAs: SYSTEM" }
+    @{ Name = 'SearchHelperUpdate'; Maker = ''; When = 'every hour'; Ran = (& $TaskAgo 0 10.0); Result = 'OK'; _Key = '\SearchHelperUpdate'; _Tip = "\SearchHelperUpdate`nRuns: wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs`nAs: MariaGarcia"
+       _Badge = @(@{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = 'It runs a script with wscript, as adware and malware do to come back after being removed.' },
+                  @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list.' }) }
+    @{ Name = 'PrinterHelper Daily'; Maker = 'Fabrikam'; When = 'daily'; Ran = (& $TaskAgo 0 3.0); Result = 'File not found'; _Key = '\PrinterHelper'; _Tip = "\PrinterHelper Daily`nRuns: C:\Program Files\Fabrikam\PrinterHelper\phdaily.exe"
+       _Badge = @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = 'Its program is gone: left behind by a program that was removed.' } }
+    @{ Name = 'Backup Reminder'; Maker = 'Contoso Ltd.'; When = 'weekly'; Ran = (& $TaskAgo 5 19.0); Result = 'Failed (code 1)'; _Key = '\Backup Reminder'; _Tip = "\Backup Reminder"
+       _Badge = @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = 'Its last run ended with an error.' } }
+    @{ Name = 'Old Toolbar Check'; Maker = 'Northwind'; When = 'at sign-in'; Ran = ''; Result = 'Not run yet'; _Key = '\Old Toolbar'; _Dim = $true; _Tip = "\Old Toolbar Check"
+       _Badge = @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
+    @{ Name = 'Scheduled Start'; Maker = 'Microsoft Corporation'; When = 'daily'; Ran = (& $TaskAgo 0 1.0); Result = 'OK'; _Key = '\Microsoft\Windows\WindowsUpdate\Scheduled Start'; _Extra = $true; _Tip = '\Microsoft\Windows\WindowsUpdate\Scheduled Start' }
+    @{ Name = 'ProactiveScan'; Maker = 'Microsoft Corporation'; When = 'when idle'; Ran = (& $TaskAgo 3 2.0); Result = 'OK'; _Key = '\Microsoft\Windows\Chkdsk\ProactiveScan'; _Extra = $true; _Tip = '\Microsoft\Windows\Chkdsk\ProactiveScan' })
+Add-Item 'Scheduled tasks' '1 looks suspicious (of 6 turned on)' 'Note' 'Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler. This computer is managed by an organization, whose IT may use tasks like these.' @($TaskRows | Where-Object { -not $_._Extra } | ForEach-Object { New-Field $_._Key "$($_.Maker), $($_.When)" }) -Grid @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
+    Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself.' }
+    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }, @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }, @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true }, @{ Key = 'Result'; Title = 'Result'; Width = 110 }); Rows = $TaskRows }
 $Reads = @{ Text = 'All sites'; Pill = 'can read every site'; Level = 'Info'; Tip = 'It may read and change every page you open.' }
 $ExtRows = @(
     @{ Name = 'Microsoft Editor'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'Edge Add-ons'; Added = (Get-Date).Date.AddDays(-140).ToString('yyyy-MM-dd'); Version = '1.0.52'; _Tip = 'ID: sample1'; _Badge = $Reads }

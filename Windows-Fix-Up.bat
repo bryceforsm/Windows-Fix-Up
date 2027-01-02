@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.47'
+$ScriptVersion = '2027.01.01.48'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -9419,50 +9419,122 @@ Invoke-Check 'Remote Desktop' {
         Add-Item 'Remote Desktop' "On$Set" 'Note' 'The accounts below can connect to this computer with Remote Desktop. That is fine when it is used on purpose; it should never be reachable from the internet directly (only through a VPN). If nobody needs it, turn it off in Settings > System > Remote Desktop.' $Fields
     }
 }
-# Scheduled tasks that look like adware or malware coming back: hidden or encoded PowerShell, script hosts running
-# scripts from outside Windows and Program Files, a DLL run from a user folder, or an unsigned program in a user or
-# temporary folder. Signed programs in user folders (OneDrive, Teams, many updaters) are normal and left out. Tasks
-# whose program no longer exists are leftovers of uninstalled programs: harmless, but listed.
+# Scheduled tasks, as a table (see New-DetailGrid): the tasks programs added, each with its maker, when it runs, when
+# it last ran and how that went; Windows' own tasks (in \Microsoft\) on request. Marks: tasks that look like adware or
+# malware coming back (hidden or encoded PowerShell, script hosts running scripts from outside Windows and Program
+# Files, a DLL run from a user folder, or an unsigned program in a user or temporary folder; signed programs in user
+# folders, such as OneDrive, Teams and many updaters, are normal), tasks whose program no longer exists (leftovers of
+# uninstalled programs: harmless, but they fail each time), tasks turned off, tasks whose last run failed, hidden tasks
+# and programs of unknown maker. Read through the Task Scheduler's COM object: much quicker than Get-ScheduledTask.
 Invoke-Check 'Scheduled tasks' {
     $Safe = '^(?i)(' + ((@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\\'
     $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\|^[a-z]:\\ProgramData\\[^\\]+\.(exe|dll|vbs|js|ps1|bat|cmd)$'
-    $Signed = @{}
-    $Odd = New-Object System.Collections.Generic.List[object]; $Missing = New-Object System.Collections.Generic.List[object]
-    $All = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Disabled' })
-    foreach ($T in $All) {
-        foreach ($A in @($T.Actions | Where-Object { $_.Execute })) {
-            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Execute)".Trim().Trim('"'))
+    $Service = New-Object -ComObject Schedule.Service; $Service.Connect()
+    $Tasks = New-Object System.Collections.Generic.List[object]
+    $Folders = New-Object System.Collections.Stack; $Folders.Push($Service.GetFolder('\'))
+    while ($Folders.Count) { $F = $Folders.Pop(); foreach ($T in @($F.GetTasks(1))) { $Tasks.Add($T) }; foreach ($Sub in @($F.GetFolders(0))) { $Folders.Push($Sub) } }
+    $Makers = @{}; $Signed = @{}; $Dlls = @{}
+    function Get-TaskMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Makers.ContainsKey($File)) { return $Makers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Makers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }) }
+        $Makers[$File]
+    }
+    $Every = { param($Span) if ("$Span" -match '^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$') { $M = [int]$Matches[1] * 1440 + [int]$Matches[2] * 60 + [int]$Matches[3]
+        if ($M -eq 1440) { 'daily' } elseif ($M -ge 1440 -and -not ($M % 1440)) { "every $($M / 1440) days" } elseif ($M -ge 60 -and -not ($M % 60)) { "every $(if ($M -eq 60) { 'hour' } else { "$($M / 60) hours" })" } elseif ($M) { "every $M minutes" } } }
+    $Kinds = @{ 0 = 'on an event'; 1 = 'at a set time'; 2 = 'daily'; 3 = 'weekly'; 4 = 'monthly'; 5 = 'monthly'; 6 = 'when idle'; 7 = 'when created'; 8 = 'at startup'; 9 = 'at sign-in'; 11 = 'on lock or unlock'; 12 = 'on a system event' }
+    $Quiet = @(0x41301, 0x41303, 0x41325, 0x41306, 0x800710E0) # running, not run yet, queued, stopped, skipped (its conditions were not met)
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $Odd = 0; $Missing = 0; $On = 0
+    foreach ($T in $Tasks) {
+        $D = try { $T.Definition } catch { $null }
+        if (-not $D) { continue }
+        $Path = "$($T.Path)"; $Windows = $Path -like '\Microsoft\*'; $Enabled = [bool]$T.Enabled
+        if ($Enabled) { $On++ }
+        $Why = ''; $Gone = ''; $File = ''; $Command = ''
+        foreach ($A in @($D.Actions)) {
+            if ($A.Type -eq 5) { # a COM handler: the DLL its class loads
+                if (-not $File) {
+                    $Id = "$($A.ClassId)"
+                    if (-not $Dlls.ContainsKey($Id)) { $Key = try { [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey("CLSID\$Id\InprocServer32") } catch { $null }; $Dlls[$Id] = if ($Key) { [Environment]::ExpandEnvironmentVariables("$($Key.GetValue(''))".Trim('"')); $Key.Close() } else { '' } }
+                    $File = $Dlls[$Id]; $Command = "COM handler $Id$(if ($File) { " ($File)" })"
+                }
+                continue
+            }
+            if ($A.Type -ne 0 -or -not $A.Path) { continue }
+            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Path)".Trim().Trim('"'))
             $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
-            $File = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
+            $Name = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
+            if ($Exe -notmatch '\\' -and $Exe) { $Found = Get-Command $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($Found) { $Exe = $Found.Source } }
+            if (-not $Command) { $Command = "$Exe $Arguments".Trim(); if ($Command.Length -gt 180) { $Command = $Command.Substring(0, 180) + '...' }; $File = $Exe }
             # The script or DLL it runs, when it is a file.
             $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
-            $Why = ''
-            if ($File -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
-            elseif ($File -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
-            elseif ($File -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $File" }
-            elseif ($File -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
-            elseif ($File -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
+            if ($Why) { continue }
+            if ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
+            elseif ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
+            elseif ($Name -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $Name" }
+            elseif ($Name -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
+            elseif ($Name -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
             elseif ($Exe -match '^[a-zA-Z]:\\' -and $Exe -match $UserPlace -and (Test-Path -LiteralPath $Exe)) {
-                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -FilePath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
+                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -LiteralPath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
                 if (-not $Signed[$Exe]) { $Why = 'runs an unsigned program from a user or temporary folder' }
             }
-            $Name = "$($T.TaskPath)$($T.TaskName)"
-            $Command = "$Exe $Arguments".Trim(); if ($Command.Length -gt 180) { $Command = $Command.Substring(0, 180) + '...' }
-            if ($Why) { $Odd.Add((New-Field $Name "$Why`: $Command")) }
-            elseif ($T.TaskPath -notlike '\Microsoft\*' -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Missing.Add((New-Field $Name "program missing: $Exe")) }
+            if (-not $Windows -and -not $Gone -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Gone = $Exe }
         }
+        $Made = Get-TaskMaker $File
+        $Maker = if ($Made.Maker) { $Made.Maker } elseif ("$($D.RegistrationInfo.Author)" -and "$($D.RegistrationInfo.Author)" -notlike '$(*') { "$($D.RegistrationInfo.Author)" -replace '^.*\\', '' } else { '' }
+        $When = @(foreach ($Tr in @($D.Triggers)) {
+            if (-not $Tr.Enabled) { continue }
+            $K = if ($Kinds.ContainsKey([int]$Tr.Type)) { $Kinds[[int]$Tr.Type] } else { 'other' }
+            $R = try { & $Every $Tr.Repetition.Interval } catch { $null }
+            if ($R -and $K -in 'at a set time', 'daily') { $R } elseif ($R) { "$K, then $R" } else { $K }
+        }) | Select-Object -Unique
+        $Ran = if ($T.LastRunTime -and $T.LastRunTime.Year -ge 2000) { [datetime]$T.LastRunTime } else { $null }
+        $Code = [int64]$T.LastTaskResult -band 0xFFFFFFFFL
+        $Result = if (-not $Ran -or $Code -eq 0x41303) { 'Not run yet' } elseif ($Code -eq 0) { 'OK' } elseif ($Code -eq 0x41301) { 'Running' } elseif ($Code -eq 0x41325) { 'Queued' } elseif ($Code -eq 0x41306) { 'Stopped' } elseif ($Code -eq 0x800710E0) { 'Skipped' }
+                  elseif ($Code -eq 0x80070002) { 'File not found' } elseif ($Code -eq 0x8007010B) { 'Folder not found' } elseif ($Code -lt 0x10000) { "Failed (code $Code)" } else { 'Failed (0x{0:X8})' -f $Code }
+        $Failed = $Enabled -and $Ran -and $Code -ne 0 -and $Code -notin $Quiet
+        $Next = if ($T.NextRunTime -and $T.NextRunTime.Year -ge 2000) { ([datetime]$T.NextRunTime).ToString('g') } else { '' }
+        $As = "$(if ($D.Principal.UserId) { $D.Principal.UserId } elseif ($D.Principal.GroupId) { $D.Principal.GroupId })"
+        if ($Enabled -and $Why) { $Odd++ }
+        if ($Enabled -and $Gone) { $Missing++ }
+        $Rows.Add(@{ Name = "$($T.Name)"; Maker = $Maker; When = ($When -join ', '); Ran = $(if ($Ran) { $Ran.ToString('yyyy-MM-dd HH:mm') } else { '' }); Result = $Result; Path = $Path; Why = $Why; Gone = $Gone; Command = $Command
+            _Key = $Path; _Dim = -not $Enabled; _Extra = $Windows -and -not ($Enabled -and $Why)
+            _Tip = (@($Path, $(if ($Command) { "Runs: $Command" }), $(if ($As) { "As: $As" }), $(if ($Next -and $Enabled) { "Next run: $Next" }), $(if ($D.RegistrationInfo.Description -and "$($D.RegistrationInfo.Description)" -notlike '$(*') { "$($D.RegistrationInfo.Description)" })) | Where-Object { $_ }) -join "`n"
+            _Badge = @(
+                if ($Enabled -and $Why) { @{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = "It $Why, as adware and malware do to come back after being removed. If you do not recognize it, run a full antivirus scan (or Malwarebytes), then delete it in Task Scheduler." } }
+                if ($Enabled -and $Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = "Its program is gone ($Gone): left behind by a program that was removed, so it fails each time it runs. Harmless; it can be deleted in Task Scheduler." } }
+                if ($Failed -and -not $Gone) { @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = "Its last run, $($Ran.ToString('g')), ended with an error ($Result). Once is often nothing; every time means the program it runs has a problem." } }
+                if ("$($D.Settings.Hidden)" -eq 'True' -and -not $Windows) { @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list (shown only with View > Show Hidden Tasks). Some programs do this; so does adware.' } }
+                if ($Made.Signed -eq $false -and -not $Made.Maker -and -not $Windows) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Its program is neither named nor signed by its maker: check that you know what it is.' } }
+                if (-not $Enabled) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
+            ) })
     }
-    $Fields = [object[]]$Odd.ToArray() + [object[]]@($Missing.ToArray() | Select-Object -First 10)
-    if ($Odd.Count) {
+    $Mine = @($Rows | Where-Object { -not $_._Extra })
+    $Fields = @(foreach ($R in @($Mine | Sort-Object { -not $_.Why }, { -not $_.Gone }, Name)) {
+        New-Field $R.Path "$(if ($R._Dim) { 'Off, ' })$(if ($R.Why -and -not $R._Dim) { "$($R.Why): " } elseif ($R.Gone -and -not $R._Dim) { "program missing: $($R.Gone); " })$(if ($R.Maker) { "$($R.Maker), " })$(if ($R.When) { "$($R.When), " })last run $(if ($R.Ran) { "$($R.Ran), $($R.Result)" } else { 'never' })" "$($R.Command)"
+    })
+    $Grid = @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
+        Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself, in the Microsoft folder of Task Scheduler: updates, maintenance, backups, diagnostics.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }
+            @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true; Tip = 'Sort by the last run, newest first' }
+            @{ Key = 'Result'; Title = 'Result'; Width = 110 })
+        Rows = [object[]]$Rows.ToArray() }
+    $Of = "of $On turned on"
+    if ($Odd) {
         $Managed = (Get-Management).Managed
-        Add-Item 'Scheduled tasks' "$($Odd.Count) look suspicious (of $($All.Count))" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like these to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields
-    } elseif ($Missing.Count) {
-        Add-Item 'Scheduled tasks' "None look suspicious; $($Missing.Count) left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields
-    } else { Add-Item 'Scheduled tasks' "None look suspicious (of $($All.Count))" 'OK' }
+        Add-Item 'Scheduled tasks' "$Odd look$(if ($Odd -eq 1) { 's' }) suspicious ($Of)" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields -Grid $Grid
+    } elseif ($Missing) {
+        Add-Item 'Scheduled tasks' "None look suspicious; $Missing left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields -Grid $Grid
+    } else { Add-Item 'Scheduled tasks' "None look suspicious ($Of)" 'OK' 'Tasks that programs set to run by themselves: at sign-in, at startup or at set times. Click Show Windows'' own tasks for the rest.' $Fields -Grid $Grid }
 }
-# Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
-# and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
-# browser then says "Managed by your organization". Extension names come from the user's own browser profile.
 # Browser extensions of every account signed in now (and the signed-in user), in each profile of Edge, Chrome, Brave
 # and Firefox, as one table (see New-DetailGrid): on or off, where each came from, when it was added, and marks for the
 # ones not from the browser's store, forced by a policy, or allowed to read and change every site. Adware and "search
@@ -9514,7 +9586,11 @@ Invoke-Check 'Browser extensions' {
     } else {
         Add-Item 'Browser extensions' $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know. Click a heading to sort by it.' $Fields -Grid $Grid
     }
-}Invoke-Check 'Browser policies' {
+}
+# Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
+# and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
+# browser then says "Managed by your organization". Extension names come from the user's own browser profile.
+Invoke-Check 'Browser policies' {
     $Roots = @('HKLM:\SOFTWARE\Policies') + @(if ($UserHive) { "$UserHive\Software\Policies" })
     $LocalApp = if ($UserProfile) { Join-Path $UserProfile 'AppData\Local' } else { $null }
     function Get-ExtensionName($Id, $DataDir) {
