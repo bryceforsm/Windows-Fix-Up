@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.42'
+$ScriptVersion = '2027.01.01.43'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -9679,21 +9679,25 @@ Invoke-Check 'User profiles' {
     if ($Orphans) { $Value += ", $($Orphans.Count) orphaned folder$(if ($Orphans.Count -ne 1) { 's' })" }
     $Level = if ($Stale -or $Orphans) { 'Note' } else { 'Info' }
     $Table = (@("User`tAccount type`tEmail`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.Email) { $_.Email.Email })`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
-    $Grid = @{ Noun = 'profiles'; Sort = @{ Key = 'Used'; Down = $false }
+    $Grid = @{ Noun = 'profiles'; Filter = $true; Sort = @{ Key = 'Used'; Down = $false }
         Columns = @(
             @{ Key = 'User'; Title = 'User'; Star = 2.0 }
             @{ Key = 'Type'; Title = 'Account type'; Width = 140 }
             @{ Key = 'Email'; Title = 'Email'; Star = 1.3 }
-            @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110; Tip = 'Sort by when it was last used (from Windows'' sign-in records), oldest first' }
-            @{ Key = 'Notes'; Title = 'Notes'; Star = 1.1 })
+            @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110; Tip = 'Sort by when it was last used (from Windows'' sign-in records), oldest first' })
         Rows = @(foreach ($P in $Sorted) {
-            $Bad = @($P.Notes | Where-Object { $_ -match 'temporary|corrupt|folder missing|deleted|not found' })
+            # A mark for each thing to know (each counts in the summary, where a click shows only those).
+            $Has = { param($Pattern) [bool]@($P.Notes | Where-Object { $_ -match $Pattern }).Count }
             @{ User = $P.UserName; Type = $P.Type; Email = $(if ($P.Email) { $P.Email.Email }); Used = $(if ($P.LastUsed) { $P.LastUsed.ToString('yyyy-MM-dd') } else { '' }); Notes = (@($P.Notes) -join ', ')
-               _Folder = $P.Folder; _Tip = "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })"
+               _Folder = $P.Folder; _Tip = "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })$(if (@($P.Notes).Count) { "`nNotes: $(@($P.Notes) -join ', ')" })"
                _Badge = @(
-                   if ($P.Orphan) { @{ Text = 'Orphaned'; Level = 'Warning'; Tip = 'A folder no profile uses' } }
-                   elseif ($Bad) { @{ Text = 'Needs a look'; Level = 'Warning'; Tip = ($Bad -join ', ') } }
-                   elseif ($P.LastUsed -and ($Now - $P.LastUsed).TotalDays -ge $Old) { @{ Text = "Not used in $Old days"; Level = 'Info' } }) }
+                   if ($P.Orphan) { @{ Text = 'Orphaned'; Pill = 'orphaned folder|orphaned folders'; Level = 'Warning'; Tip = 'A folder no profile uses: left behind by a profile that was removed. It can go once nothing in it is needed.' } }
+                   if (& $Has 'temporary') { @{ Text = 'Temporary'; Pill = 'temporary profile|temporary profiles'; Level = 'Problem'; Tip = 'Signed in to a temporary profile: Windows could not load the real one, and whatever is saved is lost at sign-out. Restart; if it keeps happening, the profile needs repairing.' } }
+                   if (& $Has 'corrupt') { @{ Text = 'Corrupt'; Pill = 'corrupt'; Level = 'Problem'; Tip = 'Windows marked this profile as damaged: signing in to it may give a temporary profile.' } }
+                   if (& $Has 'folder missing') { @{ Text = 'Folder missing'; Pill = 'folder missing|folders missing'; Level = 'Warning'; Tip = 'Its folder is gone: signing in makes a new, empty profile (or a temporary one).' } }
+                   if (& $Has 'deleted|not found') { @{ Text = 'Account gone'; Pill = 'account gone|accounts gone'; Level = 'Warning'; Tip = 'Its account was deleted or cannot be found, so nobody can sign in to it: the profile only takes up space.' } }
+                   if (& $Has 'in use now') { @{ Text = 'In use'; Pill = 'in use now'; Level = 'Ok'; Tip = 'Signed in now (or loaded by a program running as that account): it cannot be removed until it signs out.' } }
+                   if (-not $P.Orphan -and $P.LastUsed -and ($Now - $P.LastUsed).TotalDays -ge $Old) { @{ Text = 'Unused'; Pill = "not used in $Old days"; Level = 'Info'; Tip = "Not used in $Old days or more" } }) }
         }) }
     $Detail = 'Every profile stored on this computer, also of people who signed in only once (cached profiles); oldest first. "Last used" comes from Windows'' sign-in records, not the date Windows shows, which backups and updates move. Hover a line for its folder. Old profiles take up space: Windows Profile Cleanup (in Additional on the Windows Fix-Up GitHub page) shows their sizes and removes the ones you choose.'
     Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table -Grid $Grid
@@ -15025,7 +15029,9 @@ function Update-GridSummary($T) {
     $NewCount = @($Records | Where-Object { $_.New }).Count
     if ($NewCount) { $Filters += @{ Key = 'New'; Text = "$NewCount new in the last 30 days"; Level = 'Ok'; Tip = 'Show only the ones from the last 30 days (click again for all)' } }
     foreach ($Group in @($Records | ForEach-Object { $_.Badges } | Group-Object { "$($_.Text)" } | Sort-Object Count -Descending)) {
-        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $(if ($Group.Group[0].Pill) { "$($Group.Group[0].Pill)" } else { $Group.Name.ToLowerInvariant() })"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
+        # (a Pill "account gone|accounts gone": the first for one, the second for more)
+        $Words = if ($Group.Group[0].Pill) { $Forms = "$($Group.Group[0].Pill)" -split '\|'; if ($Group.Count -eq 1 -or $Forms.Count -eq 1) { $Forms[0] } else { $Forms[1] } } else { $Group.Name.ToLowerInvariant() }
+        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $Words"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
     }
     if ($T.Only -and -not @($Filters | Where-Object { $_.Key -eq $T.Only }).Count) { $T.Only = '' }
     foreach ($F in $Filters) {
