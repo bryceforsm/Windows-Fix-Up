@@ -36,6 +36,9 @@ function Update-GlanceLive {
     if (-not $T.History.Count) { foreach ($V in 8, 12, 9, 15, 22, 18, 11, 9, 14, 30, 26, 12, 10, 8, 9, 13, 11, 17, 12, 9, 8, 10, 12, 14, 11, 9, 12, 15, 10, 12) { $T.History.Add($V) } }
     Set-GlanceTile 'cpu' '12%' '12 threads' 'Info' -Tip 'How busy the processor is.'
     Update-GlanceSpark $T
+    $G = $script:Det.Glance.gpu
+    if ($G -and -not $G.History.Count) { foreach ($V in 3, 4, 3, 9, 14, 12, 6, 4, 3, 5, 18, 22, 15, 8, 4, 3, 4, 6, 11, 14, 9, 5, 4, 3, 7, 12, 16, 13, 9, 14) { $G.History.Add($V) } }
+    if ($G) { Set-GlanceTile 'gpu' '14%' '1.1 GB video memory' 'Info' -Tip 'How busy the graphics card is.'; Update-GlanceSpark $G }
     Set-GlanceTile 'mem' '48%' '7.7 GB of 16.0 GB' 'Info' 0.48 'Memory in use.'
     foreach ($Pair in @(@('disk', @(4, 6, 3, 12, 38, 22, 9, 5, 4, 7, 16, 41, 30, 11, 6, 4, 5, 9, 14, 8, 5, 4, 6, 18, 26, 12, 7, 5, 8, 38)), @('net', @(0.2e6, 0.3e6, 0.2e6, 1.1e6, 2.4e6, 3.2e6, 2.8e6, 0.6e6, 0.3e6, 0.2e6, 0.4e6, 0.3e6, 0.2e6, 0.9e6, 1.6e6, 0.5e6, 0.3e6, 0.2e6, 0.3e6, 0.2e6, 0.4e6, 1.2e6, 2.2e6, 1.4e6, 0.6e6, 0.3e6, 0.2e6, 0.3e6, 0.9e6, 2.7e6)))) {
         $G = $script:Det.Glance[$Pair[0]]
