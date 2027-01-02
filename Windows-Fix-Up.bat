@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.27'
+$ScriptVersion = '2027.01.01.28'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -13168,7 +13168,7 @@ function New-EndpointTiming($Timing) {
 }
 
 # What it all comes to, at the top: a big badge, the verdict, and the status code and time.
-function New-EndpointBanner($V, [string]$Checked) {
+function New-EndpointBanner($V, [string]$Checked, [string]$CopyText = '') {
     $Look = $EndpointLook["$($V.State)"]
     if (-not $Look) { $Look = $EndpointLook.Info }
     $Banner = New-Object System.Windows.Controls.Border
@@ -13223,9 +13223,63 @@ function New-EndpointBanner($V, [string]$Checked) {
         $Took.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
         [void]$Side.Children.Add($Took)
     }
+    if ($CopyText) {
+        $Copy = New-Object System.Windows.Controls.Button
+        $Copy.FontSize = 12
+        $Copy.Padding = New-Object System.Windows.Thickness 10, 4, 12, 5
+        $Copy.HorizontalAlignment = 'Right'
+        $Copy.Margin = New-Object System.Windows.Thickness 0, $(if ($Side.Children.Count) { 10 } else { 0 }), 0, 0
+        $CopyRow = New-Object System.Windows.Controls.StackPanel
+        $CopyRow.Orientation = 'Horizontal'
+        $CopyGlyph = New-DetailText ([string][char]0xE8C8) '#1F2328' 'Normal' 12
+        $CopyGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
+        $CopyGlyph.VerticalAlignment = 'Center'
+        $CopyGlyph.Margin = New-Object System.Windows.Thickness 0, 0, 7, 0
+        $CopyLabel = New-DetailText 'Copy results' '#1F2328' 'Normal' 12
+        $CopyLabel.VerticalAlignment = 'Center'
+        [void]$CopyRow.Children.Add($CopyGlyph); [void]$CopyRow.Children.Add($CopyLabel)
+        $Copy.Content = $CopyRow
+        $Copy.ToolTip = 'Copy what was checked, the result and every step, to paste into an email, a message or a help desk ticket'
+        $Copy.Tag = @{ Text = $CopyText; Glyph = $CopyGlyph; Label = $CopyLabel; Timer = $null }
+        $Copy.Add_Click({
+            $T = $this.Tag
+            try { Copy-Text $T.Text } catch { $T.Label.Text = 'Could not copy'; return }
+            # Says so on the button for a moment, then goes back.
+            $T.Glyph.Text = [string][char]0xE73E; $T.Label.Text = 'Copied'
+            if ($T.Timer) { $T.Timer.Stop() }
+            $T.Timer = New-Object System.Windows.Threading.DispatcherTimer
+            $T.Timer.Interval = [TimeSpan]::FromSeconds(2)
+            $T.Timer.Tag = $T
+            $T.Timer.Add_Tick({ $this.Stop(); $this.Tag.Glyph.Text = [string][char]0xE8C8; $this.Tag.Label.Text = 'Copy results' })
+            $T.Timer.Start()
+        })
+        [void]$Side.Children.Add($Copy)
+    }
     [void]$Grid.Children.Add($Side)
     $Banner.Child = $Grid
     return $Banner
+}
+
+# The results as plain text, for Copy results: what was checked, from which computer and when, what it came to, and each
+# step with its time, its details and where a web request's time went.
+function Get-EndpointCopyText($State, $V, [string]$Checked) {
+    $RanOn = if ($State.From) { $State.From } else { $env:COMPUTERNAME }
+    $Out = New-Object System.Collections.Generic.List[string]
+    $Out.Add("Connection check: $Checked")
+    $Out.Add("Run on $RanOn, $((Get-Date).ToString('g'))")
+    $Extra = @(if ($V.Code) { "HTTP $($V.Code)" }; if ($null -ne $V.TotalMs) { "in $(Format-EndpointMs $V.TotalMs)" }) -join ', '
+    $Out.Add("Result: $($V.Title). $($V.Text)$(if ($Extra) { " ($Extra)" })")
+    foreach ($S in $State.Steps) {
+        $Out.Add('')
+        $Word = $EndpointLook["$($S.State)"].Word; if (-not $Word) { $Word = 'NOTE' }
+        $Out.Add("[$Word] $($S.Name)$(if ($null -ne $S.Ms) { " ($(Format-EndpointMs $S.Ms))" })")
+        if ("$($S.Text)") { $Out.Add("    $($S.Text)") }
+        foreach ($L in @($S.Lines | Where-Object { $_ })) { $Out.Add("    $($L.Label): $($L.Value)") }
+        $Parts = @($S.Timing | Where-Object { $_ -and [double]$_.Ms -ge 0.5 })
+        $Words = @{ Redirects = 'Redirects'; DNS = 'Name'; Connect = 'Connect'; TLS = 'Secure connection'; Server = 'Server'; Download = 'Download' }
+        if ($Parts) { $Out.Add("    Time: $(@($Parts | ForEach-Object { "$($Words[$_.Name]) $(Format-EndpointMs $_.Ms)" }) -join ', ')") }
+    }
+    return ($Out -join [Environment]::NewLine)
 }
 
 function Start-EndpointCheck($State) {
@@ -13321,7 +13375,7 @@ function Complete-EndpointCheck($State, $Result) {
     $Sum = $State.Shared.Summary
     $Checked = if ($Sum) { "$($Sum.Name), port $($Sum.Port)" } else { $State.Checked }
     if ($State.From) { $Checked += ", from $($State.From)" }
-    $Banner = New-EndpointBanner $V $Checked
+    $Banner = New-EndpointBanner $V $Checked (Get-EndpointCopyText $State $V $Checked)
     $State.Results.Children.Insert(0, $Banner)
     Show-EndpointFade $Banner
     if ($State.Row) { Set-TextBoxMenu $State.Results $State.Row.ContextMenu }
