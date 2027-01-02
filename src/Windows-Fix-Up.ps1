@@ -90,7 +90,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.16'
+$ScriptVersion = '2027.01.01.17'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -2161,8 +2161,9 @@ namespace FixUpGui {
 // language): how busy it is (as Task Manager counts it: each engine's use added up per kind of engine, 3D, video,
 // copy..., and the busiest kind is the card's use), its video memory in use, and each process's share of both. A
 // reading covers the time since the one before, so the first one is empty. One shared reading, at most every 1.5 s:
-// the tile and the collector's "Using the graphics card now" both use it.
-public class GpuReading { public double Busy; public double Memory; public Dictionary<int, double> ProcessBusy = new Dictionary<int, double>(); public Dictionary<int, double> ProcessMemory = new Dictionary<int, double>(); public bool Ready; }
+// the tile and the collector's "Using the graphics card now" both use it. And the hottest card's temperature, its
+// driver's warning level and limit, its fans, and the hottest it has been since ResetHottest (see Temperatures).
+public class GpuReading { public double Busy; public double Memory; public Dictionary<int, double> ProcessBusy = new Dictionary<int, double>(); public Dictionary<int, double> ProcessMemory = new Dictionary<int, double>(); public bool Ready; public double Temperature = -1, Warning, Limit, Hottest = -1; public int Fan = -1, FanMax; }
 public static class GpuMeter {
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhOpenQuery(string source, IntPtr user, out IntPtr query);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhAddEnglishCounter(IntPtr query, string path, IntPtr user, out IntPtr counter);
@@ -2176,6 +2177,53 @@ public static class GpuMeter {
     static readonly Regex EngineName = new Regex(@"^pid_(\d+)_luid_(\w+?_\w+?)_phys_\d+_eng_\d+_engtype_(.*)$");
     static readonly Regex ProcessName = new Regex(@"^pid_(\d+)_");
     public static bool Available = true;
+    [DllImport("gdi32.dll")] static extern int D3DKMTEnumAdapters2(IntPtr data);
+    [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(IntPtr data);
+    [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(IntPtr data);
+    static double HottestSeen = -1;
+    public static void ResetHottest() { lock (Gate) { HottestSeen = -1; } }
+    static int QueryInfo(uint adapter, int type, IntPtr buffer, int size) {
+        IntPtr Q = Marshal.AllocHGlobal(24); // D3DKMT_QUERYADAPTERINFO
+        try { Marshal.WriteInt32(Q, 0, (int)adapter); Marshal.WriteInt32(Q, 4, type); Marshal.WriteIntPtr(Q, 8, buffer); Marshal.WriteInt32(Q, 8 + IntPtr.Size, size); return D3DKMTQueryAdapterInfo(Q); }
+        finally { Marshal.FreeHGlobal(Q); }
+    }
+    // Each card's temperature, as Task Manager reads it: the driver's own sensors (WDDM 2.4 and later, NVIDIA, AMD and
+    // Intel alike; built-in graphics often give none, and are left out). Its luid (the low part, as the DirectX key in
+    // the registry has it)|degrees C|the driver's warning level|its limit|fan RPM|the fans' top RPM. No administrator
+    // rights needed.
+    public static string[] Temperatures() {
+        var Result = new List<string>();
+        IntPtr Enum = IntPtr.Zero, List = IntPtr.Zero, Perf = IntPtr.Zero, Caps = IntPtr.Zero;
+        try {
+            Enum = Marshal.AllocHGlobal(16); Marshal.WriteInt32(Enum, 0, 0); Marshal.WriteIntPtr(Enum, 8, IntPtr.Zero);
+            if (D3DKMTEnumAdapters2(Enum) != 0) return Result.ToArray(); // (the count)
+            int N = Marshal.ReadInt32(Enum, 0);
+            if (N <= 0 || N > 64) return Result.ToArray();
+            List = Marshal.AllocHGlobal(N * 20); Marshal.WriteIntPtr(Enum, 8, List);
+            if (D3DKMTEnumAdapters2(Enum) != 0) return Result.ToArray();
+            N = Marshal.ReadInt32(Enum, 0);
+            Perf = Marshal.AllocHGlobal(64); Caps = Marshal.AllocHGlobal(40);
+            var Invariant = System.Globalization.CultureInfo.InvariantCulture;
+            for (int i = 0; i < N; i++) {
+                uint Handle = (uint)Marshal.ReadInt32(List, i * 20);
+                uint Luid = (uint)Marshal.ReadInt32(List, i * 20 + 4);
+                for (int b = 0; b < 64; b++) Marshal.WriteByte(Perf, b, 0);
+                for (int b = 0; b < 40; b++) Marshal.WriteByte(Caps, b, 0);
+                // D3DKMT_ADAPTER_PERFDATA (62): fan RPM at 48, temperature in tenths of a degree at 56.
+                // D3DKMT_ADAPTER_PERFDATACAPS (63): the fans' top RPM at 24, the limit at 28, the warning level at 32.
+                if (QueryInfo(Handle, 62, Perf, 64) == 0) {
+                    int Tenths = Marshal.ReadInt32(Perf, 56);
+                    if (Tenths > 0 && Tenths < 1500) {
+                        bool HasCaps = QueryInfo(Handle, 63, Caps, 40) == 0;
+                        Result.Add(string.Join("|", new string[] { Luid.ToString(Invariant), (Tenths / 10.0).ToString(Invariant), (HasCaps ? Marshal.ReadInt32(Caps, 32) / 10.0 : 0).ToString(Invariant), (HasCaps ? Marshal.ReadInt32(Caps, 28) / 10.0 : 0).ToString(Invariant), Marshal.ReadInt32(Perf, 48).ToString(Invariant), (HasCaps ? Marshal.ReadInt32(Caps, 24) : 0).ToString(Invariant) }));
+                    }
+                }
+                IntPtr Close = Marshal.AllocHGlobal(4); Marshal.WriteInt32(Close, 0, (int)Handle); D3DKMTCloseAdapter(Close); Marshal.FreeHGlobal(Close);
+            }
+        } catch { } // (before Windows 8, or a driver without it)
+        finally { foreach (IntPtr X in new IntPtr[] { Enum, List, Perf, Caps }) if (X != IntPtr.Zero) Marshal.FreeHGlobal(X); }
+        return Result.ToArray();
+    }
     static Dictionary<string, double> Read(IntPtr counter) {
         var Result = new Dictionary<string, double>();
         uint Size = 0, Count;
@@ -2234,6 +2282,17 @@ public static class GpuMeter {
                 int Id = int.Parse(M.Groups[1].Value);
                 double V; Reading.ProcessMemory.TryGetValue(Id, out V); Reading.ProcessMemory[Id] = V + Pair.Value;
             }
+            // The hottest card (a computer with two: the one working hardest).
+            var Invariant = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (string Line in Temperatures()) {
+                string[] F = Line.Split('|');
+                double Degrees = double.Parse(F[1], Invariant);
+                if (Degrees <= Reading.Temperature) continue;
+                Reading.Temperature = Degrees; Reading.Warning = double.Parse(F[2], Invariant); Reading.Limit = double.Parse(F[3], Invariant);
+                Reading.Fan = int.Parse(F[4], Invariant); Reading.FanMax = int.Parse(F[5], Invariant);
+            }
+            if (Reading.Temperature > HottestSeen) HottestSeen = Reading.Temperature;
+            Reading.Hottest = HottestSeen;
             Reading.Ready = true;
             Last = Reading;
             return Last;
@@ -3979,6 +4038,7 @@ function Get-GraphicsCards {
             Installed = $(if ($Props['DEVPKEY_Device_InstallDate'] -is [datetime]) { $Props['DEVPKEY_Device_InstallDate'] } else { $null })
             First = $(if ($Props['DEVPKEY_Device_FirstInstallDate'] -is [datetime]) { $Props['DEVPKEY_Device_FirstInstallDate'] } else { $null })
             DirectX = $(if ($Level -ge 0x9000) { '{0}_{1}' -f ($Level -shr 12), (($Level -shr 8) -band 0xF) } else { '' })
+            Luid = $(if ($Dx) { [int64]"0$($Dx[0].AdapterLuid)" -band 0xFFFFFFFFL } else { -1 })
             Error = [int]"0$($G.ConfigManagerErrorCode)"
         }
     }
@@ -6438,7 +6498,15 @@ Invoke-Check 'Busiest programs' {
             $GpuScale = 10.0; foreach ($T in $Top) { if ($T.Busy -gt $GpuScale) { $GpuScale = $T.Busy } }
             $Pct = { param([double]$V) if ($V -lt 10) { "$([Math]::Round($V, 1))%" } else { "$([Math]::Round($V))%" } }
             $GpuFields = @($Top | ForEach-Object { New-Field '' "$($_.Name) $(& $Pct $_.Busy), $(Format-Size $_.Memory)$(if ($_.Count -gt 1) { " ($($_.Count) processes)" })" $_.Path ($_.Busy / $GpuScale) })
-            Add-Item 'Using the graphics card now' "$(& $Pct $Gpu.Busy) busy, $(Format-Size $Gpu.Memory) video memory in use" 'Info' 'Each program''s share of the graphics card, and its video memory. The desktop''s window manager (dwm) draws every window on the card, so it always uses some.' $GpuFields
+            $Deg = "$([char]0xB0)C"
+            $Heat = if ($Gpu.Temperature -gt 0) { ", $([Math]::Round($Gpu.Temperature)) $Deg" } else { '' }
+            $Hot = $Gpu.Warning -gt 0 -and $Gpu.Temperature -ge $Gpu.Warning
+            $Note = @(
+                'Each program''s share of the graphics card, and its video memory. The desktop''s window manager (dwm) draws every window on the card, so it always uses some.'
+                $(if ($Gpu.Hottest -gt 0) { "The hottest it has been since System details opened: $([Math]::Round($Gpu.Hottest)) $Deg$(if ($Gpu.Warning -gt 0) { " (its warning level is $([Math]::Round($Gpu.Warning)) $Deg)" })." })
+                $(if ($Hot) { 'It is as hot as its driver warns about: clean the dust from its fans and the computer''s vents, and keep the vents clear.' })
+            ) | Where-Object { $_ }
+            Add-Item 'Using the graphics card now' "$(& $Pct $Gpu.Busy) busy, $(Format-Size $Gpu.Memory) video memory in use$Heat" $(if ($Hot) { 'Warning' } else { 'Info' }) ($Note -join ' ') $GpuFields
         }
     }
     $Trace = 'FixUpGui.NetTrace' -as [type]
@@ -7172,6 +7240,11 @@ Invoke-Check 'Graphics' {
     $Cards = @(Get-GraphicsCards)
     if (-not $Cards) { return }
     $Monitors = @(Get-MonitorList)
+    # Each card's temperature and fans right now (FixUpGui.GpuMeter, in the window's process: this computer only).
+    $Temps = @{}
+    $Meter = 'FixUpGui.GpuMeter' -as [type]
+    if ($Meter) { try { foreach ($L in @($Meter::Temperatures())) { $F = $L -split '\|'; $Temps[[int64]$F[0]] = $F } } catch { } }
+    $Deg = "$([char]0xB0)C"
     foreach ($C in $Cards) {
         $Mine = @($Monitors | Where-Object { $_.Card -and $_.Card -eq $C.Id })
         $Level = 'Info'; $Advice = @()
@@ -7184,6 +7257,19 @@ Invoke-Check 'Graphics' {
         }
         if ($C.Kind -eq 'Basic') { $Level = 'Warning'; $Advice += 'No real graphics driver is installed: get it from the computer maker or the graphics maker (Intel, AMD or NVIDIA).' }
         elseif ($C.Kind -ne 'Virtual' -and $C.Date -and $C.Date -lt (Get-Date).AddYears(-2) -and $Level -eq 'Info') { $Level = 'Note'; $Advice += 'An old graphics driver is a common cause of blue screens, flickering and crashes in games and browsers.' }
+        $TempField = $null; $FanField = $null
+        $T = if ($C.Luid -ge 0) { $Temps[[int64]$C.Luid] } else { $null }
+        if ($T) {
+            $Now = [double]$T[1]; $Warn = [double]$T[2]; $Limit = [double]$T[3]; $Fan = [int]$T[4]; $FanMax = [int]$T[5]
+            $Limits = @($(if ($Warn -gt 0) { "warning at $([Math]::Round($Warn)) $Deg" }), $(if ($Limit -gt 0) { "limit $([Math]::Round($Limit)) $Deg" })) | Where-Object { $_ }
+            $TempField = New-Field 'Temperature' "$([Math]::Round($Now)) $Deg now$(if ($Limits) { " ($($Limits -join ', '))" })" 'From the card''s own sensor, as Task Manager shows it. The warning level and limit are its driver''s.'
+            if ($FanMax -gt 0) { $FanField = New-Field 'Fans' $(if ($Fan -le 0 -and $Now -lt 60) { 'Stopped (many cards stop their fans while cool)' } elseif ($Fan -le 0) { 'Stopped' } else { "$($Fan.ToString('N0')) of $($FanMax.ToString('N0')) RPM" }) }
+            $Hot = $Warn -gt 0 -and $Now -ge $Warn
+            if ($Hot -or ($FanMax -gt 0 -and $Fan -le 0 -and $Now -ge 80)) {
+                if ($Level -in 'Info', 'Note') { $Level = 'Warning' }
+                $Advice += "$(if ($Hot) { "The card is as hot as its driver warns about ($([Math]::Round($Now)) $Deg)$(if ($FanMax -gt 0 -and $Fan -le 0) { ', and its fans are not spinning' })." } else { "The card is at $([Math]::Round($Now)) $Deg and its fans are not spinning." }) Clean the dust from its fans and the computer's vents, check that the fans spin, and keep the vents clear. A card that stays this hot slows itself down, and games can crash or freeze."
+            }
+        }
         $KindText = switch ($C.Kind) { 'Separate' { 'Separate graphics card' } 'Builtin' { 'Built into the processor (it uses the computer''s memory)' } 'Virtual' { 'Virtual (remote desktop or screen sharing)' } default { '' } }
         $Short = switch ($C.Kind) { 'Separate' { "separate card$(if ($C.Memory -ge 1GB) { ", $(Format-Size $C.Memory)" })" } 'Builtin' { 'built in' } 'Virtual' { 'virtual' } default { '' } }
         $Fields = @(
@@ -7191,6 +7277,8 @@ Invoke-Check 'Graphics' {
             $(if ($C.Kind -eq 'Separate' -and $C.Memory -ge 256MB) { New-Field 'Video memory' (Format-Size $C.Memory) })
             (New-Field 'Driver' "$($C.Version)$(if ($C.Maker) { " from $($C.Maker)" })$(if ($C.Date) { ", dated $($C.Date.ToString('yyyy-MM-dd'))" })")
             $(if ($C.Installed) { New-Field 'Driver installed' "$($C.Installed.ToString('yyyy-MM-dd HH:mm')) ($(Format-Age $C.Installed))" })
+            $TempField
+            $FanField
             $(if ($C.DirectX) { New-Field 'DirectX' "feature level $($C.DirectX)$(if ($C.DirectX -eq '12_2') { ' (DirectX 12 Ultimate)' })" 'The newest DirectX features the card and its driver support. Games list the level they need.' })
             $(if ($C.Kind -ne 'Virtual') { New-Field 'Displays' $(if ($Mine) { ($Mine | ForEach-Object { $_.Label }) -join ', ' } else { 'None' }) })
         )
@@ -10966,6 +11054,7 @@ function Initialize-GlanceTiles {
             $Cards[$i].Width = [Math]::Max(40.0, [Math]::Floor($Width / $InRow - 8.5))
         }
     })
+    if ('FixUpGui.GpuMeter' -as [type]) { [FixUpGui.GpuMeter]::ResetHottest() }
     $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
     $script:Det.GlanceTimer.Add_Tick({ if ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count) { Update-GlanceLive } })
@@ -11087,7 +11176,15 @@ function Update-GlanceGpu {
     $Busy = [Math]::Round($Reading.Busy)
     Add-GlanceReading $script:Det.Glance.gpu $Busy
     $Sub = if ($script:Det.GpuMemoryTotal -ge $Reading.Memory -and $script:Det.GpuMemoryTotal -gt 0) { "$(Format-SizeText $Reading.Memory) of $(Format-SizeText $script:Det.GpuMemoryTotal)" } else { "$(Format-SizeText $Reading.Memory) video memory" }
-    Set-GlanceTile 'gpu' "$Busy%" $Sub 'Info' -Tip "How busy the graphics card is, and its video memory in use: $(Format-SizeText $Reading.Memory)$(if ($script:Det.GpuMemoryTotal -gt 0) { " of $(Format-SizeText $script:Det.GpuMemoryTotal)" }).`nRead every 2 seconds while live updates are on; the line shows the last 2 minutes. Using the graphics card now lists the programs using it."
+    $Deg = "$([char]0xB0)C"
+    $Heat = ''
+    $Level = 'Info'
+    if ($Reading.Temperature -gt 0) {
+        $Sub += ", $([Math]::Round($Reading.Temperature)) $Deg"
+        if ($Reading.Warning -gt 0 -and $Reading.Temperature -ge $Reading.Warning) { $Level = 'Warning' }
+        $Heat = "`nTemperature: $([Math]::Round($Reading.Temperature)) $Deg$(if ($Reading.Warning -gt 0) { " (its warning level is $([Math]::Round($Reading.Warning)) $Deg)" }); the hottest since System details opened: $([Math]::Round($Reading.Hottest)) $Deg."
+    }
+    Set-GlanceTile 'gpu' "$Busy%" $Sub $Level -Tip "How busy the graphics card is, and its video memory in use: $(Format-SizeText $Reading.Memory)$(if ($script:Det.GpuMemoryTotal -gt 0) { " of $(Format-SizeText $script:Det.GpuMemoryTotal)" }).$Heat`nRead every 2 seconds while live updates are on; the line shows the last 2 minutes. Using the graphics card now lists the programs using it."
 }
 
 # The Windows drive's activity since the last reading: reads and writes a second (IOPS), how much, and how busy it was.
