@@ -83,7 +83,29 @@ Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps, Public network' 'OK'
 Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
 Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' '' @((New-Field '' 'msedge 1.9 Mbps in, 180 Kbps out (18 processes)' '' 1.0), (New-Field '' 'ms-teams 420 Kbps in, 110 Kbps out (5 processes)' '' 0.25), (New-Field '' 'OneDrive 80 Kbps in, 20 Kbps out' '' 0.05))
-Add-Item 'Connections now' '18 open' 'Info'
+$ConnCols = @(
+    @{ Key = 'Program'; Title = 'Program'; Star = 1.0; Min = 110 }
+    @{ Key = 'Direction'; Title = 'In/Out'; Width = 78 }
+    @{ Key = 'Host'; Title = 'Host name'; Star = 1.9; Min = 120 }
+    @{ Key = 'Address'; Title = 'Address'; Star = 1.2; Min = 108 }
+    @{ Key = 'Port'; Title = 'Port'; Kind = 'Number'; Plain = $true; Width = 64 }
+    @{ Key = 'LocalPort'; Title = 'Local port'; Kind = 'Number'; Plain = $true; Width = 92 })
+$ConnRows = @(
+    @('msedge', 'Out', 'outlook.office365.com', '203.0.113.24', 443, 52114), @('msedge', 'Out', 'www.bing.com', '203.0.113.61', 443, 52120)
+    @('msedge', 'Out', 'login.microsoftonline.com', '203.0.113.88', 443, 52131), @('msedge', 'Out', 'intranet.contoso.com', '192.0.2.40', 443, 52140)
+    @('msedge', 'Out', '', '203.0.113.150', 443, 52142), @('ms-teams', 'Out', 'teams.microsoft.com', '203.0.113.12', 443, 52201)
+    @('ms-teams', 'Out', 'presence.teams.microsoft.com', '203.0.113.13', 443, 52203), @('ms-teams', 'Out', '', '198.51.100.77', 3478, 50012)
+    @('OneDrive', 'Out', 'contoso-my.sharepoint.com', '203.0.113.90', 443, 52301), @('OneDrive', 'Out', 'g.live.com', '203.0.113.91', 443, 52305)
+    @('svchost', 'Out', 'settings-win.data.microsoft.com', '203.0.113.33', 443, 52401), @('svchost', 'Out', 'fileserver.contoso.com', '192.0.2.15', 445, 52410)
+    @('Outlook', 'Out', 'outlook.office365.com', '203.0.113.24', 443, 52501), @('Outlook', 'Out', 'autodiscover.contoso.com', '192.0.2.21', 443, 52502)
+    @('RemoteHelp', 'In', '', '198.51.100.140', 50321, 5938), @('svchost', 'In', 'PC-0142.contoso.com', '192.0.2.55', 50877, 3389)
+    @('SearchHost', 'Out', 'www.bing.com', '203.0.113.61', 443, 52601), @('WidgetService', 'Out', 'api.msn.com', '203.0.113.70', 443, 52610))
+$ConnGrid = @{ Noun = 'connections'; Filter = $true; Columns = $ConnCols; Rows = @(foreach ($C in $ConnRows) {
+    $Row = @{ Program = $C[0]; Direction = $C[1]; Host = $C[2]; Address = $C[3]; Port = $C[4]; LocalPort = $C[5]; _Tip = "C:\Program Files\$($C[0])\$($C[0]).exe`nProcess ID $(4000 + $C[5] % 997)" }
+    if ($C[1] -eq 'In' -and $C[3] -notmatch '^192\.0\.2\.') { $Row._Badge = @{ Text = 'From the internet'; Level = 'Warning'; Tip = 'A computer on the internet is connected to this one: make sure you know this program (remote access tools let someone control the computer).' } }
+    $Row
+}) }
+Add-Item 'Connections now' '2 incoming, 16 outgoing, with 17 addresses' 'Note' 'A computer on the internet is connected to this one (RemoteHelp): make sure you know this program (remote access tools let someone control the computer). Updated every few seconds while this window is open. Open programs keep connections to their servers: that is normal. Click a heading to sort by it; right-click to copy them as a table.' @($ConnRows | ForEach-Object { New-Field '' "$(if ($_[2]) { "$($_[2]) ($($_[3]):$($_[4]))" } else { "$($_[3]):$($_[4])" }), $($_[0])" }) -Grid $ConnGrid
 Add-Item 'Network ports in use' '214 of 16,384 TCP ports (1%), 38 of 16,384 UDP (0%)' 'OK' '' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'))
 Start-Section 'Startup and running programs'
 $StartRows = @(
