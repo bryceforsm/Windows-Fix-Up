@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.30'
+$ScriptVersion = '2027.01.01.31'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -10388,7 +10388,16 @@ function Show-SystemDetails([string]$View = 'Details') {
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
     foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
-    $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
+    # The wheel scrolls the page, or a table under the pointer (New-DetailGrid) while it can still scroll that way. The
+    # page sees the wheel first (a preview event comes down from the window), so it passes it on to the table itself.
+    $DetailsScroll.Add_PreviewMouseWheel({
+        param($Source, $WheelArgs)
+        $Inner = Get-WheelTable $WheelArgs.OriginalSource $this
+        if ($Inner -and (($WheelArgs.Delta -gt 0 -and $Inner.VerticalOffset -gt 0) -or ($WheelArgs.Delta -lt 0 -and $Inner.VerticalOffset -lt $Inner.ScrollableHeight))) {
+            $Inner.ScrollToVerticalOffset($Inner.VerticalOffset - $WheelArgs.Delta * 0.5)
+        } else { $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5) }
+        $WheelArgs.Handled = $true
+    })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
     # Details or Timeline.
     $script:Det.View = 'Details'
@@ -14555,22 +14564,12 @@ function New-DetailGrid($Item) {
     [System.Windows.Controls.DockPanel]::SetDock($Head, 'Top')
     [void]$Inner.Children.Add($Head)
 
-    # The rows, in a box of their own that scrolls; the wheel goes on to the window at either end.
+    # The rows, in a box of their own that scrolls; the wheel goes on to the page at either end (see the page's handler).
     $Scroll = New-Object System.Windows.Controls.ScrollViewer
     $Scroll.MaxHeight = 460
     $Scroll.VerticalScrollBarVisibility = 'Auto'
     $Scroll.HorizontalScrollBarVisibility = 'Disabled'
-    $Scroll.Add_PreviewMouseWheel({
-        param($S, $E)
-        if (($E.Delta -gt 0 -and $S.VerticalOffset -le 0) -or ($E.Delta -lt 0 -and $S.VerticalOffset -ge $S.ScrollableHeight)) {
-            $E.Handled = $true
-            $On = New-Object System.Windows.Input.MouseWheelEventArgs $E.MouseDevice, $E.Timestamp, $E.Delta
-            $On.RoutedEvent = [System.Windows.UIElement]::MouseWheelEvent
-            $On.Source = $S
-            $Up = [System.Windows.Media.VisualTreeHelper]::GetParent($S)
-            if ($Up -is [System.Windows.UIElement]) { $Up.RaiseEvent($On) }
-        }
-    })
+    $Scroll.Tag = 'DetailGrid' # (the page's wheel handler scrolls it: see Get-WheelTable)
     $Body = New-Object System.Windows.Controls.StackPanel
     $Body.Margin = New-Object System.Windows.Thickness 4, 4, 4, 4
     $Scroll.Content = $Body
@@ -14660,6 +14659,16 @@ function New-DetailGrid($Item) {
     $T.Empty.Margin = New-Object System.Windows.Thickness 8, 8, 8, 8
     Update-DetailGrid $T -Sort
     return $Box
+}
+
+# The table (its scrolling box) that an element under the pointer is in, inside the page $Page; $null when it is in none.
+function Get-WheelTable($Element, $Page) {
+    $Node = $Element
+    while ($Node -and $Node -ne $Page) {
+        if ($Node -is [System.Windows.Controls.ScrollViewer] -and "$($Node.Tag)" -eq 'DetailGrid') { return $Node }
+        $Node = if ($Node -is [System.Windows.Media.Visual] -or $Node -is [System.Windows.Media.Media3D.Visual3D]) { [System.Windows.Media.VisualTreeHelper]::GetParent($Node) } else { [System.Windows.LogicalTreeHelper]::GetParent($Node) }
+    }
+    return $null
 }
 
 # Puts the rows in the chosen order (-Sort) and shows the ones the filter and the summary's choice let through.
