@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.10'
+$ScriptVersion = '2027.01.02.11'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -11317,12 +11317,15 @@ function Show-SystemDetails([string]$View = 'Details') {
             </Border>
           </StackPanel>
         </DockPanel>
+        <!-- The status line and the progress: about the details, so not on Check a connection (see Update-LiveSwitch). -->
+        <StackPanel x:Name="DetailsStatusArea">
         <DockPanel Margin="0,2,0,0">
           <CheckBox x:Name="DetailsLive" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Content="Live updates" VerticalAlignment="Top" Margin="12,0,0,0" Visibility="Collapsed"
                     ToolTip="Busiest programs and Connections update every few seconds while they are on screen. Switch off if the window feels slow."/>
           <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" TextWrapping="Wrap" Text="Collecting..."/>
         </DockPanel>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
+        </StackPanel>
         <!-- At a glance: processor, memory, drive activity, network, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
         <WrapPanel x:Name="GlanceTiles" Margin="-4,6,-4,-4"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
@@ -11418,7 +11421,7 @@ function Show-SystemDetails([string]$View = 'Details') {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsHome', 'DetailsHomeIcon', 'DetailsHomeText', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsHome', 'DetailsStatusArea', 'DetailsHomeIcon', 'DetailsHomeText', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     # The wheel scrolls the page, or a table under the pointer (New-DetailGrid) while it can still scroll that way. The
     # page sees the wheel first (a preview event comes down from the window), so it passes it on to the table itself.
@@ -16404,6 +16407,9 @@ function Update-GlanceCompact {
 function Update-LiveSwitch {
     $D = $script:Det
     $D.DetailsLive.Visibility = if (-not $D.LiveShown) { 'Collapsed' } elseif ($D.View -eq 'Connection') { 'Hidden' } else { 'Visible' }
+    # The status line ("Collected ... on ...") and the progress go too; opened only for Check a connection, the line
+    # stays: it says to pick Details or Timeline to read the details.
+    $D.DetailsStatusArea.Visibility = if ($D.View -eq 'Connection' -and -not $D.Waiting) { 'Collapsed' } else { 'Visible' }
 }
 function Update-GlanceFold {
     $Folded = [bool]$script:Det.GlanceFolded
