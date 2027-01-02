@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.41'
+$ScriptVersion = '2027.01.01.42'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -8516,9 +8516,48 @@ Invoke-Check 'Network adapters' {
         $Probe = if ($Wired) { @{ Adapter = $C.InterfaceAlias } } else { $null }
         Add-Item $C.InterfaceAlias "$($C.NetAdapter.InterfaceDescription), $($C.NetAdapter.LinkSpeed)$(if ($Kind) { ", $($Kind[0]) network" })" $Level $Hint -Fields $Facts -Probe $Probe
     }
-    # Adapters that are not connected right now, for their MAC address (asked for by IT, or to allow a computer on a network).
-    foreach ($A in @(Get-NetAdapter -Physical | Where-Object { $_.Status -ne 'Up' -and $_.MacAddress } | Sort-Object Name)) {
-        Add-Item $A.Name "$($A.InterfaceDescription), not connected" 'Info' '' -Fields @((New-Field 'MAC address' $A.MacAddress))
+    # Every adapter as a table (see New-DetailGrid), connected or not, for its MAC address (asked for by IT, or to allow
+    # a computer on a network), its speed and its address. Virtual adapters that are not connected (VPNs not in use,
+    # virtual machines' switches) are kept out of sight until asked for.
+    $All = @(Get-NetAdapter -ErrorAction SilentlyContinue)
+    if ($All) {
+        $Ipv4 = @{}
+        foreach ($A in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) { $Ipv4[[int]$A.InterfaceIndex] = @($Ipv4[[int]$A.InterfaceIndex]) + "$($A.IPAddress)" | Where-Object { $_ } }
+        $AdapterList = @(foreach ($A in $All) {
+            $Desc = "$($A.InterfaceDescription)"
+            $Kind = switch -Regex ("$($A.PhysicalMediaType)") {
+                '802\.3' { 'Ethernet'; break } '802\.11' { 'Wi-Fi'; break } '(?i)bluetooth' { 'Bluetooth'; break } '(?i)wireless wan|mobile' { 'Cellular'; break }
+                default { if ($Desc -match '(?i)VPN|TAP-|WireGuard|Wintun|Tunnel|AnyConnect|GlobalProtect|Fortinet|Zscaler|Pulse|OpenVPN') { 'VPN' } elseif ($Desc -match '(?i)Hyper-V|VirtualBox|VMware|Virtual|Loopback') { 'Virtual' } else { '' } } }
+            $Up = "$($A.Status)" -eq 'Up'
+            $State = switch ("$($A.Status)") { 'Up' { 'Connected' } 'Disabled' { 'Turned off' } 'Disconnected' { 'Not connected' } 'Not Present' { 'Not present' } default { "$($A.Status)" } }
+            [pscustomobject]@{ Name = "$($A.Name)"; Desc = $Desc; Kind = $Kind; State = $State; Up = $Up
+                Speed = $(if ($Up -and $A.Speed -gt 0) { [double]$A.Speed } else { $null }); SpeedText = $(if ($Up) { "$($A.LinkSpeed)" } else { '' })
+                Ip = (@($Ipv4[[int]$A.ifIndex] | Where-Object { $_ -notmatch '^169\.254\.' -or $Up }) -join ', '); Mac = "$($A.MacAddress)"
+                Hardware = [bool]$A.HardwareInterface }
+        })
+        $AdapterGrid = @{ Noun = 'adapters'; Filter = $true; Sort = @{ Key = 'State' }
+            Extra = @{ Text = 'virtual adapters not connected'; Tip = 'Adapters made by software that are not connected now: VPNs not in use, and virtual machines'' network switches.' }
+            Columns = @(
+                @{ Key = 'Name'; Title = 'Adapter'; Star = 1.0; Min = 120 }
+                @{ Key = 'Desc'; Title = 'Hardware'; Star = 1.4; Min = 100 }
+                @{ Key = 'Kind'; Title = 'Kind'; Width = 76 }
+                @{ Key = 'State'; Title = 'Status'; Width = 100 }
+                @{ Key = 'Speed'; Title = 'Speed'; Kind = 'Number'; Width = 84; Down = $true; Tip = 'Sort by the speed of the connection, fastest first' }
+                @{ Key = 'Ip'; Title = 'IPv4'; Hint = 'address'; Width = 108 }
+                @{ Key = 'Mac'; Title = 'MAC address'; Hint = 'MAC'; Width = 132 })
+            Rows = @(foreach ($A in $AdapterList) {
+                $Row = @{ _Key = $A.Name; Name = $A.Name; Desc = $A.Desc; Kind = $A.Kind; State = $A.State; Ip = $A.Ip; Mac = $A.Mac; _NotNew = $true
+                    _Extra = -not $A.Hardware -and -not $A.Up; _Dim = -not $A.Up
+                    _Tip = (@($A.Name, $A.Desc, $(if ($A.SpeedText) { "Speed: $($A.SpeedText)" }), $(if ($A.Mac) { "MAC address: $($A.Mac)" })) | Where-Object { $_ }) -join "`n" }
+                if ($null -ne $A.Speed) { $Row.Speed = $A.Speed; $Row._Text = @{ Speed = $A.SpeedText } }
+                $Row._Badge = @(
+                    if ($A.State -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Settings > Network and internet > Advanced network settings: turn it on there to use it.' } }
+                )
+                $Row
+            }) }
+        $UpCount = @($AdapterList | Where-Object Up).Count
+        $AdapterTable = (@("Adapter`tHardware`tKind`tStatus`tSpeed`tIPv4`tMAC address") + @($AdapterList | ForEach-Object { "$($_.Name)`t$($_.Desc)`t$($_.Kind)`t$($_.State)`t$($_.SpeedText)`t$($_.Ip)`t$($_.Mac)" })) -join "`r`n"
+        Add-Item 'All network adapters' "$($AdapterList.Count) adapters, $UpCount connected" 'Info' 'Every network adapter, with its MAC address (IT may ask for it, to let the computer on a network). Click a heading to sort by it; right-click to copy a value, a row or a column.' @($AdapterList | ForEach-Object { New-Field $_.Name "$($_.Desc), $($_.State.ToLowerInvariant())$(if ($_.Mac) { ", $($_.Mac)" })" }) -Table $AdapterTable -Grid $AdapterGrid
     }
 }
 # Wi-Fi quality: signal, band, standard and speed from "netsh wlan show interfaces". Its labels are translated, so the

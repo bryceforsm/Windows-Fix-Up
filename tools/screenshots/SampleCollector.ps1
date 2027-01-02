@@ -154,6 +154,22 @@ Start-Section 'BitLocker drive encryption'
 Add-Item 'Drive C:' 'Encrypted, protection on' 'OK' 'A copy of the recovery key is saved to the work or school account.'
 Start-Section 'Network'
 Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps, Public network' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'Network type' 'Public (CONTOSO-Guest): this computer is hidden from other devices on the network, and file and printer sharing are off: right for cafes and hotels, but other devices at home cannot reach it. Change it in Settings > Network and internet > the connection''s Properties.'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
+# All network adapters: a generic sample (documentation addresses, made-up MAC addresses).
+$AdapterSample = @(
+    @('Wi-Fi', 'Intel(R) Wi-Fi 6E AX211 160MHz', 'Wi-Fi', 'Connected', 1.2e9, '1.2 Gbps', '192.0.2.44', '3C-21-9C-4A-7E-10', 1),
+    @('Ethernet', 'Intel(R) Ethernet Connection (16) I219-LM', 'Ethernet', 'Not connected', $null, '', '', '3C-21-9C-4A-7E-11', 1),
+    @('Ethernet 2', 'Realtek USB GbE Family Controller', 'Ethernet', 'Not connected', $null, '', '', '00-E0-4C-68-12-3A', 1),
+    @('Bluetooth Network Connection', 'Bluetooth Device (Personal Area Network)', 'Bluetooth', 'Not connected', $null, '', '', '3C-21-9C-4A-7E-14', 1),
+    @('CONTOSO VPN', 'Cisco AnyConnect Secure Mobility Client Virtual Miniport Adapter', 'VPN', 'Connected', 1e9, '1 Gbps', '198.51.100.23', '00-05-9A-3C-7A-00', 0),
+    @('vEthernet (Default Switch)', 'Hyper-V Virtual Ethernet Adapter', 'Virtual', 'Not connected', $null, '', '', '00-15-5D-01-23-45', 0))
+$AdapterGrid = @{ Noun = 'adapters'; Filter = $true; Sort = @{ Key = 'State' }
+    Extra = @{ Text = 'virtual adapters not connected'; Tip = 'Adapters made by software that are not connected now.' }
+    Columns = @(@{ Key = 'Name'; Title = 'Adapter'; Star = 1.0; Min = 120 }, @{ Key = 'Desc'; Title = 'Hardware'; Star = 1.4; Min = 100 }, @{ Key = 'Kind'; Title = 'Kind'; Width = 76 }, @{ Key = 'State'; Title = 'Status'; Width = 100 },
+        @{ Key = 'Speed'; Title = 'Speed'; Kind = 'Number'; Width = 84; Down = $true }, @{ Key = 'Ip'; Title = 'IPv4'; Hint = 'address'; Width = 108 }, @{ Key = 'Mac'; Title = 'MAC address'; Hint = 'MAC'; Width = 132 })
+    Rows = @(foreach ($A in $AdapterSample) { $R = @{ _Key = $A[0]; Name = $A[0]; Desc = $A[1]; Kind = $A[2]; State = $A[3]; Ip = $A[6]; Mac = $A[7]; _NotNew = $true; _Extra = -not $A[8] -and $A[3] -ne 'Connected'; _Dim = $A[3] -ne 'Connected'; _Tip = "$($A[0])`n$($A[1])" }
+        if ($null -ne $A[4]) { $R.Speed = $A[4]; $R._Text = @{ Speed = $A[5] } }
+        $R }) }
+Add-Item 'All network adapters' "$($AdapterSample.Count) adapters, 2 connected" 'Info' 'Every network adapter, with its MAC address (IT may ask for it, to let the computer on a network). Click a heading to sort by it.' @($AdapterSample | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[7])" }) -Grid $AdapterGrid
 Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
 Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' '' @((New-Field '' 'msedge 1.9 Mbps in, 180 Kbps out (18 processes)' '' 1.0), (New-Field '' 'ms-teams 420 Kbps in, 110 Kbps out (5 processes)' '' 0.25), (New-Field '' 'OneDrive 80 Kbps in, 20 Kbps out' '' 0.05))
