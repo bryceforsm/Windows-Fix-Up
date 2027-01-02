@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.4'
+$ScriptVersion = '2027.01.02.5'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -11351,6 +11351,9 @@ function Show-SystemDetails([string]$View = 'Details') {
     $script:Det.Poll.Add_Tick({ Receive-DetailItem })
     $script:Det.DetailsSearch.Add_TextChanged({ Update-DetailFilter })
     $script:Det.DetailsSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
+    $Details.Add_PreviewKeyDown({ param($S, $E)
+        if ($E.Key -eq 'F8') { $E.Handled = $true; Show-NextAttention $(if ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Shift) { -1 } else { 1 }) }
+    })
     # Off at first on a computer with few processor threads, where the updates cost the most.
     $script:Det.DetailsLive.IsChecked = [Environment]::ProcessorCount -gt 4
     $script:Det.DetailsLive.Add_Click({ Update-DetailLiveState })
@@ -12072,6 +12075,7 @@ function Start-DetailCollection {
     $script:Det.AttentionPanel.Visibility = 'Collapsed'
     $script:Det.Items.Clear()
     $script:Det.Sections = @{}
+    $script:Det.SectionCounts = @{}
     $script:Det.NavLinks = @{}
     $Target = $script:Det.Target
     $script:Det.Computer = if ($Target) { $Target.Name } else { $env:COMPUTERNAME }
@@ -12315,12 +12319,30 @@ function New-SectionIcon([string]$Name, [double]$Size) {
 }
 
 # The count beside a section in the list on the left: its problems (red) or else its warnings (amber); none, no badge.
+# And after the section's heading: "1 problem, 2 warnings, 3 notes", each in its color; none, nothing.
 function Update-SectionBadge([string]$Section) {
+    $Problems = 0; $Warnings = 0; $Notes = 0
+    foreach ($It in $script:Det.Items) {
+        if ($It.Section -ne $Section) { continue }
+        switch ("$($It.Level)") { 'Problem' { $Problems++ } 'Warning' { $Warnings++ } 'Note' { $Notes++ } }
+    }
+    $Count = if ($script:Det.SectionCounts) { $script:Det.SectionCounts[$Section] }
+    if ($Count) {
+        $Count.Inlines.Clear()
+        $Parts = @(
+            $(if ($Problems) { @("$Problems problem$(if ($Problems -ne 1) { 's' })", '#B42318') })
+            $(if ($Warnings) { @("$Warnings warning$(if ($Warnings -ne 1) { 's' })", '#B54708') })
+            $(if ($Notes) { @("$Notes note$(if ($Notes -ne 1) { 's' })", '#6B7280') }))
+        for ($i = 0; $i -lt $Parts.Count; $i += 2) {
+            if ($i) { $Sep = New-Object System.Windows.Documents.Run ', '; $Sep.Foreground = New-Brush '#6B7280'; $Count.Inlines.Add($Sep) }
+            $Run = New-Object System.Windows.Documents.Run $Parts[$i]
+            $Run.Foreground = New-Brush $Parts[$i + 1]
+            $Count.Inlines.Add($Run)
+        }
+        $Count.Visibility = if ($Parts.Count) { 'Visible' } else { 'Collapsed' }
+    }
     $Link = $script:Det.NavLinks[$Section]
     if (-not $Link) { return }
-    $Mine = @($script:Det.Items | Where-Object { $_.Section -eq $Section })
-    $Problems = @($Mine | Where-Object { $_.Level -eq 'Problem' }).Count
-    $Warnings = @($Mine | Where-Object { $_.Level -eq 'Warning' }).Count
     $Badge = $Link.Resources['Badge']
     if (-not ($Problems + $Warnings)) { $Badge.Visibility = 'Collapsed'; return }
     $Badge.Child.Text = "$($Problems + $Warnings)"
@@ -12773,6 +12795,10 @@ function Show-DetailRow([string[]]$Names, [string]$Section, [switch]$NoScroll) {
         if ($Stack) { Show-DetailSection $Stack.Parent }
         return
     }
+    Select-DetailRow $Row -NoScroll:$NoScroll
+}
+# Scrolls to a row and lights it up for a moment (-NoScroll: only lights it up).
+function Select-DetailRow($Row, [switch]$NoScroll) {
     if (-not $Row.IsVisible) { $script:Det.DetailsSearch.Text = ''; $script:Det.Window.UpdateLayout() } # (hidden by Find in details)
     if (-not $NoScroll) {
         $Top = $Row.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y
@@ -12786,6 +12812,30 @@ function Show-DetailRow([string[]]$Names, [string]$Section, [switch]$NoScroll) {
     $Fade.BeginTime = [TimeSpan]::FromSeconds(0.8)
     $Fade.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromSeconds(1.2))
     $Brush.BeginAnimation([System.Windows.Media.SolidColorBrush]::ColorProperty, $Fade)
+}
+
+# F8: the next problem or warning below the top of the view (after the last, the first again); Shift+F8 the one above.
+# Only those rows are measured, so it stays quick however long the details are.
+function Show-NextAttention([int]$Step = 1) {
+    $Rows = @(foreach ($Card in @($script:Det.SectionsPanel.Children)) {
+        foreach ($Row in @($Card.Child.Children)) {
+            if ($Row -is [System.Windows.Controls.Grid] -and $Row.Tag -and "$($Row.Tag.Level)" -in 'Problem', 'Warning') { $Row }
+        }
+    })
+    if (-not $Rows) { return }
+    Show-DetailView 'Details'
+    if (@($Rows | Where-Object { -not $_.IsVisible })) { $script:Det.DetailsSearch.Text = ''; $script:Det.Window.UpdateLayout() }
+    $At = $script:Det.DetailsScroll.VerticalOffset + 8 # (Select-DetailRow puts a row 8 pixels below the top)
+    $Tops = @($Rows | ForEach-Object { $_.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y })
+    $Pick = $null
+    if ($Step -gt 0) {
+        for ($i = 0; $i -lt $Rows.Count; $i++) { if ($Tops[$i] -gt $At + 2) { $Pick = $i; break } }
+        if ($null -eq $Pick) { $Pick = 0 }
+    } else {
+        for ($i = $Rows.Count - 1; $i -ge 0; $i--) { if ($Tops[$i] -lt $At - 2) { $Pick = $i; break } }
+        if ($null -eq $Pick) { $Pick = $Rows.Count - 1 }
+    }
+    Select-DetailRow $Rows[$Pick]
 }
 
 function Get-DetailSection([string]$Name) {
@@ -12809,6 +12859,15 @@ function Get-DetailSection([string]$Name) {
     $TitleText = New-DetailText $Name '#1F2328' 'SemiBold' 15
     $TitleText.FontFamily = $Window.FindResource('HeadingFont')
     [void]$Title.Children.Add($TitleText)
+    # After the name, how many problems, warnings and notes it has (Update-SectionBadge), each in its own color.
+    $Count = New-Object System.Windows.Controls.TextBlock
+    $Count.FontSize = 12.5
+    $Count.Margin = New-Object System.Windows.Thickness 12, 0, 0, 0
+    $Count.VerticalAlignment = 'Center'
+    $Count.Visibility = 'Collapsed'
+    [void]$Title.Children.Add($Count)
+    if ($null -eq $script:Det.SectionCounts) { $script:Det.SectionCounts = @{} }
+    $script:Det.SectionCounts[$Name] = $Count
     [void]$Stack.Children.Add($Title)
     $Card.Child = $Stack
     [void]$script:Det.SectionsPanel.Children.Add($Card)
@@ -16580,7 +16639,7 @@ function Update-AttentionList {
     $Folded = [bool]$script:Det.AttentionFolded
     $script:Det.AttentionList.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
     $script:Det.AttentionChevron.Text = if ($Folded) { [string][char]0xE76C } else { [string][char]0xE70D } # right, down
-    $script:Det.AttentionHeader.ToolTip = if ($Folded) { 'Show the list' } else { 'Hide the list' }
+    $script:Det.AttentionHeader.ToolTip = "$(if ($Folded) { 'Show the list' } else { 'Hide the list' })`nF8 goes to the next problem or warning below, Shift+F8 to the one above."
     $script:Det.AttentionPanel.Visibility = if ($Lines.Count) { 'Visible' } else { 'Collapsed' }
 }
 
