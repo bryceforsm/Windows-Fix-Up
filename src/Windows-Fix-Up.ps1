@@ -90,7 +90,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.20'
+$ScriptVersion = '2027.01.01.21'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -8061,6 +8061,14 @@ Invoke-Check 'Network ports' {
 }
 
 # ---------------------------------------------------------------------------
+# Check a connection: one row, and the window gives it a panel of its own (New-EndpointPanel) where a server, address
+# or web address and a port are typed and checked step by step. On this computer only.
+Start-Section 'Check a connection'
+Invoke-Check 'Check a connection' {
+    Add-Item 'Check a server' '' 'Info' '' -Probe @{ Kind = 'Endpoint' }
+}
+
+# ---------------------------------------------------------------------------
 Start-Section 'Security'
 Invoke-Check 'Antivirus' {
     $Products = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object {
@@ -10660,6 +10668,7 @@ function Remove-DetailRow($Row) {
 function Stop-DetailCollection {
     Stop-DetailLive
     Stop-SwitchProbe
+    Stop-EndpointCheck
     Stop-RunningAction
     $script:Det.Poll.Stop()
     $Shells = @($script:Det.Shells)
@@ -10818,8 +10827,9 @@ function Receive-DetailItem {
         if ($Msg.Kind -eq 'Section') { if ($script:Det.Workers -eq 1) { $script:Det.DetailsStatus.Text = "Collecting: $($Msg.Section)..." } }
         elseif ($Msg.Kind -eq 'Item') {
             $Msg.Seq = ++$script:Det.Seq
-            # The row buttons would run on this computer, not on the one the row is about.
-            if ($script:Det.Target) { $Msg.Probe = $null; $Msg.Action = $null }
+            # The row buttons would run on this computer, not on the one the row is about (and Check a connection is
+            # left out: it is all a panel that runs here).
+            if ($script:Det.Target) { if ("$($Msg.Probe.Kind)" -eq 'Endpoint') { continue }; $Msg.Probe = $null; $Msg.Action = $null }
             [void]$script:Det.Items.Add($Msg); Add-DetailRow $Msg; Move-DetailRowToPlace $Msg; Update-GlanceFromItem $Msg; Update-SectionBadge $Msg.Section
             if ($script:Det.Workers -gt 1) { $script:Det.DetailsStatus.Text = "Collecting$Where... $($script:Det.Items.Count) details so far." }
         }
@@ -10912,7 +10922,7 @@ function New-DetailIcon([string]$Level) {
 $SectionGlyphs = @{
     'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor' = 0xE950; 'Memory' = 0xE964
     'Graphics and displays' = 0xE7F4
-    'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
+    'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B; 'Check a connection' = 0xE703
     'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
     'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
     'Windows 11 compatibility' = 0xE73E; 'Apps, Office and Search' = 0xE71D
@@ -11886,6 +11896,1025 @@ function Stop-SwitchProbe {
     try { $State.Shell.Dispose() } catch { }
 }
 
+# --- Check a connection (its own section in System details) ---
+# One server, step by step: its name (DNS: what programs get, and what each DNS server this computer uses answers),
+# the way out (the adapter and the router), ping, the port (TCP), and when the port is blocked, whether the Windows
+# Firewall is what blocks it; then for web and other secure ports the secure connection (TLS: the certificate) and a
+# web request with curl (the HTTP status code and where the time goes). Each step goes to $Shared.Steps as it finishes,
+# for the window to show it, and $Shared.Verdict says what it comes to.
+$EndpointScript = @'
+param($Target, [string]$PortText, $Shared)
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$Begun = Get-Date
+function Add-Step([string]$Name, [string]$State, [string]$Text, $Ms = $null, $Lines = @(), $Timing = $null) {
+    [void]$Shared.Steps.Add(@{ Name = $Name; State = $State; Text = $Text; Ms = $Ms; Lines = @($Lines | Where-Object { $_ }); Timing = $Timing })
+}
+function New-Line([string]$Label, [string]$Value, [string]$Copy = '') { if ("$Value".Trim()) { $L = @{ Label = $Label; Value = "$Value".Trim() }; if ($Copy) { $L.Copy = $Copy; $L.CopyTip = "Copy: $Copy" }; $L } }
+function Get-Ms($Clock) { [int][Math]::Round($Clock.Elapsed.TotalMilliseconds) }
+function Set-Verdict([string]$State, [string]$Title, [string]$Text, [string]$Code = '', $TotalMs = $null) { $Shared.Verdict = @{ State = $State; Title = $Title; Text = $Text; Code = $Code; TotalMs = $TotalMs } }
+function Test-Private($Ip) {
+    if ($Ip.AddressFamily -eq 'InterNetworkV6') { return $Ip.IsIPv6LinkLocal -or $Ip.IsIPv6SiteLocal -or "$Ip" -match '^(?i)f[cd]' -or [Net.IPAddress]::IsLoopback($Ip) }
+    return "$Ip" -match '^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)'
+}
+
+# What was typed: a name, an address, name:port, [IPv6]:port, \\server\share, or a web address (http:// or https://,
+# maybe with a path).
+$Raw = "$Target".Trim()
+$Scheme = ''; $PathPart = '/'; $Name = ''; $TextPort = 0
+if ($Raw -match '^(?i)https?://') {
+    $U = $null
+    if ([Uri]::TryCreate($Raw, [UriKind]::Absolute, [ref]$U)) {
+        $Scheme = $U.Scheme.ToLowerInvariant(); $Name = $U.DnsSafeHost; $PathPart = $U.PathAndQuery
+        if ($Raw -match '^(?i)https?://(\[[^\]]+\]|[^/:?#]+):(\d+)') { $TextPort = [int]$Matches[2] }
+    }
+} elseif ($Raw -match '^\[([0-9A-Fa-f:.%]+)\](?::(\d+))?$') { $Name = $Matches[1]; if ($Matches[2]) { $TextPort = [int]$Matches[2] } }
+elseif ($Raw -match '^([^\s:/\\]+):(\d+)$') { $Name = $Matches[1]; $TextPort = [int]$Matches[2] }
+else { $Name = @(($Raw -replace '^\\\\', '') -split '[/\\\s]')[0] }
+if (-not $Name) { return @{ Error = 'Type a server name, an address or a web address to check.' } }
+$Port = if ($TextPort) { $TextPort } elseif ("$PortText" -match '^\s*(\d+)') { [int]$Matches[1] } else { 443 }
+if ($Scheme -eq 'http' -and -not $TextPort -and $Port -eq 443) { $Port = 80 }
+if ($Scheme -eq 'https' -and -not $TextPort -and $Port -eq 80) { $Port = 443 }
+if ($Port -lt 1 -or $Port -gt 65535) { return @{ Error = "$Port is not a port: ports go from 1 to 65535." } }
+# Secure (TLS) ports, and the ports web servers and proxies use.
+$Secure = if ($Scheme) { $Scheme -eq 'https' } else { @(443, 8443, 9443, 4443, 10443, 636, 3269, 993, 995, 465, 990, 5986, 5061, 8531) -contains $Port }
+$Web = [bool]$Scheme -or @(443, 8443, 9443, 4443, 10443, 80, 8080, 8000, 8008, 8888, 8530, 8531, 5985, 5986, 3128) -contains $Port
+if (-not $Scheme -and $Web) { $Scheme = if ($Secure) { 'https' } else { 'http' } }
+$Literal = $null; $IsAddress = [Net.IPAddress]::TryParse($Name, [ref]$Literal)
+$HostPart = if ($IsAddress -and $Literal.AddressFamily -eq 'InterNetworkV6') { "[$Name]" } else { $Name }
+$Url = if ($Web) { "$($Scheme)://$HostPart$(if (($Scheme -eq 'https' -and $Port -ne 443) -or ($Scheme -eq 'http' -and $Port -ne 80)) { ":$Port" })$PathPart" } else { '' }
+$Shared.Summary = @{ Name = $Name; Port = $Port; Url = $Url }
+
+# 1. The name.
+$Shared.Now = "Looking up $Name (DNS)..."
+$Addresses = @()
+if ($IsAddress) {
+    $Addresses = @($Literal)
+    $Back = ''
+    try { $Back = "$(@(Resolve-DnsName -Name $Name -Type PTR -QuickTimeout -ErrorAction Stop | Where-Object { $_.NameHost })[0].NameHost)" } catch { }
+    Add-Step 'Name (DNS)' 'Skip' "An address: nothing to look up.$(if ($Back) { " Its name in DNS: $Back." })"
+} else {
+    # What programs get (the hosts file and the cache too), then each DNS server on its own.
+    $Clock = [Diagnostics.Stopwatch]::StartNew(); $Failure = $null
+    try { $Addresses = @([System.Net.Dns]::GetHostAddresses($Name) | Sort-Object { if ($_.AddressFamily -eq 'InterNetwork') { 0 } else { 1 } }) } catch { $Failure = $_.Exception; while ($Failure.InnerException) { $Failure = $Failure.InnerException } }
+    $Took = Get-Ms $Clock
+    $HostsLines = @(Get-Content -LiteralPath (Join-Path $env:windir 'System32\drivers\etc\hosts') -ErrorAction SilentlyContinue | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ -and @($_ -split '\s+' | Select-Object -Skip 1) -contains $Name })
+    $Alias = @()
+    try { $Alias = @(Resolve-DnsName -Name $Name -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { "$($_.Type)" -eq 'CNAME' } | ForEach-Object { $_.NameHost }) } catch { }
+    $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' })
+    $Servers = @($Up | ForEach-Object { $_.DNSServer } | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique -First 4)
+    $PerServer = @(); $Knows = 0; $NoSuch = 0
+    foreach ($S in $Servers) {
+        $Shared.Now = "Asking the DNS server $S..."
+        $SClock = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            $Got = @(Resolve-DnsName -Name $Name -Server $S -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
+            $Knows++
+            $PerServer += New-Line "DNS server $S" "$(if ($Got) { $Got -join ', ' } else { 'knows the name, but no address for it' }) ($(Get-Ms $SClock) ms)"
+        } catch {
+            $Code = [int]$_.Exception.NativeErrorCode
+            if ($Code -eq 9003) { $NoSuch++ }
+            $PerServer += New-Line "DNS server $S" "$(switch ($Code) { 9003 { 'no such name' } 1460 { 'no answer (timed out)' } 9002 { 'server failure' } 9501 { 'no address for it' } default { "failed: $($_.Exception.Message)" } }) ($(Get-Ms $SClock) ms)"
+        }
+    }
+    $Lines = @(
+        New-Line 'Addresses' (($Addresses | ForEach-Object { "$_" }) -join ', ')
+        if ($Alias) { New-Line 'Another name for' ($Alias -join ' -> ') }
+        if ($HostsLines) { New-Line 'Hosts file' ($HostsLines -join '; ') }
+        if ($Knows -and $NoSuch) { New-Line 'Note' 'Some DNS servers know this name and others do not: a name inside a company network is often known only to its own DNS servers (or only over its VPN).' }
+    ) + $PerServer
+    if ($Addresses) {
+        $Plural = if ($Addresses.Count -ne 1) { 'es' } else { '' }
+        if ($HostsLines) { Add-Step 'Name (DNS)' 'Warn' "Found $($Addresses.Count) address$Plural in $Took ms, from the hosts file: programs use the address written there, whatever DNS says." $Took $Lines }
+        else { Add-Step 'Name (DNS)' 'Ok' "Found $($Addresses.Count) address$Plural in $Took ms." $Took $Lines }
+    } else {
+        $Kind = if ($Failure -is [System.Net.Sockets.SocketException]) { "$($Failure.SocketErrorCode)" } else { '' }
+        $Why = switch ($Kind) {
+            'HostNotFound' { "The name is not known: no DNS server this computer asks has it.$(if ($Name -notmatch '\.') { ' Try the full name (such as ' + $Name + '.contoso.com).' }) Check the spelling; a server inside a company network may need the VPN." }
+            'TryAgain' { 'No DNS server answered in time.' }
+            'NoData' { 'The name exists, but it has no address.' }
+            default { "The name could not be looked up$(if ($Failure) { " ($($Failure.Message))" })." }
+        }
+        Add-Step 'Name (DNS)' 'Fail' $Why $Took $Lines
+        Set-Verdict 'Fail' 'Name not found' "$Name could not be looked up, so nothing can connect to it. $Why"
+        return @{ Done = $true }
+    }
+}
+$First = $Addresses[0]
+
+# 2. The way out: the adapter and the router (or a VPN) the traffic leaves by.
+$Shared.Now = 'Finding the way out...'
+$Via = @(Find-NetRoute -RemoteIPAddress "$First" -ErrorAction SilentlyContinue)
+$Source = "$(@($Via | Where-Object { $_.IPAddress })[0].IPAddress)"
+$Hop = @($Via | Where-Object { $null -ne $_.NextHop })[0]
+$OutIndex = $null
+if ($Hop) {
+    $OutIndex = $Hop.InterfaceIndex
+    $Adapter = Get-NetAdapter -InterfaceIndex $Hop.InterfaceIndex -ErrorAction SilentlyContinue
+    $Vpn = "$($Adapter.InterfaceDescription) $($Hop.InterfaceAlias)" -match '(?i)VPN|TAP-|WireGuard|Wintun|AnyConnect|GlobalProtect|PANGP|Forti|Juniper|Pulse|Ivanti|Zscaler|SonicWall|Check ?Point|OpenVPN|Tailscale|ZeroTier|Netskope|WARP|PPP|WAN Miniport'
+    $Through = if ("$($Hop.NextHop)" -in '0.0.0.0', '::') { 'straight to it on the local network (no router in between)' } else { "through the router $($Hop.NextHop)" }
+    if ([Net.IPAddress]::IsLoopback($First)) { Add-Step 'Way out' 'Info' 'It is this computer itself.' }
+    else { Add-Step 'Way out' 'Info' "Leaves by $($Hop.InterfaceAlias)$(if ($Vpn) { ' (a VPN)' }), $Through." $null @((New-Line 'Adapter' "$($Adapter.InterfaceDescription)"), (New-Line 'From address' $Source)) }
+} else { Add-Step 'Way out' 'Warn' 'No route to this address: this computer has no network that leads there (a VPN that is not connected, or the wrong network).' }
+
+# 3. Ping: many servers do not answer, so no answer only counts as a note.
+$Shared.Now = 'Pinging...'
+$Pinger = New-Object System.Net.NetworkInformation.Ping
+$Times = @(); $Lost = 0
+for ($k = 0; $k -lt 4; $k++) {
+    $R = try { $Pinger.Send($First, 1000) } catch { $null }
+    if ($R -and "$($R.Status)" -eq 'Success') { $Times += [double]$R.RoundtripTime } else { $Lost++ }
+    if ($k -lt 3) { Start-Sleep -Milliseconds 120 }
+}
+if ($Times) {
+    $Avg = [int][Math]::Round(($Times | Measure-Object -Average).Average)
+    $Range = "$([int]($Times | Measure-Object -Minimum).Minimum) to $([int]($Times | Measure-Object -Maximum).Maximum) ms"
+    Add-Step 'Ping' $(if ($Lost) { 'Warn' } else { 'Ok' }) "Answers in $Avg ms on average ($Range), $Lost of 4 lost." $Avg
+} else { Add-Step 'Ping' 'Info' 'Does not answer pings. Many servers and firewalls never do, so this alone says nothing.' }
+
+# 4. The port: every address at once (up to 4), for up to 4 seconds.
+$Shared.Now = "Connecting to port $Port..."
+$Attempts = @(foreach ($A in @($Addresses | Select-Object -First 4)) {
+    $Client = New-Object System.Net.Sockets.TcpClient($A.AddressFamily)
+    @{ Address = $A; Client = $Client; Task = $Client.ConnectAsync($A, $Port); Ms = $null; Kind = ''; Message = '' }
+})
+$Clock = [Diagnostics.Stopwatch]::StartNew()
+while ($Clock.ElapsedMilliseconds -lt 4000) {
+    foreach ($At in $Attempts) { if ($null -eq $At.Ms -and $At.Task.IsCompleted) { $At.Ms = Get-Ms $Clock } }
+    if (-not @($Attempts | Where-Object { $null -eq $_.Ms }).Count) { break }
+    Start-Sleep -Milliseconds 5
+}
+foreach ($At in $Attempts) {
+    if (-not $At.Task.IsCompleted) { $At.Kind = 'Timeout' }
+    elseif ($At.Task.IsFaulted) {
+        $E = $At.Task.Exception; while ($E.InnerException) { $E = $E.InnerException }
+        $At.Kind = if ($E -is [System.Net.Sockets.SocketException]) { "$($E.SocketErrorCode)" } else { 'Other' }
+        $At.Message = "$($E.Message)"
+    } elseif ($At.Client.Connected) { $At.Kind = 'Open' }
+    else { $At.Kind = 'Other' }
+    if ($At.Address.AddressFamily -eq 'InterNetworkV6' -and $At.Kind -in 'HostUnreachable', 'NetworkUnreachable') { $At.Kind = 'NoIPv6' }
+    try { $At.Client.Close() } catch { }
+}
+$Words = @{ Open = 'open'; ConnectionRefused = 'refused'; TimedOut = 'no answer'; Timeout = 'no answer'; AccessDenied = 'blocked on this computer'; NoIPv6 = 'no IPv6 on this network'; HostUnreachable = 'no way there'; NetworkUnreachable = 'no way there' }
+$PortLines = @(foreach ($At in $Attempts) { New-Line "$($At.Address)" "$(if ($Words[$At.Kind]) { $Words[$At.Kind] } else { $At.Message })$(if ($null -ne $At.Ms) { " ($($At.Ms) ms)" } else { ' (in 4 seconds)' })" })
+$Open = @($Attempts | Where-Object { $_.Kind -eq 'Open' })[0]
+$Kinds = @($Attempts | ForEach-Object { $_.Kind } | Where-Object { $_ -ne 'NoIPv6' })
+if (-not $Kinds) { $Kinds = @('NetworkUnreachable') }
+$Blocked = ''; $NotHere = ' It is not the Windows Firewall here.'
+if ($Open) {
+    $Some = if ($Attempts.Count -gt 1 -and @($Attempts | Where-Object { $_.Kind -notin 'Open', 'NoIPv6' }).Count) { ' Not on every address, though (see below): programs that try another one first wait longer.' } else { '' }
+    Add-Step "Port $Port (TCP)" 'Ok' "Open: connected in $($Open.Ms) ms.$Some" $Open.Ms $(if ($Attempts.Count -gt 1) { $PortLines })
+} else {
+    $Blocked = if ($Kinds -contains 'AccessDenied') { 'AccessDenied' } elseif ($Kinds -contains 'ConnectionRefused') { 'Refused' } elseif (-not @($Kinds | Where-Object { $_ -notin 'HostUnreachable', 'NetworkUnreachable' }).Count) { 'Unreachable' } else { 'Timeout' }
+    $Why = switch ($Blocked) {
+        'AccessDenied' { 'Blocked on this computer: Windows turned the connection down before it left (the Windows Firewall or a security program). The next step shows which.' }
+        'Refused' { "Refused: the server answered, but nothing takes connections on port $Port. The program or service is not running there, it uses another port, or a firewall at the server turns connections away." }
+        'Unreachable' { 'No way to it: no network leads to this address (a VPN that is not connected, or the wrong network).' }
+        default { 'No answer in 4 seconds: the server is off, or a firewall on the way (on the network or at the server) silently drops the connection.' }
+    }
+    Add-Step "Port $Port (TCP)" 'Fail' $Why $(@($Attempts | Where-Object { $null -ne $_.Ms -and $_.Kind -ne 'NoIPv6' } | ForEach-Object { $_.Ms })[0]) $PortLines
+}
+
+# 5. When it is blocked: is it the Windows Firewall? A Windows Firewall block fails at once (access denied); a block
+# that times out or is refused happens past this computer. The rules, the network's profile and its default for going
+# out, the blocked-connection records (when auditing of them is on) and any other firewall say the rest.
+$Proxy = $null
+if ($Web) {
+    try { $P = [System.Net.WebRequest]::GetSystemWebProxy().GetProxy([Uri]$Url); if ($P -and $P.Authority -ne ([Uri]$Url).Authority) { $Proxy = $P } } catch { }
+}
+if ($Open) { Add-Step 'Windows Firewall' 'Ok' 'Not in the way: the connection got out.' }
+else {
+    $Shared.Now = 'Checking the Windows Firewall...'
+    function Test-FwPort($Values, [int]$P) {
+        foreach ($V in @($Values)) {
+            $V = "$V"
+            if ($V -eq 'Any') { return $true }
+            if ($V -match '^\d+$' -and [int]$V -eq $P) { return $true }
+            if ($V -match '^(\d+)-(\d+)$' -and $P -ge [int]$Matches[1] -and $P -le [int]$Matches[2]) { return $true }
+        }
+        return $false
+    }
+    function ConvertTo-Number($Ip) { $B = $Ip.GetAddressBytes(); [Array]::Reverse($B); [BitConverter]::ToUInt32($B, 0) }
+    function Test-FwAddress($Values, $Ip) {
+        $Private = Test-Private $Ip
+        $V4 = $Ip.AddressFamily -eq 'InterNetwork'
+        foreach ($V in @($Values)) {
+            $V = "$V"
+            if ($V -eq 'Any') { return $true }
+            if ($V -in 'LocalSubnet', 'LocalSubnet4', 'LocalSubnet6', 'Intranet', 'PlayToDevice') { if ($Private) { return $true }; continue }
+            if ($V -eq 'Internet') { if (-not $Private) { return $true }; continue }
+            if ($V -eq "$Ip") { return $true }
+            if (-not $V4) { continue }
+            $X = ConvertTo-Number $Ip
+            if ($V -match '^([\d.]+)/(\d+)$') { $Bits = [int]$Matches[2]; $Mask = if ($Bits -eq 0) { [uint32]0 } else { [uint32]([uint64]4294967295 -shl (32 - $Bits) -band 4294967295) }; if (($X -band $Mask) -eq ((ConvertTo-Number ([Net.IPAddress]$Matches[1])) -band $Mask)) { return $true } }
+            elseif ($V -match '^([\d.]+)/([\d.]+)$') { $Mask = ConvertTo-Number ([Net.IPAddress]$Matches[2]); if (($X -band $Mask) -eq ((ConvertTo-Number ([Net.IPAddress]$Matches[1])) -band $Mask)) { return $true } }
+            elseif ($V -match '^([\d.]+)-([\d.]+)$') { if ($X -ge (ConvertTo-Number ([Net.IPAddress]$Matches[1])) -and $X -le (ConvertTo-Number ([Net.IPAddress]$Matches[2]))) { return $true } }
+        }
+        return $false
+    }
+    $Me = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $Service = Get-Service -Name mpssvc -ErrorAction SilentlyContinue
+    $NetProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { -not $OutIndex -or $_.InterfaceIndex -eq $OutIndex })
+    $NetKinds = @($NetProfiles | ForEach-Object { if ("$($_.NetworkCategory)" -eq 'DomainAuthenticated') { 'Domain' } else { "$($_.NetworkCategory)" } } | Select-Object -Unique)
+    if (-not $NetKinds) { $NetKinds = @('Public') }
+    $Profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { $NetKinds -contains "$($_.Name)" })
+    $On = @($Profiles | Where-Object { "$($_.Enabled)" -eq 'True' })
+    $OutBlock = @($On | Where-Object { "$($_.DefaultOutboundAction)" -eq 'Block' })
+    # The rules that match this port and address, read where Windows keeps them: this computer's own, a policy's
+    # (Group Policy) and device management's (Intune), each rule one line of Key=Value pairs. A rule for another
+    # program (or service) is listed too, but it does not block this check.
+    function Get-FwMatches([string]$Action) {
+        $Stores = @(
+            @{ Key = 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules'; Policy = $false }
+            @{ Key = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules'; Policy = $true }
+            @{ Key = 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\Mdm\FirewallRules'; Policy = $true }
+        )
+        foreach ($Store in $Stores) {
+            $Key = Get-Item -LiteralPath $Store.Key -ErrorAction SilentlyContinue
+            if (-not $Key) { continue }
+            foreach ($Id in @($Key.GetValueNames())) {
+                $Rule = @{}
+                foreach ($Pair in ("$($Key.GetValue($Id))" -split '\|')) {
+                    $Kv = $Pair -split '=', 2
+                    if ($Kv.Count -ne 2) { continue }
+                    $Rule[$Kv[0]] = @(@($Rule[$Kv[0]]) + @($Kv[1] -split ',') | Where-Object { $_ })
+                }
+                if ("$($Rule.Action)" -ne $Action -or "$($Rule.Dir)" -ne 'Out' -or "$($Rule.Active)" -ne 'TRUE') { continue }
+                if ($Rule.Profile -and -not @($NetKinds | Where-Object { @($Rule.Profile) -contains $_ }).Count) { continue }
+                if ($Rule.Protocol -and "$($Rule.Protocol)" -ne '6') { continue }
+                if ($Rule.RPort -and -not (Test-FwPort @($Rule.RPort) $Port)) { continue }
+                if ($Rule.RA4 -or $Rule.RA6) {
+                    $Addr = if ($First.AddressFamily -eq 'InterNetworkV6') { @($Rule.RA6) } else { @($Rule.RA4) }
+                    if (-not @($Addr | Where-Object { $_ }).Count -or -not (Test-FwAddress $Addr $First)) { continue }
+                }
+                $App = "$($Rule.App)"; $Svc = "$($Rule.Svc)"
+                $Path = [Environment]::ExpandEnvironmentVariables($App)
+                $Name = "$($Rule.Name)"
+                if (-not $Name -or $Name.StartsWith('@')) { $Name = $Id } # (a name in a resource file: its ID instead)
+                @{ Name = $Name; Program = $(if ($App) { $App } elseif ($Svc) { "service $Svc" } else { '' }); Ours = (-not $App -or $Path -eq $Me) -and -not $Svc; Policy = $Store.Policy }
+            }
+        }
+    }
+    $Blocks = @(); $Allows = @()
+    if ($Service.Status -eq 'Running' -and $On) { $Blocks = @(Get-FwMatches 'Block'); if ($OutBlock) { $Allows = @(Get-FwMatches 'Allow' | Where-Object { $_.Ours }) } }
+    $Drops = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5157; StartTime = $Begun.AddSeconds(-5) } -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { @($Addresses | ForEach-Object { "$_" }) -contains "$($_.Properties[5].Value)" -and "$($_.Properties[6].Value)" -eq "$Port" })
+    $Others = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | Where-Object { (([int64]$_.productState -shr 8) -band 0xFF) -in 0x10, 0x11 -and "$($_.displayName)" -notmatch 'Windows' } | ForEach-Object { "$($_.displayName)" })
+    $Ours = @($Blocks | Where-Object { $_.Ours })
+    $FwLines = @(
+        New-Line 'This network' "$($NetKinds -join ', ') network: the Windows Firewall is $(if ($Service.Status -ne 'Running') { 'not running' } elseif ($On) { 'on' } else { 'off' })$(if ($On) { ", and going out is $(if ($OutBlock) { 'blocked unless a rule allows it' } else { 'allowed unless a rule blocks it' })" })"
+        foreach ($B in $Blocks) { New-Line 'Block rule' "$($B.Name)$(if ($B.Program) { " (only for $($B.Program))" })$(if ($B.Policy) { ', set by a policy' })" }
+        if ($OutBlock) { New-Line 'Allow rules' $(if ($Allows) { (@($Allows | Select-Object -First 3 | ForEach-Object { $_.Name }) -join '; ') } else { "none for port $Port" }) }
+        if ($Drops) { New-Line 'Blocked-connection records' "$($Drops.Count) for this connection (Windows Filtering Platform filter $($Drops[0].Properties[8].Value))" }
+        if ($Others) { New-Line 'Other firewall' ($Others -join ', ') }
+    )
+    $Policy = if (@($Ours | Where-Object { $_.Policy }).Count -or @(Get-NetFirewallProfile -PolicyStore RSOP -ErrorAction SilentlyContinue | Where-Object { $NetKinds -contains "$($_.Name)" -and "$($_.DefaultOutboundAction)" -eq 'Block' }).Count) { ' It comes from a policy: ask IT.' } else { '' }
+    $Past = if ($Blocked -eq 'Refused') { 'was refused' } elseif ($Blocked -eq 'Unreachable') { 'found no route' } else { 'timed out' }
+    if ($Ours) { Add-Step 'Windows Firewall' 'Fail' "The Windows Firewall blocks it: the rule ""$($Ours[0].Name)"" blocks port $Port going out.$Policy" $null $FwLines; $Blocked = 'Firewall' }
+    elseif ($OutBlock -and -not $Allows) { Add-Step 'Windows Firewall' 'Fail' "The Windows Firewall blocks it: on this network it blocks everything going out unless a rule allows it, and no rule allows port $Port.$Policy" $null $FwLines; $Blocked = 'Firewall' }
+    elseif ($Drops) { Add-Step 'Windows Firewall' 'Fail' 'Windows blocked it: its records of blocked connections list this one (the Windows Firewall, or a program that uses Windows to filter connections).' $null $FwLines; $Blocked = 'Firewall' }
+    elseif ($Blocked -eq 'AccessDenied') { Add-Step 'Windows Firewall' 'Warn' "No Windows Firewall rule blocks it, yet Windows turned it down: $(if ($Others) { "most likely $($Others -join ' or ')" } else { 'a security program on this computer' }) blocks it." $null $FwLines }
+    elseif ($Blocks) { $B = $Blocks[0]; $NotHere = " A Windows Firewall rule blocks this port for $($B.Program), though (see below)."; Add-Step 'Windows Firewall' 'Warn' "Not for this check, but the rule ""$($B.Name)"" blocks port $Port for $($B.Program): if that is what cannot connect, the Windows Firewall is why.$(if ($B.Policy) { ' It comes from a policy: ask IT.' })" $null $FwLines }
+    else { Add-Step 'Windows Firewall' 'Ok' "Not the Windows Firewall: no rule of it blocks port $Port to this address, and it lets connections out. A block on this computer fails at once; this one $Past, which happens past this computer: on the network, or at the server.$(if ($Others) { " ($($Others -join ', ') is a firewall here too.)" })" $null $FwLines }
+}
+
+# 6. The proxy, for a web address: web requests go through it, even when a direct connection is blocked.
+if ($Proxy) { Add-Step 'Proxy' 'Info' "Web requests to it go through the proxy $($Proxy.Authority)." }
+
+# A connection through the proxy: CONNECT, then the server's own answer goes through it.
+function Open-Tunnel($ProxyUri, [string]$To) {
+    $C = New-Object System.Net.Sockets.TcpClient
+    $C.ReceiveTimeout = 8000; $C.SendTimeout = 8000
+    if (-not $C.ConnectAsync($ProxyUri.Host, $ProxyUri.Port).Wait(5000) -or -not $C.Connected) { $C.Close(); throw "The proxy $($ProxyUri.Authority) does not answer." }
+    $S = $C.GetStream()
+    $Ask = [Text.Encoding]::ASCII.GetBytes("CONNECT $To HTTP/1.1`r`nHost: $To`r`n`r`n")
+    $S.Write($Ask, 0, $Ask.Length)
+    $Head = New-Object System.Text.StringBuilder
+    while (-not $Head.ToString().EndsWith("`r`n`r`n") -and $Head.Length -lt 8192) { $X = $S.ReadByte(); if ($X -lt 0) { break }; [void]$Head.Append([char]$X) }
+    $Status = @($Head.ToString() -split "`r`n")[0]
+    if ($Status -notmatch '^HTTP/\S+\s+200') { $C.Close(); throw "The proxy turned it down: $Status" }
+    return $C
+}
+
+# 7. The secure connection (TLS): the certificate the server shows, and whether this computer trusts it.
+$TlsBad = ''
+if ($Secure -and ($Open -or $Proxy)) {
+    $Shared.Now = 'Opening a secure connection (TLS)...'
+    $Sni = $Name
+    $Client = $null; $Ssl = $null
+    try {
+        if ($Open) {
+            $Client = New-Object System.Net.Sockets.TcpClient($Open.Address.AddressFamily)
+            $Client.ReceiveTimeout = 8000; $Client.SendTimeout = 8000
+            if (-not $Client.ConnectAsync($Open.Address, $Port).Wait(4000)) { throw 'The server stopped answering.' }
+        } else { $Client = Open-Tunnel $Proxy "$($HostPart):$Port" }
+        $Seen = @{ Errors = ''; Cert = $null; Status = @(); Path = @() }
+        $Check = [System.Net.Security.RemoteCertificateValidationCallback]({
+            param($Sender, $Cert, $Chain, $Errors)
+            $Seen.Errors = "$Errors"
+            if ($Cert) { $Seen.Cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $Cert }
+            if ($Chain) {
+                $Seen.Status = @($Chain.ChainStatus | ForEach-Object { "$($_.Status)" })
+                $Seen.Path = @($Chain.ChainElements | ForEach-Object { $_.Certificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) })
+            }
+            return $true
+        }.GetNewClosure())
+        $Ssl = New-Object System.Net.Security.SslStream($Client.GetStream(), $false, $Check)
+        $Clock = [Diagnostics.Stopwatch]::StartNew()
+        $Ssl.AuthenticateAsClient($Sni, $null, [System.Security.Authentication.SslProtocols]::None, $false)
+        $Took = Get-Ms $Clock
+        $Cert = $Seen.Cert
+        $Protocol = "$($Ssl.SslProtocol)" -replace '^Tls(\d)(\d)$', 'TLS $1.$2' -replace '^Tls$', 'TLS 1.0'
+        $Cipher = if ($Ssl.PSObject.Properties['NegotiatedCipherSuite']) { "$($Ssl.NegotiatedCipherSuite)" } else { "$($Ssl.CipherAlgorithm) $($Ssl.CipherStrength)-bit" }
+        $For = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        $By = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $true)
+        $San = @($Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })[0]
+        $Names = @("$(if ($San) { $San.Format($false) })" -split ',\s*' | ForEach-Object { $_ -replace '^(DNS Name|IP Address)=', '' } | Where-Object { $_ })
+        $Left = [int][Math]::Floor(($Cert.NotAfter - (Get-Date)).TotalDays)
+        $Inspector = ''
+        if ("$($Seen.Path -join ' ') $By" -match '(?i)(Zscaler|Netskope|Palo ?Alto|Forti\w*|Forcepoint|Sophos|Umbrella|Blue ?Coat|Symantec Web|McAfee Web|Skyhigh|Cloudflare (Gateway|for Teams)|Check ?Point|Barracuda|WatchGuard|SonicWall|iboss|Menlo|Kaspersky|ESET|Avast|AVG|Bitdefender|Norton)') { $Inspector = $Matches[1] }
+        $Problems = @(
+            if ($Seen.Errors -match 'RemoteCertificateNameMismatch') { if ($IsAddress) { "It is made out to $For, not to this address (normal when connecting by address)." } else { "It is made out to $For, not to ${Name}: programs refuse it." } }
+            if ($Seen.Status -contains 'NotTimeValid' -or $Left -lt 0) { "It ran out on $($Cert.NotAfter.ToString('d'))." }
+            if ($Seen.Status -contains 'Revoked') { 'It was revoked.' }
+            if (@($Seen.Status | Where-Object { $_ -in 'UntrustedRoot', 'PartialChain' }).Count) { 'This computer does not trust who issued it: a self-signed certificate, or a company''s own that this computer lacks.' }
+        )
+        $Unsure = @($Seen.Status | Where-Object { $_ -in 'RevocationStatusUnknown', 'OfflineRevocation' }).Count
+        $Lines = @(
+            New-Line 'Certificate for' $For
+            $Names = @($Names | Where-Object { $_ -ne $For })
+            if ($Names) { New-Line 'Also valid for' "$(($Names | Select-Object -First 6) -join ', ')$(if ($Names.Count -gt 6) { " and $($Names.Count - 6) more" })" }
+            New-Line 'Issued by' $By
+            if ($Seen.Path.Count -gt 1) { New-Line 'Chain' ($Seen.Path -join ' > ') }
+            New-Line 'Valid until' "$($Cert.NotAfter.ToString('d')) ($(if ($Left -ge 0) { "$Left day$(if ($Left -ne 1) { 's' }) left" } else { 'ran out' }))"
+            New-Line 'Protocol' "$Protocol, $Cipher"
+            if (-not $Open) { New-Line 'Through' "the proxy $($Proxy.Authority)" }
+            if ($Inspector) { New-Line 'Inspected by' "$Inspector opens secure connections to look inside them: the certificate is its own, not the server's." }
+            if ($Unsure) { New-Line 'Revocation' 'could not be checked (the list of revoked certificates could not be reached)' }
+        )
+        if ($Problems -and -not ($IsAddress -and $Problems.Count -eq 1 -and $Seen.Errors -match 'NameMismatch' -and $Seen.Errors -notmatch 'Chain')) { $TlsBad = $Problems -join ' '; Add-Step 'Secure connection (TLS)' 'Fail' "Works, but the certificate is not right. $TlsBad" $Took $Lines }
+        elseif ($Problems) { Add-Step 'Secure connection (TLS)' 'Warn' "$Protocol in $Took ms. $($Problems -join ' ')" $Took $Lines }
+        elseif ($Left -le 14) { Add-Step 'Secure connection (TLS)' 'Warn' "$Protocol in $Took ms, but the certificate runs out in $Left day$(if ($Left -ne 1) { 's' })." $Took $Lines }
+        else { Add-Step 'Secure connection (TLS)' 'Ok' "$Protocol in $Took ms, with a certificate this computer trusts$(if ($Inspector) { " (from $Inspector, which inspects it)" })." $Took $Lines }
+    } catch {
+        $E = $_.Exception; while ($E.InnerException) { $E = $E.InnerException }
+        $Msg = "$($E.Message)"
+        $Text = if ($Msg -match '(?i)closed the transport|forcibly closed|reset|0 bytes|unexpected EOF|end of stream') { "The server closed the connection during the handshake: it does not use TLS on port $Port, or a filter on the way cut it." } else { "It failed: $Msg" }
+        Add-Step 'Secure connection (TLS)' $(if ($Web) { 'Fail' } else { 'Warn' }) $Text
+        if ($Web) { $TlsBad = $Text }
+    } finally { if ($Ssl) { $Ssl.Dispose() }; if ($Client) { $Client.Close() } }
+}
+
+# 8. A web request with curl (part of Windows 10 1803 and later): the HTTP status code, redirects, the server, and
+# where the time goes. Through the proxy when there is one, signing in to it as the person.
+$Code = ''; $Reason = ''; $TotalMs = $null
+$Reasons = @{ '200' = 'OK'; '201' = 'Created'; '202' = 'Accepted'; '204' = 'No Content'; '301' = 'Moved Permanently'; '302' = 'Found'; '303' = 'See Other'; '304' = 'Not Modified'; '307' = 'Temporary Redirect'; '308' = 'Permanent Redirect'; '400' = 'Bad Request'; '401' = 'Unauthorized'; '403' = 'Forbidden'; '404' = 'Not Found'; '405' = 'Method Not Allowed'; '407' = 'Proxy Authentication Required'; '408' = 'Request Timeout'; '429' = 'Too Many Requests'; '500' = 'Internal Server Error'; '502' = 'Bad Gateway'; '503' = 'Service Unavailable'; '504' = 'Gateway Timeout' }
+$Curl = Join-Path $env:windir 'System32\curl.exe'
+if ($Web -and ($Open -or $Proxy)) {
+    $Shared.Now = 'Asking for the page (curl)...'
+    $Format = '\n@@FIXUP %{http_code}|%{http_connect}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_pretransfer}|%{time_starttransfer}|%{time_total}|%{time_redirect}|%{num_redirects}|%{url_effective}|%{size_download}|%{remote_ip}'
+    $Base = @('-sS', '-o', 'NUL', '-D', '-', '-L', '--max-redirs', '5', '--connect-timeout', '5', '--max-time', '12', '-A', 'Windows-Fix-Up-connection-check')
+    if ($Proxy) { $Base += '-x', "$($Proxy.Scheme)://$($Proxy.Authority)", '--proxy-anyauth', '--proxy-user', ':' }
+    $Note = ''; $Extra = @()
+    if (Test-Path -LiteralPath $Curl) {
+        for ($Try = 0; $Try -lt 3; $Try++) {
+            $Out = @(& $Curl @($Base + $Extra + @('-w', $Format, $Url)) 2>&1 | ForEach-Object { "$_" })
+            $Exit = $LASTEXITCODE
+            $Said = ("$(@($Out | Where-Object { $_ -like 'curl: *' })[-1])" -replace '^curl: \(\d+\)\s*', '').Trim().TrimEnd('.')
+            # A certificate that is not trusted, or a revocation list that cannot be reached: again without that check,
+            # for the status code (the TLS step says what is wrong with the certificate).
+            if ($Exit -eq 35 -and $Said -match '(?i)revocation' -and $Extra -notcontains '--ssl-no-revoke') { $Extra += '--ssl-no-revoke'; $Note = 'Checked without the revocation check: the list of revoked certificates could not be reached (often blocked on work networks).'; continue }
+            if (($Exit -eq 60 -or ($Exit -eq 35 -and $Said -match '(?i)CERT|certificate|UNTRUSTED|expired')) -and $Extra -notcontains '-k') { $Extra += '-k'; $Note = 'Checked with the certificate check off, to get an answer: curl does not trust the certificate.'; continue }
+            break
+        }
+        $Meta = @($Out | Where-Object { $_ -like '@@FIXUP *' })[-1]
+        $Statuses = @($Out | Where-Object { $_ -match '^HTTP/\S+\s+\d{3}' } | ForEach-Object { $_.Trim() })
+        if ($Meta) {
+            $F = @("$Meta".Substring(8) -split '\|')
+            if ($F[1] -ne '000' -and $Statuses.Count -gt 1) { $Statuses = @($Statuses | Select-Object -Skip 1) } # (the proxy's answer to CONNECT)
+            $Code = $F[0]
+            $S = @($F[2..8] | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) * 1000 })
+            $TotalMs = [int][Math]::Round($S[5])
+            $Server = "$(@($Out | Where-Object { $_ -match '^(?i)server:\s*(.+)$' })[-1])" -replace '^(?i)server:\s*', ''
+            $Chain = @($Statuses | ForEach-Object { if ($_ -match '^HTTP/\S+\s+(\d{3})\s*(.*)$') { "$($Matches[1]) $(if ($Matches[2].Trim()) { $Matches[2].Trim() } else { $Reasons[$Matches[1]] })".Trim() } })
+            $Reason = if ($Chain) { ($Chain[-1] -replace '^\d{3}\s*', '') } else { $Reasons[$Code] }
+            if (-not $Reason) { $Reason = $Reasons[$Code] }
+            if ($Code -ne '000') {
+                # Where the time went: each step of the last request, and the redirects before it.
+                $Redirect = $S[6]
+                $Seg = @(
+                    if ($Redirect -ge 1) { @{ Name = 'Redirects'; Ms = $Redirect } }
+                    @{ Name = 'DNS'; Ms = [Math]::Max(0, $S[0] - $Redirect) }
+                    @{ Name = 'Connect'; Ms = [Math]::Max(0, $S[1] - [Math]::Max($S[0], $Redirect)) }
+                    if ($S[2] -gt 0) { @{ Name = 'TLS'; Ms = [Math]::Max(0, $S[2] - $S[1]) } }
+                    @{ Name = 'Server'; Ms = [Math]::Max(0, $S[4] - [Math]::Max($S[3], $S[2])) }
+                    @{ Name = 'Download'; Ms = [Math]::Max(0, $S[5] - $S[4]) }
+                )
+                $Command = "curl.exe -v$(if ($Proxy) { " -x $($Proxy.Scheme)://$($Proxy.Authority) --proxy-anyauth --proxy-user :" }) ""$Url"""
+                $Lines = @(
+                    if ($Chain.Count -gt 1) { New-Line 'Answers' ($Chain -join ' -> ') }
+                    if ([int]$F[9] -gt 0) { New-Line 'Ends at' $F[10] }
+                    New-Line 'Server' $Server
+                    New-Line 'Through' $(if ($Proxy) { "the proxy $($Proxy.Authority)" } else { "directly, to $($F[12])" })
+                    New-Line 'Downloaded' "$('{0:N0}' -f [double]$F[11]) bytes"
+                    if ($Note) { New-Line 'Note' $Note }
+                    New-Line 'Try it yourself' $Command $Command
+                )
+                $N = [int]$Code
+                $State = if ($N -lt 400) { 'Ok' } elseif ($N -in 407, 502, 503, 504 -or $N -ge 500) { 'Fail' } else { 'Warn' }
+                $Meaning = switch ($N) {
+                    { $_ -ge 200 -and $_ -lt 300 } { 'It works.' }
+                    { $_ -ge 300 -and $_ -lt 400 } { 'It answers with a redirect.' }
+                    401 { 'It works, and wants a sign-in (normal for many sites and services).' }
+                    403 { 'The server answers, but refuses this request: it may allow only some people, networks or programs.' }
+                    404 { 'The server answers; the page is not there (the server itself is reachable).' }
+                    407 { 'The proxy wants a sign-in that it did not get: at work, tell IT.' }
+                    429 { 'The server answers, but says too many requests: try again later.' }
+                    { $_ -ge 500 } { "The connection works, but the server (or a proxy before it) has a problem$(if ($N -in 502, 503, 504) { ': it is down, overloaded or cannot reach the site behind it' })." }
+                    default { '' }
+                }
+                Add-Step 'Web request (curl)' $State "$Code $Reason in $TotalMs ms$(if ([int]$F[9] -gt 0) { ", after $($F[9]) redirect$(if ([int]$F[9] -ne 1) { 's' })" }). $Meaning" $TotalMs $Lines $Seg
+            }
+        }
+        if (-not $Meta -or $Code -eq '000') {
+            $Code = ''
+            $Text = switch ($Exit) {
+                5 { 'The proxy''s name could not be found.' }
+                6 { 'curl could not look up the name.' }
+                7 { 'curl could not connect.' }
+                28 { 'No answer in 12 seconds.' }
+                35 { "The secure connection failed$(if ($Said) { ": $Said" })." }
+                52 { 'The server closed the connection without an answer.' }
+                56 { 'The connection was cut while the answer came (a proxy or filter may have closed it).' }
+                60 { 'curl does not trust the certificate.' }
+                default { "curl failed$(if ($Said) { ": $Said" }) (code $Exit)." }
+            }
+            Add-Step 'Web request (curl)' 'Fail' $Text $null @((New-Line 'Try it yourself' "curl.exe -v ""$Url""" "curl.exe -v ""$Url"""))
+        }
+    } else {
+        # No curl (Windows 10 before 1803): a plain web request.
+        $Clock = [Diagnostics.Stopwatch]::StartNew()
+        try { $R = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 12 -MaximumRedirection 5; $Code = "$([int]$R.StatusCode)" }
+        catch { if ($_.Exception.Response) { $Code = "$([int]$_.Exception.Response.StatusCode)" } else { Add-Step 'Web request' 'Fail' "It failed: $($_.Exception.Message)" } }
+        $TotalMs = Get-Ms $Clock
+        if ($Code) { $Reason = $Reasons[$Code]; Add-Step 'Web request' $(if ([int]$Code -lt 400) { 'Ok' } elseif ([int]$Code -ge 500) { 'Fail' } else { 'Warn' }) "$Code $Reason in $TotalMs ms." $TotalMs }
+    }
+}
+
+# What it all comes to.
+$Where = "$Name, port $Port"
+if ($Code) {
+    $N = [int]$Code
+    if ($N -eq 407) { Set-Verdict 'Fail' 'The proxy wants a sign-in' "The proxy did not let the request through without a sign-in. At work, tell IT." $Code $TotalMs }
+    elseif ($N -ge 500) { Set-Verdict 'Fail' 'Reachable, but the server has a problem' "$Where answers, with $Code $Reason." $Code $TotalMs }
+    elseif ($TlsBad) { Set-Verdict 'Warn' 'Reachable, but the certificate is not right' $TlsBad $Code $TotalMs }
+    elseif ($N -ge 400) { Set-Verdict 'Warn' 'Reachable' "$Where answers, with $Code $Reason$(if ($N -in 401, 404) { ': the connection itself works' })." $Code $TotalMs }
+    else { Set-Verdict 'Ok' 'Reachable' "$Where answers: $Code $Reason in $TotalMs ms$(if ($Proxy) { ', through the proxy' })." $Code $TotalMs }
+} elseif ($Open) {
+    if ($TlsBad) { Set-Verdict 'Warn' 'Open, but the secure connection is not right' $TlsBad }
+    elseif ($Web) { Set-Verdict 'Warn' 'Open, but no web answer' "Port $Port takes connections, but the web request failed (see below)." }
+    else { Set-Verdict 'Ok' 'Reachable' "Port $Port on $Name takes connections: connected in $($Open.Ms) ms." }
+} elseif ($Proxy) { Set-Verdict 'Fail' 'Not reachable through the proxy' "A direct connection is blocked here, and the request through the proxy $($Proxy.Authority) failed too (see below)." }
+else {
+    $Title = switch ($Blocked) { 'Firewall' { 'Blocked by the Windows Firewall' } 'AccessDenied' { 'Blocked on this computer' } 'Refused' { 'Refused' } 'Unreachable' { 'No way to it' } default { 'No answer' } }
+    $Text = switch ($Blocked) {
+        'Firewall' { "The Windows Firewall on this computer blocks port $Port to $Name (see below)." }
+        'AccessDenied' { 'Something on this computer turned the connection down before it left (see below).' }
+        'Refused' { "$Name answers, but nothing takes connections on port $Port.$NotHere" }
+        'Unreachable' { 'No network this computer is on leads to this address.' }
+        default { "$Name did not answer on port ${Port}: the connection is dropped on the network or at the server.$NotHere" }
+    }
+    Set-Verdict 'Fail' $Title $Text
+}
+return @{ Done = $true }
+'@
+
+# The look of a step and of the verdict: its color, a light tint behind it, its border, and its icon.
+$EndpointLook = @{
+    Ok   = @{ Color = '#107C10'; Tint = '#F3FAF3'; Edge = '#E7F4E7'; Glyph = 0xE73E; Word = 'OK' }
+    Fail = @{ Color = '#B42318'; Tint = '#FFF8F7'; Edge = '#FECDCA'; Glyph = 0xE711; Word = 'FAILED' }
+    Warn = @{ Color = '#B54708'; Tint = '#FFFCF5'; Edge = '#FEF0C7'; Glyph = 0xE7BA; Word = 'WARNING' }
+    Info = @{ Color = '#0067C0'; Tint = '#F2F7FD'; Edge = '#E8F1FB'; Glyph = 0xE946; Word = 'NOTE' }
+    Skip = @{ Color = '#8A9099'; Tint = '#F1F2F4'; Edge = '#E5E7EB'; Glyph = 0xE738; Word = 'SKIPPED' }
+}
+# Where the time of a web request goes, a color each.
+$EndpointPhaseColors = @{ Redirects = '#B4236C'; DNS = '#6E3FC4'; Connect = '#B54708'; TLS = '#0E7490'; Server = '#0067C0'; Download = '#107C10' }
+# The ports to pick from (any other can be typed), in groups.
+$EndpointPorts = @(
+    @(443, 'HTTPS (secure web)'), @(80, 'HTTP (web)'), @(8080, 'HTTP, other port (often a proxy)'), @(8443, 'HTTPS, other port'), $null,
+    @(3389, 'Remote Desktop'), @(445, 'File sharing (SMB)'), @(135, 'RPC (Windows management)'), @(5985, 'WinRM (PowerShell remoting)'), @(5986, 'WinRM over HTTPS'), $null,
+    @(389, 'LDAP (domain controller)'), @(636, 'LDAP over TLS'), @(88, 'Kerberos (sign-in)'), @(53, 'DNS'), $null,
+    @(25, 'SMTP (mail between servers)'), @(587, 'SMTP (sending mail)'), @(993, 'IMAP (mail, secure)'), $null,
+    @(1433, 'SQL Server'), @(3306, 'MySQL'), @(5432, 'PostgreSQL'), $null,
+    @(22, 'SSH'), @(9100, 'Printer (raw printing)')
+)
+function Get-EndpointPortName([string]$Text) {
+    if ("$Text".Trim() -notmatch '^(\d+)') { return $(if ("$Text".Trim()) { 'not a port' } else { 'port 443' }) }
+    $N = [int64]$Matches[1]
+    if ($N -lt 1 -or $N -gt 65535) { return 'not a port (1 to 65535)' }
+    foreach ($P in $EndpointPorts) { if ($P -and $P[0] -eq $N) { return $P[1] } }
+    return 'custom port'
+}
+function Format-EndpointMs($Ms) { if ($null -eq $Ms) { return '' }; if ([double]$Ms -lt 1000) { return "$([int][Math]::Round([double]$Ms)) ms" }; return '{0:N1} s' -f ([double]$Ms / 1000) }
+
+# A text box with an icon and a grey hint while it is empty, in a rounded frame that turns blue while typing in it.
+function New-EndpointInput([int]$Glyph, [string]$Hint) {
+    $Frame = New-Object System.Windows.Controls.Border
+    $Frame.CornerRadius = New-Object System.Windows.CornerRadius 6
+    $Frame.BorderThickness = New-Object System.Windows.Thickness 1
+    $Frame.BorderBrush = New-Brush '#C9CED6'
+    $Frame.Background = New-Brush '#FFFFFF'
+    $Frame.Padding = New-Object System.Windows.Thickness 10, 7, 6, 7
+    $Dock = New-Object System.Windows.Controls.DockPanel
+    $Icon = New-DetailText ([string][char]$Glyph) '#6B7280' 'Normal' 13
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Icon.VerticalAlignment = 'Center'
+    $Icon.Margin = New-Object System.Windows.Thickness 0, 0, 9, 0
+    [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
+    [void]$Dock.Children.Add($Icon)
+    $Grid = New-Object System.Windows.Controls.Grid
+    $HintText = New-DetailText $Hint '#8A9099' 'Normal' 13
+    $HintText.TextWrapping = 'NoWrap'; $HintText.TextTrimming = 'CharacterEllipsis'
+    $HintText.IsHitTestVisible = $false; $HintText.VerticalAlignment = 'Center'
+    $Box = New-Object System.Windows.Controls.TextBox
+    $Box.BorderThickness = New-Object System.Windows.Thickness 0
+    $Box.Background = [System.Windows.Media.Brushes]::Transparent
+    $Box.Padding = New-Object System.Windows.Thickness 0
+    $Box.FontSize = 13
+    $Box.Foreground = New-Brush '#1F2328'; $Box.CaretBrush = New-Brush '#1F2328'; $Box.SelectionBrush = New-Brush '#0067C0'
+    $Box.VerticalContentAlignment = 'Center'
+    $Box.Tag = @{ Hint = $HintText; Frame = $Frame; State = $null }
+    $Box.Add_TextChanged({ $this.Tag.Hint.Visibility = $(if ($this.Text) { 'Hidden' } else { 'Visible' }) })
+    $Box.Add_GotKeyboardFocus({ $this.Tag.Frame.BorderBrush = New-Brush '#0067C0' })
+    $Box.Add_LostKeyboardFocus({ $this.Tag.Frame.BorderBrush = New-Brush '#C9CED6' })
+    $Box.Add_KeyDown({ param($S, $E) if ($E.Key -eq 'Return' -and $S.Tag.State) { $E.Handled = $true; Start-EndpointCheck $S.Tag.State } })
+    [void]$Grid.Children.Add($HintText)
+    [void]$Grid.Children.Add($Box)
+    [void]$Dock.Children.Add($Grid)
+    $Frame.Child = $Dock
+    $Frame.Cursor = [System.Windows.Input.Cursors]::IBeam
+    $Frame.Tag = $Box
+    $Frame.Add_MouseLeftButtonUp({ [void]$this.Tag.Focus() })
+    return @{ Frame = $Frame; Box = $Box; Dock = $Dock; Grid = $Grid }
+}
+
+# The panel of the "Check a connection" row: what to check and the port, a few to try, and the steps as they come.
+function New-EndpointPanel($Item, $Row) {
+    $Card = New-Object System.Windows.Controls.Border
+    $Card.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $Card.BorderThickness = New-Object System.Windows.Thickness 1
+    $Card.BorderBrush = New-Brush '#E1E5EB'
+    $Card.Background = New-Brush '#FFFFFF'
+    $Card.Padding = New-Object System.Windows.Thickness 16, 14, 16, 14
+    $Card.Margin = New-Object System.Windows.Thickness 0, 2, 0, 2
+    $Card.MaxWidth = 900
+    $Card.HorizontalAlignment = 'Left'
+    $Stack = New-Object System.Windows.Controls.StackPanel
+    $Card.Child = $Stack
+
+    $Inputs = New-Object System.Windows.Controls.Grid
+    $Wide = New-Object System.Windows.Controls.ColumnDefinition; $Wide.MinWidth = 240
+    [void]$Inputs.ColumnDefinitions.Add($Wide)
+    foreach ($k in 1, 2) { [void]$Inputs.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Property @{ Width = [System.Windows.GridLength]::Auto })) }
+    $TargetIn = New-EndpointInput 0xE774 'Server, address or web address: fileserver01, 10.0.0.5, https://intranet.contoso.com'
+    $TargetIn.Frame.ToolTip = "A server's name, an IP address, name:port, \\server\share, or a web address (http:// or https://, with a path if you like)."
+    [void]$Inputs.Children.Add($TargetIn.Frame)
+
+    # The port: typed, or picked from the list behind the arrow; its name shows beside it.
+    $PortIn = New-EndpointInput 0xE71B 'Port'
+    $PortIn.Frame.Margin = New-Object System.Windows.Thickness 8, 0, 0, 0
+    $PortIn.Frame.Width = 272
+    $PortIn.Dock.Children.Remove($PortIn.Grid)
+    $PortIn.Grid.Width = 46
+    [System.Windows.Controls.DockPanel]::SetDock($PortIn.Grid, 'Left')
+    [void]$PortIn.Dock.Children.Add($PortIn.Grid)
+    $PortIn.Box.Text = '443'
+    $PortIn.Box.MaxLength = 5
+    $Pick = New-Object System.Windows.Controls.Button
+    $Pick.Style = $Window.FindResource('CopyIcon')
+    $PickGlyph = New-DetailText ([string][char]0xE70D) '#4B5563' 'Normal' 11
+    $PickGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Pick.Content = $PickGlyph
+    $Pick.ToolTip = 'Pick a port'
+    $Pick.Margin = New-Object System.Windows.Thickness 4, -3, 0, -3
+    $Pick.VerticalAlignment = 'Center'
+    [System.Windows.Controls.DockPanel]::SetDock($Pick, 'Right')
+    [void]$PortIn.Dock.Children.Add($Pick)
+    $PortName = New-DetailText (Get-EndpointPortName '443') '#6B7280' 'Normal' 12
+    $PortName.TextWrapping = 'NoWrap'; $PortName.TextTrimming = 'CharacterEllipsis'; $PortName.VerticalAlignment = 'Center'
+    $PortName.Margin = New-Object System.Windows.Thickness 6, 0, 0, 0
+    [void]$PortIn.Dock.Children.Add($PortName)
+    $PortIn.Box.Tag.Name = $PortName
+    $PortIn.Box.Add_TextChanged({ $this.Tag.Name.Text = Get-EndpointPortName $this.Text })
+    [System.Windows.Controls.Grid]::SetColumn($PortIn.Frame, 1)
+    [void]$Inputs.Children.Add($PortIn.Frame)
+
+    $Go = New-Object System.Windows.Controls.Button
+    $Go.Style = $Window.FindResource('Primary')
+    $Go.FontSize = 13
+    $Go.Padding = New-Object System.Windows.Thickness 18, 7, 20, 7
+    $Go.Margin = New-Object System.Windows.Thickness 8, 0, 0, 0
+    $GoContent = New-Object System.Windows.Controls.StackPanel
+    $GoContent.Orientation = 'Horizontal'
+    $GoGlyph = New-Object System.Windows.Controls.TextBlock
+    $GoGlyph.Text = [string][char]0xE768 # Play
+    $GoGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $GoGlyph.FontSize = 11
+    $GoGlyph.VerticalAlignment = 'Center'
+    $GoGlyph.Margin = New-Object System.Windows.Thickness 0, 1, 8, 0
+    $GoLabel = New-Object System.Windows.Controls.TextBlock
+    $GoLabel.Text = 'Check'
+    [void]$GoContent.Children.Add($GoGlyph); [void]$GoContent.Children.Add($GoLabel)
+    $Go.Content = $GoContent
+    $Go.ToolTip = 'Tries the name, ping, the port, and for web and secure ports the certificate and a web request. It only looks: nothing is changed.'
+    [System.Windows.Controls.Grid]::SetColumn($Go, 2)
+    [void]$Inputs.Children.Add($Go)
+    [void]$Stack.Children.Add($Inputs)
+
+    # A few to try.
+    $Chips = New-Object System.Windows.Controls.WrapPanel
+    $Chips.Margin = New-Object System.Windows.Thickness 0, 10, 0, 0
+    $TryText = New-DetailText 'Try' '#6B7280' 'Normal' 12
+    $TryText.Margin = New-Object System.Windows.Thickness 0, 3, 8, 0
+    [void]$Chips.Children.Add($TryText)
+    $Samples = @(
+        @{ Label = 'Microsoft 365 sign-in'; Target = 'login.microsoftonline.com'; Port = '443' }
+        @{ Label = 'Outlook'; Target = 'outlook.office365.com'; Port = '443' }
+        @{ Label = 'Teams'; Target = 'teams.microsoft.com'; Port = '443' }
+        @{ Label = 'Windows Update'; Target = 'fe3.delivery.mp.microsoft.com'; Port = '443' }
+        @{ Label = 'Internet test'; Target = 'http://www.msftconnecttest.com/connecttest.txt'; Port = '80' }
+        if ($env:USERDNSDOMAIN) { @{ Label = 'Domain controllers'; Target = $env:USERDNSDOMAIN.ToLowerInvariant(); Port = '389' } }
+    )
+    $State = @{ Item = $Item; Row = $Row; Card = $Card; TargetBox = $TargetIn.Box; PortBox = $PortIn.Box; Go = $Go; GoLabel = $GoLabel
+                Results = $null; Pipeline = $null; Running = $null; Shell = $null; Handle = $null; Timer = $null; Start = $null; Shared = $null
+                Shown = 0; Steps = $null; Base = @($Item.Fields) }
+    foreach ($S in $Samples) {
+        $Chip = New-Object System.Windows.Controls.Border
+        $Chip.CornerRadius = New-Object System.Windows.CornerRadius 12
+        $Chip.Background = New-Brush '#E8F1FB'
+        $Chip.Padding = New-Object System.Windows.Thickness 10, 3, 10, 4
+        $Chip.Margin = New-Object System.Windows.Thickness 0, 0, 6, 6
+        $Chip.Cursor = [System.Windows.Input.Cursors]::Hand
+        $Chip.Child = New-DetailText $S.Label '#0067C0' 'Normal' 12
+        $Chip.ToolTip = "$($S.Target), port $($S.Port)"
+        $Chip.Tag = @{ Sample = $S; State = $State }
+        $Chip.Add_MouseEnter({ $this.Background = New-Brush '#F2F7FD' })
+        $Chip.Add_MouseLeave({ $this.Background = New-Brush '#E8F1FB' })
+        $Chip.Add_MouseLeftButtonUp({
+            $T = $this.Tag
+            if ($T.State.Handle -and -not $T.State.Handle.IsCompleted) { return }
+            $T.State.TargetBox.Text = $T.Sample.Target; $T.State.PortBox.Text = $T.Sample.Port
+            Start-EndpointCheck $T.State
+        })
+        [void]$Chips.Children.Add($Chip)
+    }
+    [void]$Stack.Children.Add($Chips)
+    $About = New-DetailText 'It tries the name (DNS), the way out, ping and the port; for web and secure ports also the certificate (TLS) and a web request with curl, for the HTTP status code. When the port is blocked, it checks whether the Windows Firewall is what blocks it.' '#6B7280' 'Normal' 12
+    $About.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
+    [void]$Stack.Children.Add($About)
+
+    $Results = New-Object System.Windows.Controls.StackPanel
+    $Results.Margin = New-Object System.Windows.Thickness 0, 14, 0, 0
+    $Results.Visibility = 'Collapsed'
+    [void]$Stack.Children.Add($Results)
+    $State.Results = $Results
+
+    # The list of ports, opened by the arrow.
+    $Menu = New-Object System.Windows.Controls.ContextMenu
+    $Menu.Resources.MergedDictionaries.Add($ThemeResources)
+    foreach ($P in $EndpointPorts) {
+        if (-not $P) { [void]$Menu.Items.Add((New-Object System.Windows.Controls.Separator)); continue }
+        $Mi = New-Object System.Windows.Controls.MenuItem
+        $Head = New-Object System.Windows.Controls.StackPanel
+        $Head.Orientation = 'Horizontal'
+        $Num = New-DetailText "$($P[0])" '#1F2328' 'SemiBold' 13
+        $Num.Width = 46
+        [void]$Head.Children.Add($Num)
+        [void]$Head.Children.Add((New-DetailText $P[1] '#4B5563' 'Normal' 13))
+        $Mi.Header = $Head
+        $Mi.Tag = @{ Port = "$($P[0])"; Box = $PortIn.Box }
+        $Mi.Add_Click({ $this.Tag.Box.Text = $this.Tag.Port; [void]$this.Tag.Box.Focus(); $this.Tag.Box.SelectAll() })
+        [void]$Menu.Items.Add($Mi)
+    }
+    $Other = New-Object System.Windows.Controls.MenuItem
+    $Other.Header = 'Or type any port, 1 to 65535'
+    $Other.IsEnabled = $false
+    [void]$Menu.Items.Add($Other)
+    $Pick.Tag = @{ Menu = $Menu; Frame = $PortIn.Frame }
+    $Pick.Add_Click({ $M = $this.Tag.Menu; $M.PlacementTarget = $this.Tag.Frame; $M.Placement = 'Bottom'; $M.IsOpen = $true })
+
+    # A web address brings its own port: http:// is 80, https:// 443, and name:port the one after the colon.
+    $TargetIn.Box.Tag.Port = $PortIn.Box
+    $TargetIn.Box.Add_TextChanged({
+        $T = "$($this.Text)".Trim(); $P = $this.Tag.Port
+        if ($T -match '^(?i)(https?://)?(\[[^\]]+\]|[^/:\s\\]+):(\d{1,5})(/|$)') { $P.Text = $Matches[3] }
+        elseif ($T -match '^(?i)http://' -and $P.Text -eq '443') { $P.Text = '80' }
+        elseif ($T -match '^(?i)https://' -and $P.Text -eq '80') { $P.Text = '443' }
+    })
+    $TargetIn.Box.Tag.State = $State; $PortIn.Box.Tag.State = $State
+    $Go.Tag = $State
+    $Go.Add_Click({ Start-EndpointCheck $this.Tag })
+    return $Card
+}
+
+# Fades an element in and lets it rise a few pixels: how each step arrives.
+function Show-EndpointFade($Element) {
+    $Element.Opacity = 0
+    $Move = New-Object System.Windows.Media.TranslateTransform 0, 6
+    $Element.RenderTransform = $Move
+    $Time = New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds(260))
+    $Element.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (New-Object System.Windows.Media.Animation.DoubleAnimation 0.0, 1.0, $Time))
+    $Rise = New-Object System.Windows.Media.Animation.DoubleAnimation 6.0, 0.0, $Time
+    $Rise.EasingFunction = New-Object System.Windows.Media.Animation.CubicEase
+    $Move.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $Rise)
+}
+
+# A small rounded label: a time, a status code.
+function New-EndpointPill([string]$Text, [string]$Back = '#F1F2F4', [string]$Color = '#4B5563', [double]$Size = 11, [string]$Weight = 'Normal') {
+    $Pill = New-Object System.Windows.Controls.Border
+    $Pill.CornerRadius = New-Object System.Windows.CornerRadius 9
+    $Pill.Background = New-Brush $Back
+    $Pill.Padding = New-Object System.Windows.Thickness 8, 1, 8, 2
+    $Pill.VerticalAlignment = 'Top'
+    $Pill.Child = New-DetailText $Text $Color $Weight $Size
+    return $Pill
+}
+
+# One step: a round badge on a line down the left (the line leads to the next step), its name, its time, what it found.
+function New-EndpointStep($S, [switch]$Running) {
+    $Look = $EndpointLook[$(if ($Running) { 'Info' } else { "$($S.State)" })]
+    if (-not $Look) { $Look = $EndpointLook.Info }
+    $Grid = New-Object System.Windows.Controls.Grid
+    $Rail = New-Object System.Windows.Controls.ColumnDefinition; $Rail.Width = New-Object System.Windows.GridLength 36
+    [void]$Grid.ColumnDefinitions.Add($Rail)
+    [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+    $Line = New-Object System.Windows.Shapes.Rectangle
+    $Line.Width = 2
+    $Line.Fill = New-Brush '#E1E5EB'
+    $Line.HorizontalAlignment = 'Center'
+    $Line.Margin = New-Object System.Windows.Thickness 0, 28, 0, -2
+    [void]$Grid.Children.Add($Line)
+    $Badge = New-Object System.Windows.Controls.Border
+    $Badge.Width = 26; $Badge.Height = 26
+    $Badge.CornerRadius = New-Object System.Windows.CornerRadius 13
+    $Badge.HorizontalAlignment = 'Center'; $Badge.VerticalAlignment = 'Top'
+    if ($Running) {
+        $Badge.BorderBrush = New-Brush '#0067C0'
+        $Badge.BorderThickness = New-Object System.Windows.Thickness 2
+        $Badge.Background = New-Brush '#FFFFFF'
+        $Dot = New-Object System.Windows.Shapes.Ellipse
+        $Dot.Width = 8; $Dot.Height = 8; $Dot.Fill = New-Brush '#0067C0'
+        $Badge.Child = $Dot
+        $Pulse = New-Object System.Windows.Media.Animation.DoubleAnimation 1.0, 0.25, (New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds(620)))
+        $Pulse.AutoReverse = $true
+        $Pulse.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+        $Dot.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $Pulse)
+    } else {
+        $Badge.Background = New-Brush $Look.Edge
+        $Glyph = New-DetailText ([string][char]$Look.Glyph) $Look.Color 'Bold' 11
+        $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+        $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
+        $Badge.Child = $Glyph
+    }
+    [void]$Grid.Children.Add($Badge)
+
+    $Body = New-Object System.Windows.Controls.StackPanel
+    $Body.Margin = New-Object System.Windows.Thickness 6, 3, 0, 16
+    [System.Windows.Controls.Grid]::SetColumn($Body, 1)
+    $Head = New-Object System.Windows.Controls.DockPanel
+    if ($null -ne $S.Ms -and -not $Running) {
+        $Pill = New-EndpointPill (Format-EndpointMs $S.Ms)
+        $Pill.Margin = New-Object System.Windows.Thickness 12, 0, 0, 0
+        [System.Windows.Controls.DockPanel]::SetDock($Pill, 'Right')
+        [void]$Head.Children.Add($Pill)
+    }
+    $Title = New-DetailText "$($S.Name)" $(if ($Running) { '#0067C0' } else { '#1F2328' }) 'SemiBold' 13
+    [void]$Head.Children.Add($Title)
+    [void]$Body.Children.Add($Head)
+    if ("$($S.Text)") {
+        $Text = New-SelectableText "$($S.Text)" $(if ("$($S.State)" -in 'Fail', 'Warn') { $Look.Color } else { '#4B5563' }) 12.5
+        $Text.Margin = New-Object System.Windows.Thickness -2, 2, 0, 0
+        [void]$Body.Children.Add($Text)
+    }
+    if ($S.Timing) { [void]$Body.Children.Add((New-EndpointTiming $S.Timing)) }
+    if (@($S.Lines | Where-Object { $_ }).Count) {
+        $List = New-FieldList @($S.Lines | Where-Object { $_ })
+        $List.Margin = New-Object System.Windows.Thickness 0, 5, 0, 0
+        [void]$Body.Children.Add($List)
+    }
+    [void]$Grid.Children.Add($Body)
+    $Grid.Tag = $Line
+    return @{ Row = $Grid; Title = $Title }
+}
+
+# Where the time of a web request went: a bar cut into its steps, and what each color is.
+function New-EndpointTiming($Timing) {
+    $Parts = @($Timing | Where-Object { [double]$_.Ms -ge 0.5 })
+    $Box = New-Object System.Windows.Controls.StackPanel
+    $Box.Margin = New-Object System.Windows.Thickness 0, 8, 0, 2
+    if (-not $Parts) { return $Box }
+    $Bar = New-Object System.Windows.Controls.Grid
+    $Bar.Height = 10; $Bar.Width = 460; $Bar.HorizontalAlignment = 'Left'
+    $Total = 0.0; foreach ($P in $Parts) { $Total += [double]$P.Ms }; $Total = [Math]::Max(1.0, $Total) # (Measure-Object cannot read a hashtable in Windows PowerShell 5.1)
+    for ($k = 0; $k -lt $Parts.Count; $k++) {
+        $P = $Parts[$k]
+        $Column = New-Object System.Windows.Controls.ColumnDefinition
+        $Column.Width = New-Object System.Windows.GridLength ([Math]::Max(0.012, [double]$P.Ms / $Total)), ([System.Windows.GridUnitType]::Star)
+        [void]$Bar.ColumnDefinitions.Add($Column)
+        $Cell = New-Object System.Windows.Controls.Border
+        $Cell.Background = New-Brush $EndpointPhaseColors[$P.Name]
+        $Left = if ($k -eq 0) { 5 } else { 0 }; $Right = if ($k -eq $Parts.Count - 1) { 5 } else { 0 }
+        $Cell.CornerRadius = New-Object System.Windows.CornerRadius $Left, $Right, $Right, $Left
+        $Cell.Margin = New-Object System.Windows.Thickness 0, 0, $(if ($k -lt $Parts.Count - 1) { 1 } else { 0 }), 0
+        $Cell.ToolTip = "$($P.Name): $(Format-EndpointMs $P.Ms)"
+        [System.Windows.Controls.Grid]::SetColumn($Cell, $k)
+        [void]$Bar.Children.Add($Cell)
+    }
+    [void]$Box.Children.Add($Bar)
+    $Key = New-Object System.Windows.Controls.WrapPanel
+    $Key.Margin = New-Object System.Windows.Thickness 0, 5, 0, 0
+    $Words = @{ Redirects = 'Redirects'; DNS = 'Name'; Connect = 'Connect'; TLS = 'Secure connection'; Server = 'Server'; Download = 'Download' }
+    foreach ($P in $Parts) {
+        $Dot = New-Object System.Windows.Shapes.Ellipse
+        $Dot.Width = 8; $Dot.Height = 8; $Dot.Fill = New-Brush $EndpointPhaseColors[$P.Name]
+        $Dot.VerticalAlignment = 'Center'
+        $Dot.Margin = New-Object System.Windows.Thickness 0, 1, 5, 0
+        $Label = New-DetailText "$($Words[$P.Name]) $(Format-EndpointMs $P.Ms)" '#6B7280' 'Normal' 11
+        $Label.Margin = New-Object System.Windows.Thickness 0, 0, 14, 0
+        [void]$Key.Children.Add($Dot); [void]$Key.Children.Add($Label)
+    }
+    [void]$Box.Children.Add($Key)
+    return $Box
+}
+
+# What it all comes to, at the top: a big badge, the verdict, and the status code and time.
+function New-EndpointBanner($V, [string]$Checked) {
+    $Look = $EndpointLook["$($V.State)"]
+    if (-not $Look) { $Look = $EndpointLook.Info }
+    $Banner = New-Object System.Windows.Controls.Border
+    $Banner.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $Banner.Background = New-Brush $Look.Tint
+    $Banner.BorderBrush = New-Brush $Look.Edge
+    $Banner.BorderThickness = New-Object System.Windows.Thickness 1
+    $Banner.Padding = New-Object System.Windows.Thickness 14, 12, 16, 12
+    $Banner.Margin = New-Object System.Windows.Thickness 0, 0, 0, 16
+    $Grid = New-Object System.Windows.Controls.Grid
+    [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Property @{ Width = [System.Windows.GridLength]::Auto }))
+    [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+    [void]$Grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Property @{ Width = [System.Windows.GridLength]::Auto }))
+    $Badge = New-Object System.Windows.Controls.Border
+    $Badge.Width = 42; $Badge.Height = 42
+    $Badge.CornerRadius = New-Object System.Windows.CornerRadius 21
+    $Badge.Background = New-Brush $Look.Edge
+    $Badge.VerticalAlignment = 'Top'
+    $Badge.Margin = New-Object System.Windows.Thickness 0, 0, 14, 0
+    $Glyph = New-DetailText ([string][char]$Look.Glyph) $Look.Color 'Bold' 18
+    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
+    $Badge.Child = $Glyph
+    [void]$Grid.Children.Add($Badge)
+    $Words = New-Object System.Windows.Controls.StackPanel
+    [System.Windows.Controls.Grid]::SetColumn($Words, 1)
+    $Title = New-DetailText "$($V.Title)" $Look.Color 'SemiBold' 18
+    $Title.FontFamily = $Window.FindResource('HeadingFont')
+    [void]$Words.Children.Add($Title)
+    if ($Checked) { $Sub = New-DetailText $Checked '#6B7280' 'Normal' 12; $Sub.Margin = New-Object System.Windows.Thickness 0, 1, 0, 0; [void]$Words.Children.Add($Sub) }
+    $Text = New-SelectableText "$($V.Text)" '#1F2328' 13
+    $Text.Margin = New-Object System.Windows.Thickness -2, 5, 0, 0
+    [void]$Words.Children.Add($Text)
+    [void]$Grid.Children.Add($Words)
+    $Side = New-Object System.Windows.Controls.StackPanel
+    $Side.Margin = New-Object System.Windows.Thickness 14, 0, 0, 0
+    $Side.VerticalAlignment = 'Top'
+    [System.Windows.Controls.Grid]::SetColumn($Side, 2)
+    if ($V.Code) {
+        $N = [int]$V.Code
+        $CodeLook = if ($N -lt 300) { $EndpointLook.Ok } elseif ($N -lt 400) { $EndpointLook.Info } elseif ($N -lt 500 -and $N -ne 407) { $EndpointLook.Warn } else { $EndpointLook.Fail }
+        $Pill = New-EndpointPill "HTTP $($V.Code)" $CodeLook.Edge $CodeLook.Color 15 'SemiBold'
+        $Pill.CornerRadius = New-Object System.Windows.CornerRadius 8
+        $Pill.Padding = New-Object System.Windows.Thickness 12, 3, 12, 4
+        $Pill.HorizontalAlignment = 'Right'
+        $Pill.ToolTip = 'The HTTP status code the server answered with'
+        [void]$Side.Children.Add($Pill)
+    }
+    if ($null -ne $V.TotalMs) {
+        $Took = New-DetailText "in $(Format-EndpointMs $V.TotalMs)" '#6B7280' 'Normal' 12
+        $Took.HorizontalAlignment = 'Right'
+        $Took.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+        [void]$Side.Children.Add($Took)
+    }
+    [void]$Grid.Children.Add($Side)
+    $Banner.Child = $Grid
+    return $Banner
+}
+
+function Start-EndpointCheck($State) {
+    if ($State.Handle -and -not $State.Handle.IsCompleted) { return }
+    Stop-EndpointCheck
+    $Target = "$($State.TargetBox.Text)".Trim()
+    if (-not $Target) {
+        [void]$State.TargetBox.Focus()
+        $State.TargetBox.Tag.Frame.BorderBrush = New-Brush '#B42318'
+        return
+    }
+    $State.Go.IsEnabled = $false
+    $State.GoLabel.Text = 'Checking...'
+    Clear-EndpointResults $State $Target
+    $State.Running = New-EndpointStep @{ Name = 'Starting...' } -Running
+    $State.Running.Row.Tag.Visibility = 'Collapsed'
+    [void]$State.Pipeline.Children.Add($State.Running.Row)
+    $Shell = [powershell]::Create()
+    [void]$Shell.AddScript($EndpointScript).AddArgument($Target).AddArgument("$($State.PortBox.Text)").AddArgument($State.Shared)
+    $State.Shell = $Shell
+    $State.Handle = $Shell.BeginInvoke()
+    $State.Start = Get-Date
+    $State.Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $State.Timer.Interval = [TimeSpan]::FromMilliseconds(120)
+    $State.Timer.Tag = $State
+    $State.Timer.Add_Tick({ Update-EndpointCheck $this.Tag })
+    $State.Timer.Start()
+    $script:EndpointCheck = $State
+}
+
+# Empties the results for a new check (the screenshots fill them with sample steps the same way).
+function Clear-EndpointResults($State, [string]$Target) {
+    $State.Results.Children.Clear()
+    $State.Results.Visibility = 'Visible'
+    $State.Pipeline = New-Object System.Windows.Controls.StackPanel
+    [void]$State.Results.Children.Add($State.Pipeline)
+    $State.Steps = New-Object System.Collections.ArrayList
+    $State.Shown = 0
+    $State.Checked = $Target
+    $State.Running = $null
+    $State.Shared = [hashtable]::Synchronized(@{ Steps = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)); Now = 'Starting...'; Verdict = $null; Summary = $null })
+}
+
+# Shows the steps that have finished since the last look, and at the end what it all comes to.
+function Update-EndpointCheck($State) {
+    $Steps = $State.Shared.Steps
+    while ($State.Shown -lt $Steps.Count) { Add-EndpointStepRow $State $Steps[$State.Shown]; $State.Shown++ }
+    if ($State.Running) { $State.Running.Title.Text = "$($State.Shared.Now)" }
+    if (-not $State.Handle.IsCompleted) {
+        if (((Get-Date) - $State.Start).TotalSeconds -lt 90) { return }
+        Stop-EndpointCheck
+        Complete-EndpointCheck $State @{ Error = 'The check did not finish in 90 seconds. Try again.' }
+        return
+    }
+    $State.Timer.Stop()
+    $script:EndpointCheck = $null
+    $Result = try { @($State.Shell.EndInvoke($State.Handle)) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 1 } catch { @{ Error = $_.Exception.Message } }
+    $State.Shell.Dispose()
+    while ($State.Shown -lt $Steps.Count) { Add-EndpointStepRow $State $Steps[$State.Shown]; $State.Shown++ }
+    if (-not $Result) { $Result = @{ Error = 'The check stopped without an answer.' } }
+    Complete-EndpointCheck $State $Result
+}
+
+function Add-EndpointStepRow($State, $S) {
+    $Step = New-EndpointStep $S
+    $At = if ($State.Running) { $State.Pipeline.Children.IndexOf($State.Running.Row) } else { -1 }
+    if ($At -ge 0) { $State.Pipeline.Children.Insert($At, $Step.Row) } else { [void]$State.Pipeline.Children.Add($Step.Row) }
+    Show-EndpointFade $Step.Row
+    [void]$State.Steps.Add($S)
+}
+
+function Complete-EndpointCheck($State, $Result) {
+    if ($State.Running) { $State.Pipeline.Children.Remove($State.Running.Row); $State.Running = $null }
+    $Count = $State.Pipeline.Children.Count
+    if ($Count) { $State.Pipeline.Children[$Count - 1].Tag.Visibility = 'Collapsed' } # (the line after the last step)
+    $State.Go.IsEnabled = $true
+    $State.GoLabel.Text = 'Check'
+    $V = if ($Result.Error) { @{ State = 'Fail'; Title = 'Could not check'; Text = "$($Result.Error)" } } elseif ($State.Shared.Verdict) { $State.Shared.Verdict } else { @{ State = 'Info'; Title = 'Done'; Text = 'See the steps below.' } }
+    $Sum = $State.Shared.Summary
+    $Checked = if ($Sum) { "$($Sum.Name), port $($Sum.Port)" } else { $State.Checked }
+    $Banner = New-EndpointBanner $V $Checked
+    $State.Results.Children.Insert(0, $Banner)
+    Show-EndpointFade $Banner
+    Set-TextBoxMenu $State.Results $State.Row.ContextMenu
+    # For the menu and the report: what was checked, what it came to, and each step.
+    $Fields = @(
+        @{ Label = 'Checked'; Value = $Checked }
+        @{ Label = 'Result'; Value = "$($V.Title). $($V.Text)$(if ($V.Code) { " (HTTP $($V.Code))" })" }
+        foreach ($S in $State.Steps) {
+            @{ Label = "$($S.Name)"; Value = "$($EndpointLook["$($S.State)"].Word): $($S.Text)" }
+            foreach ($L in @($S.Lines)) { @{ Label = "  $($L.Label)"; Value = "$($L.Value)" } }
+        }
+    )
+    $State.Item.Fields = @($State.Base) + $Fields
+    $State.Item.Value = "$($V.Title): $Checked"
+}
+
+# Ends a check that is still running (the window closed, or Refresh).
+function Stop-EndpointCheck {
+    $State = $script:EndpointCheck
+    if (-not $State) { return }
+    $script:EndpointCheck = $null
+    try { $State.Timer.Stop() } catch { }
+    if ($State.Handle -and -not $State.Handle.IsCompleted) { try { [void]$State.Shell.BeginStop($null, $null) } catch { } }
+    else { try { $State.Shell.Dispose() } catch { } }
+    $State.Handle = $null
+    $State.Go.IsEnabled = $true
+    $State.GoLabel.Text = 'Check'
+}
+
 # --- Buttons that find out more (Add-Item -Action) ---
 # A row can have a button for something that takes too long to do for every look, or that is only wanted sometimes.
 # Each kind ($DetailActions) has the button's text, the script that runs in the background with the item's details,
@@ -12711,7 +13740,7 @@ function Add-DetailRow($Item) {
     if ($Item.Usage) { [void]$Right.Children.Add((New-UsageBar $Item.Usage $Item.Level)) }
     if ($Item.Map) { [void]$Right.Children.Add((New-DiskMap $Item.Map)) }
     if (@($Item.Fields).Count) { [void]$Right.Children.Add((New-FieldList $Item.Fields -Section)) }
-    if ($Item.Probe) { [void]$Right.Children.Add((New-SwitchProbePanel $Item $Row)) }
+    if ($Item.Probe) { [void]$Right.Children.Add($(if ($Item.Probe.Kind -eq 'Endpoint') { New-EndpointPanel $Item $Row } else { New-SwitchProbePanel $Item $Row })) }
     if ($Item.Detail) {
         $DetailText = New-SelectableText $Item.Detail '#6B7280' 12
         $DetailText.Margin = New-Object System.Windows.Thickness -2, 2, 0, 0 # the text box draws its text 2 px in
@@ -12743,6 +13772,7 @@ function Add-DetailRow($Item) {
     }
     [System.Windows.Controls.Grid]::SetColumn($NameBox, 1)
     [System.Windows.Controls.Grid]::SetColumn($Right, 2)
+    if ($Item.Probe.Kind -eq 'Endpoint') { $Icon.Visibility = 'Collapsed'; $NameBox.Visibility = 'Collapsed'; [System.Windows.Controls.Grid]::SetColumn($Right, 0); [System.Windows.Controls.Grid]::SetColumnSpan($Right, 3) } # (Check a connection: its panel across the row)
     foreach ($Element in $Icon, $NameBox, $Right) { [void]$Row.Children.Add($Element) }
     [void]$Stack.Children.Add($Row)
     if ("$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter }

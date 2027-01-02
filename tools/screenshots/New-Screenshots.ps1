@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Makes the pictures in docs\screenshots: the main window, Choose steps, System details, its Timeline and a run in progress.
+    Makes the pictures in docs\screenshots: the main window, Choose steps, System details, its Timeline, Check a connection and a run in progress.
 
 .DESCRIPTION
     Makes a copy of src\Windows-Fix-Up.ps1 in a temporary folder, with four changes, and opens it:
@@ -36,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path (Split-Path $PSScriptRoot)
 if (-not $OutputFolder) { $OutputFolder = Join-Path $Root 'docs\screenshots' }
 $OutputFolder = (New-Item -ItemType Directory $OutputFolder -Force).FullName
-$Names = 'setup', 'choose-steps', 'system-details', 'timeline', 'running'
+$Names = 'setup', 'choose-steps', 'system-details', 'timeline', 'connection-check', 'running'
 
 $Text = [IO.File]::ReadAllText((Join-Path $Root 'src\Windows-Fix-Up.ps1'))
 function Swap([string]$Old, [string]$New) {

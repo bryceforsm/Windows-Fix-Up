@@ -100,6 +100,31 @@ $Window.Add_ContentRendered({
         Save-WindowPicture $Dw 'system-details'
         Show-DetailView 'Timeline'; Wait-Ui 1
         Save-WindowPicture $Dw 'timeline'
+        # Check a connection, filled with sample steps (nothing is checked), the tiles and Worth a look folded away.
+        Show-DetailView 'Details'; Wait-Ui 0.5
+        $script:Det.AttentionFolded = $true; $script:Det.GlanceFolded = $true; Update-GlanceFold; Update-AttentionList
+        $St = @(Find-Children $Dw ([System.Windows.Controls.Button]) | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Pipeline') })[0].Tag
+        $St.TargetBox.Text = 'https://intranet.contoso.com/status'; $St.PortBox.Text = '443'
+        Clear-EndpointResults $St $St.TargetBox.Text
+        $St.Shared.Summary = @{ Name = 'intranet.contoso.com'; Port = 443; Url = 'https://intranet.contoso.com/status' }
+        $St.Shared.Verdict = @{ State = 'Ok'; Title = 'Reachable'; Text = 'intranet.contoso.com, port 443 answers: 200 OK in 164 ms.'; Code = '200'; TotalMs = 164 }
+        $Sample = @(
+            @{ Name = 'Name (DNS)'; State = 'Ok'; Text = 'Found 2 addresses in 14 ms.'; Ms = 14; Lines = @(@{ Label = 'Addresses'; Value = '203.0.113.24, 203.0.113.25' }, @{ Label = 'DNS server 192.0.2.53'; Value = '203.0.113.24, 203.0.113.25 (12 ms)' }) }
+            @{ Name = 'Way out'; State = 'Info'; Text = 'Leaves by Wi-Fi, through the router 192.0.2.1.' }
+            @{ Name = 'Ping'; State = 'Ok'; Text = 'Answers in 18 ms on average (16 to 21 ms), 0 of 4 lost.'; Ms = 18 }
+            @{ Name = 'Port 443 (TCP)'; State = 'Ok'; Text = 'Open: connected in 19 ms.'; Ms = 19 }
+            @{ Name = 'Windows Firewall'; State = 'Ok'; Text = 'Not in the way: the connection got out.' }
+            @{ Name = 'Secure connection (TLS)'; State = 'Ok'; Text = 'TLS 1.3 in 41 ms, with a certificate this computer trusts.'; Ms = 41; Lines = @(@{ Label = 'Certificate for'; Value = 'intranet.contoso.com' }, @{ Label = 'Issued by'; Value = 'Contoso Issuing CA 01' }, @{ Label = 'Valid until'; Value = '9/14/2027 (256 days left)' }) }
+            @{ Name = 'Web request (curl)'; State = 'Ok'; Text = '200 OK in 164 ms, after 1 redirect. It works.'; Ms = 164
+               Lines = @(@{ Label = 'Answers'; Value = '302 Found -> 200 OK' }, @{ Label = 'Server'; Value = 'Microsoft-IIS/10.0' }, @{ Label = 'Try it yourself'; Value = 'curl.exe -v "https://intranet.contoso.com/status"' })
+               Timing = @(@{ Name = 'Redirects'; Ms = 38 }, @{ Name = 'DNS'; Ms = 2 }, @{ Name = 'Connect'; Ms = 19 }, @{ Name = 'TLS'; Ms = 41 }, @{ Name = 'Server'; Ms = 52 }, @{ Name = 'Download'; Ms = 12 }) }
+        )
+        foreach ($S in $Sample) { Add-EndpointStepRow $St $S }
+        Complete-EndpointCheck $St @{ Done = $true }
+        Wait-Ui 0.6
+        Show-DetailSection $script:Det.Sections['Check a connection'].Parent
+        Wait-Ui 1
+        Save-WindowPicture $Dw 'connection-check'
         $Dw.Close(); Wait-Ui 0.5
 
         # The run: the real step list, "repaired" by the stand-in worker, caught in the DISM repair.
