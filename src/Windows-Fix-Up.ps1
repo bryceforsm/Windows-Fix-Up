@@ -79,6 +79,9 @@
     # Opens only the System details window (no repairs), to look a computer over. Not an optional fix.
     [Alias('Details')]
     [switch]$DetailsOnly,
+    # Opens only System details, on its Check a connection tab, reading nothing until Details or Timeline is picked
+    # there. Implies -Details. Not an optional fix.
+    [switch]$Connection,
     # Another computer on the network, over PowerShell remoting: alone, the window repairs that computer; with -Details,
     # System details reads it; with repair switches (or -All), they run there from this console (see Invoke-RemoteFixUp).
     # Not an optional fix.
@@ -90,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.23'
+$ScriptVersion = '2027.01.01.24'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -116,6 +119,7 @@ function Start-FixUpQuick([string]$Script) {
     Request-Elevation {
         $Arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$Script`"")
         if ($script:DetailsOnly) { $Arguments += '-Details' }
+        if ($script:Connection) { $Arguments += '-Connection' }
         Start-Process -FilePath $Exe -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop
     }
 }
@@ -397,9 +401,10 @@ function Request-Elevation([scriptblock]$Relaunch) {
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
         <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
                    Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
-        <!-- Only System details: the same permission prompt, then the details window instead of the repairs. -->
+        <!-- Only System details, or only its Check a connection tab: the same permission prompt, then that window
+             instead of the repairs. -->
         <TextBlock x:Name="PermDetailsLine" Margin="0,10,0,0" Foreground="#3D444D" TextWrapping="Wrap">
-          <Run Text="Only want to look? "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">Open System details instead</Hyperlink><Run Text=". It only reads, and changes nothing."/>
+          <Run Text="Only want to look? Open "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">System details</Hyperlink><Run Text=" or "/><Hyperlink x:Name="PermConnection" Foreground="#0067C0">Check&#xA0;a&#xA0;connection</Hyperlink><Run Text=" instead. They only read, and change nothing."/>
         </TextBlock>
         <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
         <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
@@ -428,13 +433,14 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $Perm = [Windows.Markup.XamlReader]::Parse($PermissionXaml)
     $Perm.Icon = New-AppIcon
     $El = @{}
-    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermConnection', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
     if ($DetailsOnly) { $El.PermDetailsLine.Visibility = 'Collapsed' } # Already on the way to System details
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
     $El.PermRetry.Add_Click({ $State.Choice = 'Go'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $El.PermClose.Add_Click({ $State.Choice = 'Close'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $El.PermDetails.Add_Click({ $State.Choice = 'Details'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
+    $El.PermConnection.Add_Click({ $State.Choice = 'Connection'; if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $Perm.Add_Closed({ if ($State.Frame) { $State.Frame.Continue = $false } }.GetNewClosure())
     $Perm.Show()
     [void]$Perm.Activate()
@@ -446,12 +452,18 @@ function Request-Elevation([scriptblock]$Relaunch) {
         $State.Frame = New-Object System.Windows.Threading.DispatcherFrame
         [System.Windows.Threading.Dispatcher]::PushFrame($State.Frame)
         $State.Frame = $null
-        if ($State.Choice -notin 'Go', 'Details') { break }
-        # Start-Relaunch passes -Details on when this is set; from then on, Ask again asks for System details too.
+        if ($State.Choice -notin 'Go', 'Details', 'Connection') { break }
+        # Start-Relaunch passes -Details (and -Connection) on when this is set; from then on, Ask again asks for that too.
         if ($State.Choice -eq 'Details') {
             $script:DetailsOnly = $true
             $El.PermTitle.Text = 'Open System details'
             $El.PermBody.Text = 'System details reads how this computer is set up and what may be wrong. Some of it, such as BitLocker and restore points, only an administrator can read.'
+        }
+        if ($State.Choice -eq 'Connection') {
+            $script:DetailsOnly = $true
+            $script:Connection = $true
+            $El.PermTitle.Text = 'Open Check a connection'
+            $El.PermBody.Text = 'Check a connection sees whether this computer can reach a server, an address or a web address, and what blocks it. Some of it, such as the Windows Firewall''s record of blocked connections, only an administrator can read.'
         }
 
         $El.PermButtons.Visibility = 'Collapsed'
@@ -470,7 +482,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
             $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
             if ($Declined) {
                 $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
-                $El.PermBody.Text = if ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
+                $El.PermBody.Text = if ($script:Connection) { 'Without administrator rights it can''t open Check a connection.' } elseif ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
                 $El.PermHint.Text = 'Click Ask again and choose Yes on the Windows prompt. If you don''t know the administrator password, ask the person who set up this computer.'
             } else {
                 $El.PermTitle.Text = 'Windows Fix-Up could not ask for permission'
@@ -1631,8 +1643,9 @@ if ($ComputerName -and $ComputerName.Trim() -notin '.', 'localhost', '127.0.0.1'
         exit 1
     }
 } else { $ComputerName = '' }
-# No switches (other than -UseWindowsPowerShell, -Details, -ComputerName and -Credential): open the GUI. Any other switch: run the repairs in the console.
-$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly', 'ComputerName', 'Credential' }).Count -eq 0
+if ($Connection) { $DetailsOnly = [switch]$true }
+# No switches (other than -UseWindowsPowerShell, -Details, -Connection, -ComputerName and -Credential): open the GUI. Any other switch: run the repairs in the console.
+$GuiMode = @($PSBoundParameters.Keys | Where-Object { $_ -notin 'UseWindowsPowerShell', 'DetailsOnly', 'Connection', 'ComputerName', 'Credential' }).Count -eq 0
 if ($ComputerName -and $Cli) {
     Write-Host '-ComputerName does not work with -Cli: give the repair switches (or -All) on the command line instead, or leave both out to choose in the window.' -ForegroundColor Red
     exit 1
@@ -1680,6 +1693,7 @@ function Start-Relaunch {
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
     if ($DetailsOnly) { $RelaunchArgs += '-Details' }
+    if ($Connection) { $RelaunchArgs += '-Connection' }
     if ($ComputerName) { $RelaunchArgs += '-ComputerName', $ComputerName } # (checked to be a plain name above)
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
     $Headless = if (-not $Elevate) { Get-HeadlessHost }
@@ -2883,6 +2897,9 @@ if (-not $Options) {
                       ToolTip="Run one step, or a few, instead of the whole repair"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE762;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Choose steps" VerticalAlignment="Center"/></StackPanel></Button>
               <Button x:Name="DetailsButton" Padding="12,5" MinWidth="0"
                       ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="System details" VerticalAlignment="Center"/></StackPanel></Button>
+              <!-- Straight to System details' Check a connection tab, without reading the details (see Show-SystemDetails). -->
+              <Button x:Name="ConnectionButton" Padding="12,5" MinWidth="0"
+                      ToolTip="Check whether this computer can reach a server, an address or a web address, and what blocks it. Opens right away: System details reads nothing until you pick Details or Timeline there."><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel></Button>
             </StackPanel>
             <TextBlock TextWrapping="Wrap" Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
           </DockPanel>
@@ -3028,7 +3045,7 @@ $Ui.HeaderIcon.Source = Get-AppIconImage
 # --- Small screens ---
 # When the window is short, the header gets slimmer. Shorter still, the setup page scrolls as a whole, with the list of
 # optional fixes at full length, instead of squeezing that list to a sliver; the buttons at the bottom stay in view.
-# When it is narrow, the engine badge goes and the step list gets narrower. The summary of findings gets a share of
+# When it is narrow, the engine badge goes, Check a connection shows only its icon and the step list gets narrower. The summary of findings gets a share of
 # the height rather than a fixed size.
 $script:SetupPaged = $false
 function Update-WindowDensity {
@@ -3049,6 +3066,9 @@ function Update-WindowDensity {
     $Ui.HeaderTitle.FontSize = if ($Short) { 21 } else { 26 }
     $Ui.HeaderSubtitle.Visibility = if ($Short) { 'Collapsed' } else { 'Visible' }
     $Ui.EngineBadgeBox.Visibility = if ($Narrow) { 'Collapsed' } else { 'Visible' }
+    # Narrow: Check a connection shows its icon only (its tip says what it does), so the buttons leave room for the words beside them.
+    $Label = $Ui.ConnectionButton.Content.Children[1]; $Label.Visibility = if ($Narrow) { 'Collapsed' } else { 'Visible' }
+    $Ui.ConnectionButton.Content.Children[0].Margin = New-Object System.Windows.Thickness 0, 0, $(if ($Narrow) { 0 } else { 8 }), 0
     $Ui.OptionSearch.Width = if ($Narrow) { 150 } else { 210 }
     foreach ($View in $Ui.SetupGrid, $Ui.RunView) { $View.Margin = New-Object System.Windows.Thickness 18, $(if ($Short) { 10 } else { 16 }), 18, $(if ($View -eq $Ui.SetupGrid -and $script:SetupPaged) { 4 } else { 0 }) }
     $Ui.RunHint.Visibility = if ($VeryShort) { 'Collapsed' } else { 'Visible' }
@@ -3147,6 +3167,7 @@ $Ui.RepoLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePat
 function Set-ComputerLine([string]$Name, [string]$Os, $Free = $null, $Size = $null, [string]$Drive = '', [switch]$Remote) {
     $Ui.SystemInfo.Text = $Name
     $Ui.RemoteBadge.Visibility = if ($Remote) { 'Visible' } else { 'Collapsed' }
+    $Ui.ConnectionButton.Visibility = if ($Remote) { 'Collapsed' } else { 'Visible' }
     $Ui.OsText.Text = $Os
     if ($null -eq $Free) { $Ui.DrivePanel.Visibility = 'Collapsed'; return }
     $Ui.DrivePanel.Visibility = 'Visible'
@@ -3255,7 +3276,7 @@ function Set-FixUpTarget($Remote) {
 # Not: what went wrong is shown, with the chance to change the name or the account.
 function Start-RemoteProbe($Target) {
     $Before = @{ Os = $Ui.OsText.Text; Drive = $Ui.DrivePanel.Visibility }
-    foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton') { $Ui[$Name].IsEnabled = $false }
+    foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton', 'ConnectionButton') { $Ui[$Name].IsEnabled = $false }
     $Ui.OsText.Text = "Connecting to $($Target.Name)..."
     $Ui.DrivePanel.Visibility = 'Collapsed'
     $Runspace = [runspacefactory]::CreateRunspace()
@@ -3273,7 +3294,7 @@ function Start-RemoteProbe($Target) {
         $Result = $null
         try { $Result = @($P.Shell.EndInvoke($P.Handle))[0] } catch { $Result = @{ Failed = $true; Reason = 'Other'; Message = "$($_.Exception.Message)" } }
         try { $P.Shell.Dispose(); $P.Runspace.Dispose() } catch { }
-        foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton') { $Ui[$Name].IsEnabled = $true }
+        foreach ($Name in 'StartButton', 'TargetButton', 'PickStepsButton', 'DetailsButton', 'ConnectionButton') { $Ui[$Name].IsEnabled = $true }
         if ($Result -and $Result.Info) {
             Set-FixUpTarget @{ Name = $P.Target.Name; Credential = $P.Target.Credential; Info = $Result.Info }
             return
@@ -10025,8 +10046,14 @@ function Show-RunDetail {
     }
 }
 
-function Show-SystemDetails {
-    if ($script:Det -and $script:Det.Window.IsVisible) { [void]$script:Det.Window.Activate(); return }
+# -View Connection: opens on the Check a connection tab, and reads nothing until Details or Timeline is picked (see
+# Show-DetailView), so the check is ready at once without the collection running beside it.
+function Show-SystemDetails([string]$View = 'Details') {
+    if ($script:Det -and $script:Det.Window.IsVisible) {
+        [void]$script:Det.Window.Activate()
+        if ($View -eq 'Connection' -and $script:Det.ViewConnection.Visibility -eq 'Visible') { Show-DetailView 'Connection' }
+        return
+    }
     [xml]$DetailsXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -10263,7 +10290,16 @@ function Show-SystemDetails {
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
     $Details.Add_Closed({ Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
     # The collection starts once the window has drawn itself: starting it takes a moment, and the window would stay blank.
-    $Details.Add_ContentRendered({ Start-DetailCollection })
+    # Opened for Check a connection (on this computer), it waits for Details or Timeline instead.
+    $script:Det.Waiting = $View -eq 'Connection' -and -not $script:Det.Target
+    if ($script:Det.Waiting) {
+        Show-DetailView 'Connection'
+        $script:Det.GlanceTiles.Visibility = 'Collapsed'
+        $script:Det.GlanceFold.Visibility = 'Collapsed'
+        $script:Det.DetailsProgress.Visibility = 'Collapsed'
+        $script:Det.DetailsStatus.Text = 'Nothing is read yet. Pick Details or Timeline to read the details of this computer.'
+    }
+    $Details.Add_ContentRendered({ if (-not $script:Det.Waiting) { Start-DetailCollection } })
     if ($DetailsOnly -and -not $Window.IsVisible) {
         # -Details: this is the only window, and closing it ends Windows Fix-Up.
         [void]$Details.ShowDialog()
@@ -10376,6 +10412,11 @@ function Show-ConnectDialog($Failure = $null) {
         -Intro 'System details can read another computer on your network, over PowerShell remoting. Nothing is changed or left there. It takes an administrator account of that computer: your own works if both are in the same domain.'
     if (-not $Choice) { return }
     $script:Det.Target = $Choice.Target # ($null: this computer)
+    if ($script:Det.Waiting) {
+        $script:Det.Waiting = $false
+        $script:Det.GlanceTiles.Visibility = 'Visible'; $script:Det.GlanceFold.Visibility = 'Visible'
+        Update-GlanceFold
+    }
     Start-DetailCollection
 }
 
@@ -14204,6 +14245,14 @@ function Test-TimelineKind($Event, [string]$Filter) {
 function Show-DetailView([string]$View) {
     $D = $script:Det
     if ($D.View -eq $View) { return }
+    # Opened for Check a connection: the details are read the first time they are wanted.
+    if ($D.Waiting -and $View -ne 'Connection') {
+        $D.Waiting = $false
+        $D.GlanceTiles.Visibility = 'Visible'
+        $D.GlanceFold.Visibility = 'Visible'
+        Update-GlanceFold
+        Start-DetailCollection
+    }
     $D.View = $View
     $Timeline = $View -eq 'Timeline'
     $Connection = $View -eq 'Connection'
@@ -14906,6 +14955,7 @@ function Get-DetailHtmlReport {
     return ($Html -join "`n")
 }
 $Ui.DetailsButton.Add_Click({ Show-SystemDetails })
+$Ui.ConnectionButton.Add_Click({ Show-SystemDetails -View Connection })
 $Ui.HistoryButton.Add_Click({ Show-RunHistory })
 $Ui.PickStepsButton.Add_Click({ Show-StepPicker })
 if ((Get-RunLogs).Count) { $Ui.HistoryButton.Visibility = 'Visible' }
@@ -14931,7 +14981,7 @@ $Window.Add_Closing({
     $PollTimer.Stop()
 })
 
-if ($DetailsOnly) { Show-SystemDetails } else { [void]$Window.ShowDialog() }
+if ($DetailsOnly) { Show-SystemDetails -View $(if ($Connection) { 'Connection' } else { 'Details' }) } else { [void]$Window.ShowDialog() }
 [void][FixUpGui.Native]::SetThreadExecutionState($ES_CONTINUOUS)
 exit
 #endregion =============================== GUI ===============================
