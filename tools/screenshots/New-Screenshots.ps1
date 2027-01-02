@@ -18,19 +18,30 @@
     If a change to src\Windows-Fix-Up.ps1 moves one of the lines this copy changes, it stops with an error
     instead of making wrong pictures: update the matching Swap line below.
 
+    With -Background, every window opens off-screen, without taking focus or a taskbar button, so you can keep
+    working while it runs. The pictures are the same: they are drawn from the windows themselves, not taken from
+    the screen.
+
 .PARAMETER OutputFolder
     Where to save the pictures. Default: docs\screenshots.
 
 .PARAMETER TimeoutSeconds
     How long to wait for the window to finish before closing it. Default: 240.
 
+.PARAMETER Background
+    Open the windows off-screen, without taking focus or a taskbar button, instead of in front of you.
+
 .EXAMPLE
     pwsh -File tools\screenshots\New-Screenshots.ps1
+
+.EXAMPLE
+    pwsh -File tools\screenshots\New-Screenshots.ps1 -Background -OutputFolder $env:TEMP\shots
 #>
 [CmdletBinding()]
 param(
     [string]$OutputFolder,
-    [int]$TimeoutSeconds = 240
+    [int]$TimeoutSeconds = 240,
+    [switch]$Background
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path (Split-Path $PSScriptRoot)
@@ -49,6 +60,13 @@ Swap 'if ((Get-Date).Month -eq 12) {' 'if ($false) { # (screenshot copy: no holi
 Swap '''-File'', "`"$MainScript`"", ''-Unattended'', ''-SkipInteractive'')' '''-File'', "`"$env:FIXUP_SHOT_WORKER`"", ''-Unattended'', ''-SkipInteractive'')'
 Swap '[void]$Window.ShowDialog()' ". `$env:FIXUP_SHOT_HOOK`n[void]`$Window.ShowDialog()"
 
+if ($Background) {
+    # Every window the copy opens goes through this on its way to Show or ShowDialog: off-screen and not maximized (not
+    # minimized either, which would pause System details' live updates), without taking focus or a taskbar button. (A
+    # maximized window can't open without taking focus.)
+    $Hide = '(& { param($W) $W.WindowStartupLocation = ''Manual''; $W.WindowState = ''Normal''; $W.Left = -32000; $W.Top = 0; $W.ShowActivated = $false; $W.ShowInTaskbar = $false; $W } $1).$2()'
+    $Text = [regex]::Replace($Text, '(\$(?:script:)?\w+)\.(Show|ShowDialog)\(\)', $Hide)
+}
 $Work = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "Windows-Fix-Up-screenshots-$([guid]::NewGuid().ToString('N').Substring(0, 8))")).FullName
 try {
     $Copy = Join-Path $Work 'Windows-Fix-Up-screenshot-copy.ps1'
@@ -61,9 +79,10 @@ try {
     $env:FIXUP_SHOT_SAMPLE = Join-Path $PSScriptRoot 'SampleCollector.ps1'
     $env:FIXUP_SHOT_WORKER = Join-Path $Work 'MockWorker.ps1' # (a copy, so its command line names this run's folder)
     Copy-Item (Join-Path $PSScriptRoot 'MockWorker.ps1') $env:FIXUP_SHOT_WORKER
+    $env:FIXUP_SHOT_BACKGROUND = if ($Background) { '1' } else { '' }
     $env:LOCALAPPDATA = (New-Item -ItemType Directory (Join-Path $Work 'LocalAppData')).FullName
 
-    Write-Host 'Opening the screenshot copy of Windows Fix-Up. Leave it alone until it closes (about a minute).'
+    Write-Host $(if ($Background) { 'Running the screenshot copy of Windows Fix-Up off-screen (about a minute).' } else { 'Opening the screenshot copy of Windows Fix-Up. Leave it alone until it closes (about a minute).' })
     $P = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$Copy`"" -PassThru
     if (-not $P.WaitForExit($TimeoutSeconds * 1000)) { Stop-Process -Id $P.Id -Force; Write-Warning "The window did not finish in $TimeoutSeconds seconds, so it was closed." }
 

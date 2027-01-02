@@ -5,6 +5,8 @@ $ShotWork = $env:FIXUP_SHOT_WORK
 $ShotOut = $env:FIXUP_SHOT_OUT
 $env:COMPUTERNAME = 'DESKTOP-7Q2M4KD'
 function Log($M) { Add-Content (Join-Path $ShotWork 'log.txt') $M }
+# Where a window goes across: where it is asked to, or off-screen with -Background (see New-Screenshots.ps1).
+function Get-ShotLeft([double]$Left) { if ($env:FIXUP_SHOT_BACKGROUND) { -32000 } else { $Left } }
 function Show-Message { param($Text, $Buttons, $Icon, $Title, $YesText, $NoText) Log "MESSAGE [$Title]: $Text"; if ($Buttons -eq 'YesNo') { 'Yes' } else { 'OK' } }
 function Wait-Ui([double]$Seconds) {
     $Frame = New-Object System.Windows.Threading.DispatcherFrame
@@ -57,7 +59,7 @@ function Set-Generic {
     $Ui.WarningsPanel.Visibility = 'Collapsed'
 }
 $script:ThemeChoice = 'Light'; Set-Theme 'Light'
-$Window.WindowStartupLocation = 'Manual'; $Window.Left = 40; $Window.Top = 20; $Window.Width = 920; $Window.Height = 800
+$Window.WindowStartupLocation = 'Manual'; $Window.Left = Get-ShotLeft 40; $Window.Top = 20; $Window.Width = 920; $Window.Height = 800
 $Window.Add_ContentRendered({
     try {
         Wait-Ui 2.5
@@ -72,7 +74,7 @@ $Window.Add_ContentRendered({
             $this.Stop()
             try {
                 $Pw = @($Window.OwnedWindows | Where-Object { $_.Title -like '*Choose steps' })[0]
-                $Pw.Left = 60; $Pw.Top = 10; $Pw.Width = 856; $Pw.Height = 1032
+                $Pw.Left = Get-ShotLeft 60; $Pw.Top = 10; $Pw.Width = 856; $Pw.Height = 1032
                 Wait-Ui 0.8
                 $Boxes = @(Find-Children $Pw ([System.Windows.Controls.CheckBox]))
                 foreach ($B in $Boxes) { if ($B.Tag.Step.Text -match '^(Checking for a pending restart|Clearing browser caches|Running SFC again)') { $B.IsChecked = $true } }
@@ -89,7 +91,7 @@ $Window.Add_ContentRendered({
         # System details.
         Show-SystemDetails
         $Dw = $script:Det.Window
-        $Dw.Left = 60; $Dw.Top = 10; $Dw.Width = 1096; $Dw.Height = 1032
+        $Dw.Left = Get-ShotLeft 60; $Dw.Top = 10; $Dw.Width = 1096; $Dw.Height = 1032
         $script:Det.AttentionFolded = $false; $script:Det.GlanceFolded = $false; Update-GlanceFold
         $Deadline = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $Deadline -and $script:Det.DetailsStatus.Text -notlike 'Collected*') { Wait-Ui 0.5 }
@@ -109,12 +111,12 @@ $Window.Add_ContentRendered({
         $St.Shared.Summary = @{ Name = 'intranet.contoso.com'; Port = 443; Url = 'https://intranet.contoso.com/status' }
         $St.Shared.Verdict = @{ State = 'Ok'; Title = 'Reachable'; Text = 'intranet.contoso.com, port 443 answers: 200 OK in 164 ms.'; Code = '200'; TotalMs = 164 }
         $Sample = @(
-            @{ Name = 'Name (DNS)'; State = 'Ok'; Text = 'Found 2 addresses in 14 ms.'; Ms = 14; Lines = @(@{ Label = 'Addresses'; Value = '203.0.113.24, 203.0.113.25' }, @{ Label = 'DNS server 192.0.2.53'; Value = '203.0.113.24, 203.0.113.25 (12 ms)' }) }
+            @{ Name = 'Name (DNS)'; State = 'Ok'; Text = 'Found 2 addresses in 14 ms.'; Ms = 14; Lines = @(@{ Label = 'IPv4 addresses'; Value = '203.0.113.24, 203.0.113.25' }, @{ Label = 'Another name for'; Value = 'web01.contoso.com' }, @{ Label = 'Answer from'; Value = 'a DNS server (it was not in the cache)' }, @{ Label = 'Kept for'; Value = '3600 seconds (TTL). A change to this name reaches this computer at most that long after; ipconfig /flushdns forgets it at once.' }, @{ Label = 'DNS server 192.0.2.53 (Wi-Fi)'; Value = '203.0.113.24, 203.0.113.25 (12 ms)' }) }
             @{ Name = 'Way out'; State = 'Info'; Text = 'Leaves by Wi-Fi, through the router 192.0.2.1.' }
             @{ Name = 'Ping'; State = 'Ok'; Text = 'Answers in 18 ms on average (16 to 21 ms), 0 of 4 lost.'; Ms = 18 }
             @{ Name = 'Port 443 (TCP)'; State = 'Ok'; Text = 'Open: connected in 19 ms.'; Ms = 19 }
             @{ Name = 'Windows Firewall'; State = 'Ok'; Text = 'Not in the way: the connection got out.' }
-            @{ Name = 'Secure connection (TLS)'; State = 'Ok'; Text = 'TLS 1.3 in 41 ms, with a certificate this computer trusts.'; Ms = 41; Lines = @(@{ Label = 'Certificate for'; Value = 'intranet.contoso.com' }, @{ Label = 'Issued by'; Value = 'Contoso Issuing CA 01' }, @{ Label = 'Valid until'; Value = '9/14/2027 (256 days left)' }) }
+            @{ Name = 'Secure connection (TLS)'; State = 'Ok'; Text = 'TLS 1.3 in 41 ms, with a certificate this computer trusts.'; Ms = 41; Lines = @(@{ Label = 'Certificate for'; Value = 'intranet.contoso.com' }, @{ Label = 'Issued by'; Value = 'Contoso Issuing CA 01' }, @{ Label = 'Valid until'; Value = '9/14/2027 (256 days left)' }, @{ Label = 'Protocol'; Value = 'TLS 1.3, TLS_AES_256_GCM_SHA384' }, @{ Label = 'Key exchange'; Value = 'X25519MLKEM768 (post-quantum hybrid): safe from future quantum computers as well' }, @{ Label = 'Certificate key'; Value = 'RSA 2048-bit, signed with sha256RSA' }) }
             @{ Name = 'Web request (curl)'; State = 'Ok'; Text = '200 OK in 164 ms, after 1 redirect. It works.'; Ms = 164
                Lines = @(@{ Label = 'Answers'; Value = '302 Found -> 200 OK' }, @{ Label = 'Server'; Value = 'Microsoft-IIS/10.0' }, @{ Label = 'Try it yourself'; Value = 'curl.exe -v "https://intranet.contoso.com/status"' })
                Timing = @(@{ Name = 'Redirects'; Ms = 38 }, @{ Name = 'DNS'; Ms = 2 }, @{ Name = 'Connect'; Ms = 19 }, @{ Name = 'TLS'; Ms = 41 }, @{ Name = 'Server'; Ms = 52 }, @{ Name = 'Download'; Ms = 12 }) }

@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.31'
+$ScriptVersion = '2027.01.02.11'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -177,10 +177,13 @@ function Start-FixUpQuick([string]$Script) {
         return
     }
     Request-Elevation {
+        param([bool]$Elevate = $true) # (Check a connection starts without administrator rights: see Request-Elevation)
         $Arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$Script`"")
         if ($script:DetailsOnly) { $Arguments += '-Details' }
         if ($script:Connection) { $Arguments += '-Connection' }
-        Start-Process -FilePath $Exe -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop
+        $Start = @{ FilePath = $Exe; ArgumentList = $Arguments; WindowStyle = 'Hidden'; PassThru = $true; ErrorAction = 'Stop' }
+        if ($Elevate) { $Start.Verb = 'RunAs' }
+        Start-Process @Start
     }
 }
 
@@ -443,7 +446,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $PermissionXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up" Width="500" SizeToContent="Height" WindowStartupLocation="CenterScreen"
+        Title="Windows Fix-Up" Width="520" SizeToContent="Height" WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" Topmost="True"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13">
   <Window.Resources>
@@ -462,40 +465,96 @@ function Request-Elevation([scriptblock]$Relaunch) {
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#1F2328"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- A choice card: an icon, a name and a line about it; lit on hover and keyboard focus. -->
+    <Style x:Key="Choice" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" CornerRadius="6" Padding="12,10">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#EEF4FB"/><Setter TargetName="Bd" Property="BorderBrush" Value="#0067C0"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#0067C0"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.8"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
   </Window.Resources>
-  <Border Margin="18" CornerRadius="8" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
+  <Border Margin="18" CornerRadius="8" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1">
     <Border.Effect>
       <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
     </Border.Effect>
-    <DockPanel>
-      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#ACCENT" VerticalAlignment="Top" Margin="0,2,16,0">
-        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24" Foreground="White"
-                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <StackPanel>
+      <!-- The header: a band of the accent color with the icon and what is asked. -->
+      <Border x:Name="PermHeader" CornerRadius="7,7,0,0" Padding="22,18">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#ACCENT" Offset="0"/>
+            <GradientStop Color="#HEADEND" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <DockPanel>
+          <Border DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="10" Background="#33FFFFFF" Margin="0,0,14,0" VerticalAlignment="Center">
+            <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="22" Foreground="White"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="PermTitle" FontFamily="Segoe UI Variable Display, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="19" FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        </DockPanel>
       </Border>
-      <StackPanel>
-        <TextBlock x:Name="PermTitle" FontFamily="Segoe UI Variable Display, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
-        <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
+      <StackPanel Margin="22,16,22,20">
+        <TextBlock x:Name="PermBody" Foreground="#1F2328" TextWrapping="Wrap"
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
-        <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
-                   Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
-        <!-- Only System details, or only its Check a connection tab: the same permission prompt, then that window
-             instead of the repairs. -->
-        <TextBlock x:Name="PermDetailsLine" Margin="0,10,0,0" Foreground="#3D444D" TextWrapping="Wrap">
-          <Run Text="Only want to look? Open "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">System details</Hyperlink><Run Text=" or "/><Hyperlink x:Name="PermConnection" Foreground="#0067C0">Check&#xA0;a&#xA0;connection</Hyperlink><Run Text=" instead. They only read, and change nothing."/>
-        </TextBlock>
+        <Border x:Name="PermHintBox" Margin="0,12,0,0" Background="#F6F8FA" CornerRadius="6" Padding="12,10">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="#0067C0" Margin="0,1,10,0" VerticalAlignment="Top"/>
+            <TextBlock x:Name="PermHint" Foreground="#3D444D" TextWrapping="Wrap" FontSize="12"
+                       Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell, the program Windows Fix-Up runs in: click Yes. If it asks for a password, an administrator of this computer needs to type it."/>
+          </DockPanel>
+        </Border>
+        <!-- Only System details (the same permission prompt, then that window instead of the repairs), or only its Check
+             a connection tab, which starts without administrator rights and so without the prompt. -->
+        <StackPanel x:Name="PermDetailsLine" Margin="0,16,0,0">
+          <TextBlock Text="Only want to look? These change nothing." Foreground="#3D444D" FontSize="12" Margin="0,0,0,8"/>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Button x:Name="PermDetails" Style="{StaticResource Choice}" ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Foreground="#0067C0" Margin="0,2,10,0" VerticalAlignment="Top"/>
+                <StackPanel>
+                  <TextBlock Text="System details" FontWeight="SemiBold" Foreground="#1F2328"/>
+                  <TextBlock Text="What may be wrong. Asks for permission too." FontSize="12" Foreground="#3D444D" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Button>
+            <Button x:Name="PermConnection" Grid.Column="2" Style="{StaticResource Choice}" ToolTip="Whether this computer can reach a server, an address or a web address, and what blocks it">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE703;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Foreground="#0067C0" Margin="0,2,10,0" VerticalAlignment="Top"/>
+                <StackPanel>
+                  <TextBlock Text="Check a connection" FontWeight="SemiBold" Foreground="#1F2328"/>
+                  <TextBlock Text="Reach a server or website. No permission needed." FontSize="12" Foreground="#3D444D" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Button>
+          </Grid>
+        </StackPanel>
         <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
-        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
           <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
           <Button x:Name="PermRetry" Content="Continue" Padding="16,6" MinWidth="96" IsDefault="True"
                   Background="#ACCENT" Foreground="White" BorderBrush="#ACCENT"/>
         </StackPanel>
       </StackPanel>
-    </DockPanel>
+    </StackPanel>
   </Border>
 </Window>
 '@
@@ -509,13 +568,24 @@ function Request-Elevation([scriptblock]$Relaunch) {
     # The light colors written above, and their dark ones (the same as the rest of Windows Fix-Up's dark theme).
     # (The accent last: its light value is also a color of its own, which would change it again.)
     $Colors = [ordered]@{ FFFFFF = @('FFFFFF', '26292E'); D0D7DE = @('D0D7DE', '42474E'); C9CED6 = @('C9CED6', '4A4F57'); '1F2328' = @('1F2328', 'E6E8EB')
-        '3D444D' = @('3D444D', 'C5CAD1'); '0067C0' = @('0067C0', '5AAEF0'); E5E7EB = @('E5E7EB', '3A3E45'); ACCENT = @('0067C0', '2A7BC6') }
+        '3D444D' = @('3D444D', 'C5CAD1'); '0067C0' = @('0067C0', '5AAEF0'); E5E7EB = @('E5E7EB', '3A3E45'); F6F8FA = @('F6F8FA', '2E3238')
+        EEF4FB = @('EEF4FB', '2F3A46'); HEADEND = @('2B88D8', '1C5E9E'); ACCENT = @('0067C0', '2A7BC6') }
     foreach ($Key in $Colors.Keys) { $PermissionXaml = $PermissionXaml.Replace("`"#$Key`"", "`"#$($Colors[$Key][[int]$Dark])`"") }
-    Register-GlyphAlignment
     $Perm = [Windows.Markup.XamlReader]::Parse($PermissionXaml)
-    $Perm.Icon = New-AppIcon
+    # Once the window shows: its icon (in the taskbar), and its glyphs lined up with their words (Register-GlyphAlignment).
+    # Both before it shows would take half the time it takes to appear.
+    $Perm.Add_ContentRendered({
+        try { $this.Icon = New-AppIcon } catch { }
+        Register-GlyphAlignment
+        $Stack = New-Object System.Collections.Stack; $Stack.Push($this)
+        while ($Stack.Count) {
+            $Node = $Stack.Pop()
+            if ($Node -is [System.Windows.Controls.TextBlock] -and $Node.FontFamily.Source -eq $GlyphFont) { Set-GlyphPlace $Node }
+            for ($k = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Node) - 1; $k -ge 0; $k--) { $Stack.Push([System.Windows.Media.VisualTreeHelper]::GetChild($Node, $k)) }
+        }
+    })
     $El = @{}
-    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermConnection', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHeader', 'PermHint', 'PermHintBox', 'PermDetailsLine', 'PermDetails', 'PermConnection', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
     if ($DetailsOnly) { $El.PermDetailsLine.Visibility = 'Collapsed' } # Already on the way to System details
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
@@ -541,11 +611,30 @@ function Request-Elevation([scriptblock]$Relaunch) {
             $El.PermTitle.Text = 'Open System details'
             $El.PermBody.Text = 'System details reads how this computer is set up and what may be wrong. Some of it, such as BitLocker and restore points, only an administrator can read.'
         }
+        # Check a connection: started right away without administrator rights (it reads only what any account can), so
+        # no Windows prompt. Its Details and Timeline tabs ask for them if they are picked (see Show-DetailView).
         if ($State.Choice -eq 'Connection') {
             $script:DetailsOnly = $true
             $script:Connection = $true
-            $El.PermTitle.Text = 'Open Check a connection'
-            $El.PermBody.Text = 'Check a connection sees whether this computer can reach a server, an address or a web address, and what blocks it. Some of it, such as the Windows Firewall''s record of blocked connections, only an administrator can read.'
+            $El.PermButtons.Visibility = 'Collapsed'
+            $El.PermDetailsLine.Visibility = 'Collapsed'
+            try {
+                $Started = & $Relaunch $false
+                Wait-ForMainWindow $Started $Perm $El
+                break
+            } catch {
+                $script:DetailsOnly = $false; $script:Connection = $false
+                $El.PermIcon.Text = [string][char]0xE7BA # Warning
+                $El.PermHeader.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
+                $El.PermTitle.Text = 'Windows Fix-Up could not open Check a connection'
+                $El.PermBody.Text = $_.Exception.Message
+                $El.PermHint.Text = 'Click Continue to ask for permission and open Windows Fix-Up instead.'
+                $El.PermHintBox.Visibility = 'Visible'
+                $El.PermProgress.Visibility = 'Collapsed'
+                $El.PermButtons.Visibility = 'Visible'
+                [void]$Perm.Activate()
+                continue
+            }
         }
 
         $El.PermButtons.Visibility = 'Collapsed'
@@ -561,7 +650,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
             while ($Inner.InnerException) { $Inner = $Inner.InnerException }
             $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
             $El.PermIcon.Text = [string][char]0xE7BA # Warning
-            $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
+            $El.PermHeader.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
             if ($Declined) {
                 $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
                 $El.PermBody.Text = if ($script:Connection) { 'Without administrator rights it can''t open Check a connection.' } elseif ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
@@ -588,7 +677,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
 function Wait-ForMainWindow($Process, $Perm, $El) {
     $El.PermTitle.Text = 'Starting Windows Fix-Up...'
     $El.PermBody.Text = 'This takes a few seconds.'
-    $El.PermHint.Visibility = 'Collapsed'
+    $El.PermHintBox.Visibility = 'Collapsed'
     $El.PermProgress.Visibility = 'Visible'
     if (-not $Process) { return }
     $Wait = @{ Frame = New-Object System.Windows.Threading.DispatcherFrame; Process = $Process; Until = (Get-Date).AddSeconds(60) }
@@ -1771,11 +1860,11 @@ function Get-HeadlessHost {
 }
 
 function Start-Relaunch {
-    param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell)
+    param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell, [switch]$NoConnection)
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
     if ($DetailsOnly) { $RelaunchArgs += '-Details' }
-    if ($Connection) { $RelaunchArgs += '-Connection' }
+    if ($Connection -and -not $NoConnection) { $RelaunchArgs += '-Connection' }
     if ($ComputerName) { $RelaunchArgs += '-ComputerName', $ComputerName } # (checked to be a plain name above)
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
     $Headless = if (-not $Elevate) { Get-HeadlessHost }
@@ -1984,12 +2073,27 @@ function Convert-ThemeXaml([xml]$Doc) {
     <Setter Property="Foreground" Value="#1F2328"/>
     <Setter Property="Template">
       <Setter.Value>
+        <!-- An entry with entries of its own (Copy a column) shows an arrow, and opens them beside it, in the same
+             rounded box as the menu. -->
         <ControlTemplate TargetType="MenuItem">
-          <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="10,5,18,5">
-            <ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/>
-          </Border>
+          <Grid>
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="10,5,18,5">
+              <DockPanel>
+                <TextBlock x:Name="Arrow" DockPanel.Dock="Right" Text="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Margin="18,0,-8,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/>
+              </DockPanel>
+            </Border>
+            <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="2" VerticalOffset="-5" AllowsTransparency="True" Focusable="False" PopupAnimation="None"
+                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+              <Border Background="#FFFFFF" BorderBrush="#C9CED6" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,0,8,8">
+                <Border.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.2"/></Border.Effect>
+                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+              </Border>
+            </Popup>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#E8F1FB"/></Trigger>
+            <Trigger Property="HasItems" Value="True"><Setter TargetName="Arrow" Property="Visibility" Value="Visible"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -2212,6 +2316,54 @@ try {
 function Get-ChosenTheme { if ($script:ThemeChoice -eq 'System') { return Get-SystemTheme } else { return $script:ThemeChoice } }
 Set-Theme (Get-ChosenTheme)
 
+# Scrolling with the middle mouse button, as in a browser, in every window: press it over a list that scrolls and move
+# the mouse up or down; the further from where it was pressed, the faster it goes. Held down, it stops on release; a
+# short click keeps it going until the next click or Esc. The outermost list that can scroll takes it (the press
+# reaches the outer one first), so System details scrolls as a whole, not the table under the pointer.
+$script:AutoScroll = $null
+function Stop-AutoScroll {
+    $A = $script:AutoScroll
+    if (-not $A) { return }
+    $script:AutoScroll = $null
+    $A.Timer.Stop()
+    $A.View.ClearValue([System.Windows.FrameworkElement]::CursorProperty)
+    if ($A.View.IsMouseCaptured) { $A.View.ReleaseMouseCapture() }
+}
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::PreviewMouseDownEvent, [System.Windows.Input.MouseButtonEventHandler]{
+    param($View, $Press)
+    if ($script:AutoScroll) { Stop-AutoScroll; $Press.Handled = $true; return } # (any click ends it)
+    if ($Press.ChangedButton -ne [System.Windows.Input.MouseButton]::Middle -or $View.ScrollableHeight -le 0) { return }
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(15)
+    $script:AutoScroll = @{ View = $View; From = $Press.GetPosition($View).Y; Moved = $false; Since = [DateTime]::UtcNow; Timer = $Timer }
+    $Timer.Add_Tick({
+        $A = $script:AutoScroll
+        if (-not $A) { $this.Stop(); return }
+        $Off = [System.Windows.Input.Mouse]::GetPosition($A.View).Y - $A.From
+        $Far = [Math]::Abs($Off) - 10 # (a still zone around where it was pressed)
+        if ($Far -le 0) { $A.View.Cursor = [System.Windows.Input.Cursors]::ScrollNS; return }
+        $A.Moved = $true
+        $A.View.ScrollToVerticalOffset($A.View.VerticalOffset + [Math]::Sign($Off) * [Math]::Min(200, $Far / 6 + $Far * $Far / 2000))
+        $A.View.Cursor = if ($Off -gt 0) { [System.Windows.Input.Cursors]::ScrollS } else { [System.Windows.Input.Cursors]::ScrollN }
+    })
+    [void]$View.CaptureMouse()
+    $View.Cursor = [System.Windows.Input.Cursors]::ScrollNS
+    $Timer.Start()
+    $Press.Handled = $true
+})
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::PreviewMouseUpEvent, [System.Windows.Input.MouseButtonEventHandler]{
+    param($View, $Release)
+    $A = $script:AutoScroll
+    if ($A -and $Release.ChangedButton -eq [System.Windows.Input.MouseButton]::Middle -and ($A.Moved -or ([DateTime]::UtcNow - $A.Since).TotalMilliseconds -gt 500)) { Stop-AutoScroll; $Release.Handled = $true }
+})
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::PreviewKeyDownEvent, [System.Windows.Input.KeyEventHandler]{
+    param($View, $Key)
+    if ($script:AutoScroll -and $Key.Key -eq [System.Windows.Input.Key]::Escape) { Stop-AutoScroll; $Key.Handled = $true }
+})
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::LostMouseCaptureEvent, [System.Windows.Input.MouseEventHandler]{
+    param($View, $Lost)
+    if ($script:AutoScroll -and $script:AutoScroll.View -eq $View) { Stop-AutoScroll } # (another window took the mouse)
+})
 # Keeps a window on the screen. On a small screen (a 1366 x 768 laptop at 125% scaling leaves about 1090 x 570 for
 # windows) the window, and the smallest size it can be dragged to, are made to fit the work area: the screen without
 # the taskbar. A window that sizes itself to its content gets a cap instead.
@@ -2354,18 +2506,20 @@ function Show-Message {
 # --- Elevation: relaunch as admin (STA is required for WPF) ---
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
 $IsSupportedEngine = (-not $IsCore -or $PSVersionTable.PSVersion.Major -ge 7) -and (-not $UseWindowsPowerShell -or -not $IsCore)
-if (-not $IsAdmin -or -not $IsSta -or -not $IsSupportedEngine) {
+# Check a connection alone (-Connection) runs without administrator rights: what it reads, any account can, and its
+# Details and Timeline tabs ask for them when they are picked (see Show-DetailView).
+if ((-not $IsAdmin -and -not $Connection) -or -not $IsSta -or -not $IsSupportedEngine) {
     if (-not $PSCommandPath) {
         Show-Message 'Please start it by double-clicking Windows-Fix-Up.bat.' -Icon Warning | Out-Null
         exit 1
     }
     # Stay in this PowerShell if it is a supported one; otherwise pick the best one installed.
     $Target = if ($IsSupportedEngine) { $CurrentExe } else { Get-PreferredPowerShell }
-    if ($IsAdmin) {
+    if ($IsAdmin -or $Connection) {
         try { [void](Start-Relaunch -Exe $Target) } catch { Show-Message $_.Exception.Message -Icon Error -Title 'Windows Fix-Up could not start' | Out-Null }
         exit
     }
-    Request-Elevation { Start-Relaunch -Exe $Target -Elevate }
+    Request-Elevation { param([bool]$Elevate = $true) Start-Relaunch -Exe $Target -Elevate:$Elevate } # ($false: Check a connection, which needs no administrator rights)
     exit
 }
 $EngineLabel = if ($IsCore) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
@@ -2377,6 +2531,7 @@ Add-Type -Namespace FixUpGui -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
 [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+[DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int SHLoadIndirectString(string source, System.Text.StringBuilder outBuf, int outBufSize, IntPtr reserved);
 '@
 # Our own app ID, so the taskbar shows this window's icon instead of PowerShell's.
 try { [void][FixUpGui.Native]::SetCurrentProcessExplicitAppUserModelID('WindowsFixUp.Gui') } catch { }
@@ -4178,10 +4333,15 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # "Busiest programs" puts "Using the processor now" under Processor, after the Processor row. -Grid: a list drawn as a
 # table that sorts by each column (New-DetailGrid): @{ Noun = 'programs'; Columns = @(@{ Key; Title; Kind = Text (the
 # default), Date (yyyy-MM-dd, or yyyy-MM-dd HH:mm), Size (bytes), Number or Version; Width (pixels) or Star (a share
-# of the rest); Down = the first click sorts biggest or newest first; Tip }); Rows = @(@{ <Key> = value; _Tip = shown on
-# hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip }, or several;
-# _Dim = $true for one that is off }); Sort = @{ Key; Down } to start with; New = a Date column's key: its last 30 days
-# are marked New }. The fields still go with it, for Find, Copy and the report.
+# of the rest, with Min its least width); Down = the first click sorts biggest or newest first; Tip; Hint = its word in the filter's hint }); Rows = @(@{ <Key> = value; _Tip = shown on
+# hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip; Pill = its words in the
+# summary's count, when not its text }, or several;
+# _Dim = $true for one that is off; _Key = what makes it the same row in a live update, when not all its values; _Text =
+# @{ <Key> = the words a cell shows instead of its value, which it still sorts by ("3.2%") }; _NotNew = $true for one
+# whose date is not when it came (a Store app's last update); _Extra = $true for one kept out of sight until the
+# summary's Show pill is clicked (with Extra = @{ Text = "Windows' own drivers"; Tip }) }); Sort =
+# @{ Key; Down } to start with; New = a Date column's key: its last 30 days are marked New; Filter = $true for a filter
+# however few rows (else from 9); a Number column's Plain = $true for no thousands separator (ports); SizeTip = the tip of a Size column's total }. The fields still go with it, for Find, Copy and the report.
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '', $Grid = $null) {
     $Queue.Enqueue(@{ Kind = 'Item'; Section = $(if ($Section) { $Section } else { $script:Section }); After = $After; Before = $Before; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action; Grid = $Grid })
 }
@@ -4973,7 +5133,6 @@ Invoke-Check 'Windows 11 compatibility' {
 
     $NeedsAttention = @($Rows | Where-Object { $_[2] -ne 'OK' })
     if ($NeedsAttention.Count) {
-        Start-Section 'Windows 11 compatibility'
         foreach ($Row in $Rows) {
             # Passing requirements are left out, except the summary line (always last).
             if (($Row[2] -ne 'OK' -or $Row[0] -eq 'Windows 11 requirements') -and $Row[0] -notin 'Secure Boot', 'TPM') { & $EmitItem $Row[0] $Row[1] $Row[2] $Row[3] }
@@ -5122,7 +5281,7 @@ Invoke-Check 'Services that crashed (7 days)' {
     $Ev = @($All | Where-Object { -not (Test-DuringFixUp $_.TimeCreated) })
     $Skipped = $All.Count - $Ev.Count
     $Note = if ($Skipped) { "$Skipped more while Windows Fix-Up was running are not counted: it stops services such as Windows Search on purpose." } else { '' }
-    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' ("Background services that stopped unexpectedly. When Windows' own services crash, damaged system files are a common cause (the standard repairs fix those). $Note") }
+    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' ("Background services that stopped unexpectedly: they are marked Crashed in Services (under Startup and running programs), with how they start and what runs them. When Windows' own services crash, damaged system files are a common cause (the standard repairs fix those). $Note") }
     else { Add-Item 'Services that crashed (7 days)' 'None' 'OK' $Note }
 }
 # System files: the last system file check (sfc /scannow, which the standard repairs run) as Windows logged it in
@@ -5205,11 +5364,14 @@ Start-Section 'Updates and recent changes'
 # network drops; restore points and Windows Fix-Up's runs.
 # Crashes of one program on one day, and the times it slept on one day, are one entry each. Each entry names the row
 # with its details (Row), where a click on it goes. Newest first, at most 400 (each one costs the window time to draw).
-# The browser extensions of the user (Edge, Chrome, Firefox), with where each came from and when it was added: for the
-# Browser extensions rows and the timeline.
-function Get-BrowserExtensionList {
-    if (-not $UserProfile) { return }
-    $Local = Join-Path $UserProfile 'AppData\Local'
+# The browser extensions of an account (the signed-in user's unless -ProfileDir names another's profile folder): Edge,
+# Chrome, Brave and Firefox, with where each came from, when it was added, whether a policy forced it, and whether it
+# may read and change every site (its manifest asks for all of them): for the Browser extensions table and the timeline.
+function Get-BrowserExtensionList([string]$ProfileDir = $UserProfile, [string]$Account = '') {
+    if (-not $ProfileDir) { return }
+    $Local = Join-Path $ProfileDir 'AppData\Local'
+    # Patterns that match every site.
+    $Everywhere = '^(<all_urls>|\*://\*/\*|https?://\*/\*|\*://\*/|https?://\*/|file:///\*)$'
     function Read-Json([string]$Path) { try { $S = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $S).ReadToEnd() | ConvertFrom-Json } finally { $S.Close() } } catch { $null } }
     # A name like __MSG_appName__ is looked up in the extension's own translations.
     function Get-LocalName($Name, [string]$Folder, [string]$Locale) {
@@ -5250,15 +5412,17 @@ function Get-BrowserExtensionList {
                     default { if ($Defaults -contains $Id) { "added by $($B.Name) itself" } else { 'added by another program' } }
                 }
                 $Added = try { [datetime]::FromFileTimeUtc([int64]$X.first_install_time * 10).ToLocalTime() } catch { $null }
+                $Sites = @(@($Manifest.permissions) + @($Manifest.host_permissions) + @($Manifest.content_scripts | ForEach-Object { $_.matches }) | Where-Object { "$_" -match $Everywhere })
                 $Found.Add([PSCustomObject]@{
                     Browser = $B.Name; Profile = $ProfileName; Name = $(if ($Name) { $Name } else { $Id }); Id = $Id; Version = "$($Manifest.version)"
                     On = -not @($X.disable_reasons | Where-Object { $_ }).Count -and "$($X.state)" -ne '0'; Source = $Source; Added = $Added
                     Flag = $(if ($Where -eq 4) { 'Folder' } elseif ($Source -eq 'added by another program') { 'Program' } else { '' })
+                    Forced = ($Where -in @(7, 9)); AllSites = [bool]$Sites.Count; Account = $Account
                 })
             }
         }
     }
-    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $UserProfile 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
+    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $ProfileDir 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
         $Addons = @((Read-Json (Join-Path $Dir.FullName 'extensions.json')).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notlike 'app-builtin*' -and "$($_.location)" -notlike 'app-system-*' })
         foreach ($A in $Addons) {
             $Other = $A.foreignInstall -eq $true -or "$($A.location)" -ne 'app-profile'
@@ -5267,6 +5431,7 @@ function Get-BrowserExtensionList {
                 On = $A.active -eq $true; Source = $(if ($Other) { 'added by another program' } else { 'Firefox Add-ons' })
                 Added = $(if ($A.installDate) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$A.installDate).LocalDateTime } else { $null })
                 Flag = $(if ($Other) { 'Program' } elseif ([int]$A.signedState -lt 0) { 'Unsigned' } else { '' })
+                Forced = "$($A.location)" -match '(?i)policy|enterprise'; AllSites = [bool]@(@($A.userPermissions.origins) | Where-Object { "$_" -match $Everywhere }).Count; Account = $Account
             })
         }
     }
@@ -5731,8 +5896,8 @@ Invoke-Check 'Timeline' {
                 $MemberSid = "$($Data['MemberSid'])"
                 if ($MemberSid -and -not $SidName.ContainsKey($MemberSid)) { $SidName[$MemberSid] = try { ([Security.Principal.SecurityIdentifier]$MemberSid).Translate([Security.Principal.NTAccount]).Value } catch { $MemberSid } }
                 $Member = if ($Data['MemberName'] -and $Data['MemberName'] -ne '-') { ($Data['MemberName'] -split ',')[0] -replace '^CN=', '' } elseif ($MemberSid) { $SidName[$MemberSid] } else { 'an account' }
-                if ($E.Id -eq 4732) { Add-Event $E.TimeCreated 'Security' "Added to $($Group): $Member" 'Warning' "Group $Group" "$(if ($GroupSid -eq 'S-1-5-32-544') { 'It can now change anything on this computer.' } else { 'It can now sign in from another computer with Remote Desktop.' })$By Check that this was meant." }
-                else { Add-Event $E.TimeCreated 'Security' "Removed from $($Group): $Member" -Row "Group $Group" -Detail "$($By.Trim())" }
+                if ($E.Id -eq 4732) { Add-Event $E.TimeCreated 'Security' "Added to $($Group): $Member" 'Warning' 'Local groups' "$(if ($GroupSid -eq 'S-1-5-32-544') { 'It can now change anything on this computer.' } else { 'It can now sign in from another computer with Remote Desktop.' })$By Check that this was meant." }
+                else { Add-Event $E.TimeCreated 'Security' "Removed from $($Group): $Member" -Row 'Local groups' -Detail "$($By.Trim())" }
             }
         }
     }
@@ -5942,17 +6107,17 @@ Invoke-Check 'Timeline' {
         if ($Off) {
             # (Turned back on within half an hour, such as during a repair: one entry, a note.)
             $Back = @($Later | Where-Object { "$($_.Properties[1].Value)" -match 'disabled' -and ($_.TimeCreated - $At).TotalMinutes -le 30 })[0]
-            if ($Back) { $Brief += @($Back); Add-Event $At 'Setting' "Service disabled for a moment: $Shown" -Row 'Services not running' -Detail "Turned back on $([Math]::Max(1, [int]($Back.TimeCreated - $At).TotalMinutes)) min later. Repairs and installers do this while they work."; continue }
+            if ($Back) { $Brief += @($Back); Add-Event $At 'Setting' "Service disabled for a moment: $Shown" -Row 'Services' -Detail "Turned back on $([Math]::Max(1, [int]($Back.TimeCreated - $At).TotalMinutes)) min later. Repairs and installers do this while they work."; continue }
             # (A part of Windows: its program is Microsoft's. Some makers put theirs in the Windows folder too.)
             $Image = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Key" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath)"
             $Exe = [Environment]::ExpandEnvironmentVariables($(if ($Image -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($Image -match '^\s*(.+?\.(exe|sys))\b') { $Matches[1] } else { $Image })) -replace '^\\SystemRoot\\', "$env:SystemRoot\" -replace '^\\\?\?\\', ''
             if ($Exe -match '^(system32|SysWOW64)\\') { $Exe = Join-Path $env:SystemRoot $Exe }
             $Image = if ($Exe -and (Test-Path -LiteralPath $Exe)) { "$((Get-Item -LiteralPath $Exe).VersionInfo.CompanyName)" } else { '' }
-            if ($Vital[$Key]) { Add-Event $At 'Setting' "Service disabled: $Shown" 'Warning' 'Services not running' "Windows needs it for $($Vital[$Key]). A tweak or cleanup tool may have turned it off, or malware did. Set it back to Automatic in Services, or run Windows Fix-Up." }
-            elseif ($Image -match '^Microsoft') { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services not running' -Detail 'A part of Windows, turned off by hand or by a tweak or cleanup tool. The feature it runs stops working until it is set back to Automatic or Manual in Services.' }
-            else { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services not running' -Detail 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.' }
+            if ($Vital[$Key]) { Add-Event $At 'Setting' "Service disabled: $Shown" 'Warning' 'Services' "Windows needs it for $($Vital[$Key]). A tweak or cleanup tool may have turned it off, or malware did. Set it back to Automatic in Services, or run Windows Fix-Up." }
+            elseif ($Image -match '^Microsoft') { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services' -Detail 'A part of Windows, turned off by hand or by a tweak or cleanup tool. The feature it runs stops working until it is set back to Automatic or Manual in Services.' }
+            else { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services' -Detail 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.' }
         } elseif ($Was -match 'disabled' -and $E -notin $Brief) {
-            Add-Event $E.TimeCreated 'Setting' "Service turned back on: $Shown" -Row 'Services not running' -Detail "It was disabled; now it starts $(if ($Now -match 'auto') { 'with Windows' } else { 'when needed' })."
+            Add-Event $E.TimeCreated 'Setting' "Service turned back on: $Shown" -Row 'Services' -Detail "It was disabled; now it starts $(if ($Now -match 'auto') { 'with Windows' } else { 'when needed' })."
         }
     }
 
@@ -6050,7 +6215,7 @@ Invoke-Check 'Timeline' {
     foreach ($G in @($Failed | Group-Object { "$($_.Name)|$($_.When.ToString('yyyyMMdd'))" })) {
         $Last = @($G.Group | Sort-Object When -Descending)[0]
         $Needed = $Last.Key -and $Vital[$Last.Key]
-        Add-Event -At $G.Group $Last.When 'Problem' "Service could not start$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" }): $($Last.Name)" $(if ($Needed) { 'Warning' } else { 'Info' }) 'Services not running' "$($Last.Why.TrimEnd('.')).$(if ($Needed) { " Windows needs it for $($Vital[$Last.Key]): restart the computer, then run Windows Fix-Up if it still fails." } else { ' The program it belongs to may not work properly: restart the computer, or reinstall the program if it keeps happening.' })"
+        Add-Event -At $G.Group $Last.When 'Problem' "Service could not start$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" }): $($Last.Name)" $(if ($Needed) { 'Warning' } else { 'Info' }) 'Services' "$($Last.Why.TrimEnd('.')).$(if ($Needed) { " Windows needs it for $($Vital[$Last.Key]): restart the computer, then run Windows Fix-Up if it still fails." } else { ' The program it belongs to may not work properly: restart the computer, or reinstall the program if it keeps happening.' })"
     }
 
     # The camera failing to start for an app (Windows reports each one), a day at a time, with what the code means.
@@ -6262,7 +6427,7 @@ Invoke-Check 'Timeline' {
             $Odd = $X.Run -match $Suspicious
             # (An account's ID in a task's name, as per-user tasks have, is left out of the title; the details keep it.)
             $Own = "$($X.More)" -match 'Description: Windows Fix-Up:'
-            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $(($X.Name -replace '^[^:]+: ', '') -replace '[-_ ]?S-1-5-21(-\d+){4}', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } elseif ($Own) { 'Windows Fix-Up''s own watch, set up with the Watch for this button under Network ports in use.' } else { 'Usually added by a program when it was installed.' })"
+            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $(($X.Name -replace '^[^:]+: ', '') -replace '[-_ ]?S-1-5-21(-\d+){4}', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } elseif ($Own) { 'Windows Fix-Up''s own watch, set up with the Watch for this button under Network ports.' } else { 'Usually added by a program when it was installed.' })"
         }
     }
 
@@ -6285,7 +6450,7 @@ Invoke-Check 'Timeline' {
     # Browser extensions added (the Browser extensions rows, by when each was added). One not from the store is flagged.
     foreach ($X in @(Get-BrowserExtensionList | Where-Object { $_.Added -and $_.Added -ge $Since14 })) {
         $From3 = "$($X.Source)"; $From3 = $From3.Substring(0, 1).ToUpper() + $From3.Substring(1)
-        Add-Event $X.Added 'Security' "Browser extension added: $($X.Name) ($($X.Browser))" $(if ($X.Flag) { 'Warning' } else { 'Info' }) "$($X.Browser) extensions" "$(if ($From3 -match '^(Chrome|Edge|Firefox)') { "From the $From3" } else { $From3 }).$(if ($X.Flag) { ' Programs add extensions like this to show ads or follow your browsing: remove it (Menu > Extensions) unless you know it.' } else { ' It can read the pages you visit: keep it only if you know it.' })"
+        Add-Event $X.Added 'Security' "Browser extension added: $($X.Name) ($($X.Browser))" $(if ($X.Flag) { 'Warning' } else { 'Info' }) 'Browser extensions' "$(if ($From3 -match '^(Chrome|Edge|Firefox)') { "From the $From3" } else { $From3 }).$(if ($X.Flag) { ' Programs add extensions like this to show ads or follow your browsing: remove it (Menu > Extensions) unless you know it.' } else { ' It can read the pages you visit: keep it only if you know it.' })"
     }
 
     # Windows updates paused (in Settings, or by the organization), from when and until when.
@@ -6414,7 +6579,7 @@ Invoke-Check 'Timeline' {
         @($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object TimeCreated))
     $NetLog = @(Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10000, 10001; StartTime = $Since14 })
     $Drops = @($NetLog | Where-Object { $_.Id -eq 10001 } | Where-Object { $At = $_.TimeCreated; -not @($Quiet | Where-Object { [Math]::Abs(($_ - $At).TotalMinutes) -le 3 }).Count })
-    # What Windows Fix-Up's watch recorded (the button under "Network ports in use"): who held the network ports when
+    # What Windows Fix-Up's watch recorded (the button under "Network ports"): who held the network ports when
     # they ran out (event 100), and the address this computer got when it connected to a network (event 101). Each
     # message is lines of "Name: value".
     # (Windows refuses the query, rather than finding nothing, until the watch has set up its event source.)
@@ -6493,8 +6658,8 @@ Invoke-Check 'Timeline' {
             $Names = @($W.Pairs['Program'] | Where-Object { $_ -notlike 'closed*' } | Select-Object -First 3 | ForEach-Object { if ($_ -match '^(.+?) \(PID \d+\): (\d+) TCP, (\d+) UDP') { "$($Matches[1]) ($($Matches[2]) TCP, $($Matches[3]) UDP)" } })
             if ($Names) { "Held the most ports at $($W.When.ToString('t')): $($Names -join '; ')."; break }
         }
-        $Advice = if ($HeldBy) { 'If the same program shows up each time, it is leaking connections: update it, or ask its maker.' } else { 'If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software). Watch for this (under Network ports in use) records which program held them next time.' }
-        Add-Event -At $G.Group $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Network ports in use' "$(if ($HeldBy) { "$HeldBy " })A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. $Advice"
+        $Advice = if ($HeldBy) { 'If the same program shows up each time, it is leaking connections: update it, or ask its maker.' } else { 'If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software). Watch for this (under Network ports) records which program held them next time.' }
+        Add-Event -At $G.Group $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Network ports' "$(if ($HeldBy) { "$HeldBy " })A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. $Advice"
     }
     # A new address on a network the watch saw before (the router gave out another, or it was changed by hand).
     $Before = @{}
@@ -6676,29 +6841,86 @@ Invoke-Check 'Startup programs' {
     $Names = @($Commands | ForEach-Object Name | Select-Object -Unique)
     # What each one runs, so an entry with a vague name (or a look-alike of a real program) can be checked.
     $Fields = @($Commands | Group-Object Name | Select-Object -First 25 | ForEach-Object { New-Field $_.Name ((@($_.Group | ForEach-Object { "$($_.Command)" } | Select-Object -Unique)) -join '; ') })
-    # As a table: every one, whether Task Manager has it on, what it runs and where it is set.
+    # As a table: every one, whether Task Manager has it on, who made it, what it runs, where it is set and for whom.
+    # The program it runs: the command's file (in quotes, or up to its extension), or a Startup folder shortcut's
+    # target. Its maker is the file's company name, else whoever signed it; a file that is not there is marked.
+    $Shell = try { New-Object -ComObject WScript.Shell } catch { $null }
+    $Folders = @{}
+    function Get-StartupFile([string]$Command, [string]$Folder) {
+        $Cmd = [Environment]::ExpandEnvironmentVariables("$Command".Trim())
+        if ($Folder) {
+            $Link = Join-Path $Folder $Cmd
+            if ($Shell -and $Cmd -match '\.lnk$' -and (Test-Path -LiteralPath $Link)) { try { $Target = "$($Shell.CreateShortcut($Link).TargetPath)"; if ($Target) { return $Target } } catch { } }
+            return $Link
+        }
+        $File = if ($Cmd -match '^"([^"]+)"') { $Matches[1] } elseif ($Cmd -match '^(.+?\.(exe|com|bat|cmd|vbs|js|ps1|lnk))(\s|$)') { $Matches[1] } else { ($Cmd -split '\s+')[0] }
+        if ($File -and -not [IO.Path]::IsPathRooted($File)) {
+            $Found = Get-Command -Name $File -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($Found) { $File = $Found.Source }
+        }
+        $File
+    }
+    # Who made each file, asked once per file.
+    $Signers = @{}
+    function Get-StartupMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Signers.ContainsKey($File)) { return $Signers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Signers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }); By = $By }
+        $Signers[$File]
+    }
+    # Programs that are among the slowest to start at most sign-ins in the last 30 days (see Get-SignInTimings and
+    # Startup time): by the name the shell logs, the file name without its extension.
+    $Ins = @(try { Get-SignInTimings (Get-Date).AddDays(-30) | Where-Object { $null -ne $_.Done -or $null -ne $_.Desktop } } catch { })
+    $Slow = @{}
+    if ($Ins.Count -ge 3) {
+        foreach ($G in @(@($Ins | ForEach-Object { $_.Programs | Sort-Object Took -Descending | Where-Object { $_.Took -ge 3 } | Select-Object -First 3 }) | Group-Object Name)) {
+            if ($G.Count -ge [Math]::Max(3, [Math]::Ceiling($Ins.Count / 2))) { $Slow[$G.Name] = "Among the slowest at $($G.Count) of the last $($Ins.Count) sign-ins (up to $(($G.Group | Measure-Object Took -Maximum).Maximum) s)" }
+        }
+    }
     $Rows = @(foreach ($C in $Commands) {
-        $Where = "$($C.Location)"; $Key = ''; $Value = "$($C.Name)"
+        $Where = "$($C.Location)"; $Key = ''; $Value = "$($C.Name)"; $Folder = ''
+        $For = if ($C.User -and $C.User -notmatch '^(Public|All Users|NT AUTHORITY\\SYSTEM|\.DEFAULT)$') { ("$($C.User)" -split '\\')[-1] } else { 'Everyone' }
         if ($Where -match '^(HKLM|HKU\\([^\\]+))\\SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Run$') {
             $Root = if ($Matches[1] -eq 'HKLM') { 'HKLM:' } else { "Registry::HKEY_USERS\$($Matches[2])" }
             $Key = "$Root\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\$(if ($Matches[3]) { 'Run32' } else { 'Run' })"
-            $Place = if ($Matches[1] -eq 'HKLM') { 'Registry, everyone' } else { "Registry, $($C.User)" }
+            $Place = 'Registry'; if ($Matches[1] -eq 'HKLM') { $For = 'Everyone' }
         } elseif ($Where -in 'Startup', 'Common Startup') {
             $Key = if ($Where -eq 'Common Startup') { 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' } elseif ($C.UserSID) { "Registry::HKEY_USERS\$($C.UserSID)\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder" } else { '' }
             $Value = [IO.Path]::GetFileName("$($C.Command)".Trim('"'))
-            $Place = if ($Where -eq 'Common Startup') { 'Startup folder, everyone' } else { "Startup folder, $($C.User)" }
-        } else { $Place = "$Where$(if ($C.User) { ", $($C.User)" })" }
+            $Place = 'Startup folder'
+            if ($Where -eq 'Common Startup') { $For = 'Everyone'; $Folder = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp' }
+            elseif ($C.UserSID) {
+                if (-not $Folders.ContainsKey("$($C.UserSID)")) { $Folders["$($C.UserSID)"] = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($C.UserSID)" -ErrorAction SilentlyContinue).ProfileImagePath)") }
+                if ($Folders["$($C.UserSID)"]) { $Folder = Join-Path $Folders["$($C.UserSID)"] 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' }
+            }
+        } else { $Place = $Where }
         $Flag = if ($Key) { (Get-ItemProperty -LiteralPath $Key -Name $Value -ErrorAction SilentlyContinue).$Value }
         $Off = $Flag -is [byte[]] -and $Flag.Count -gt 0 -and ($Flag[0] -band 1)
-        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Command = "$($C.Command)"; Where = $Place; _Dim = [bool]$Off; _Tip = "$($C.Command)`nSet in: $Where" }
+        $File = Get-StartupFile "$($C.Command)" $(if ($Place -eq 'Startup folder') { $(if ($Folder) { $Folder } else { '.' }) } else { '' })
+        $Missing = $File -and [IO.Path]::IsPathRooted($File) -and -not (Test-Path -LiteralPath $File)
+        $Made = Get-StartupMaker $File
+        $SlowNote = if ($File) { $Slow[[IO.Path]::GetFileNameWithoutExtension($File)] } else { $null }
+        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Maker = $Made.Maker; Command = "$($C.Command)"; Where = $Place; For = $For; _Dim = [bool]$Off; _Copy = $(if ("$($C.Command)".Trim()) { @{ Label = 'the command'; Value = "$($C.Command)".Trim() } })
+            _Tip = (@("$($C.Command)", $(if ($Off) { 'Turned off in Task Manager > Startup apps' }), $(if ($File -and $File -ne "$($C.Command)".Trim('"')) { "Program: $File" }), $(if ($Made.By) { "Signed by $($Made.By)$(if ($Made.Signed -eq $false) { ' (not valid)' })" } elseif ($Made.Signed -eq $false) { 'Not signed' }), "Set in: $Where", $SlowNote) | Where-Object { $_ }) -join "`n"
+            _Badge = @(
+                if ($Off) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Manager > Startup apps: it does not start with Windows.' } }
+                if ($SlowNote -and -not $Off) { @{ Text = 'Slow at sign-in'; Pill = 'slow at sign-in'; Level = 'Warning'; Tip = "$SlowNote. Turning it off in Task Manager > Startup apps makes the computer ready sooner, if it is not needed right away." } }
+                if ($Missing) { @{ Text = 'Missing'; Pill = 'missing'; Level = 'Warning'; Tip = "The program it runs is not there any more ($File): left behind by a program that was removed. Turn it off in Task Manager > Startup apps." } }
+                if (-not $Missing -and $Made.Signed -eq $false -and -not $Made.Maker) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Neither named nor signed by its maker: check that you know what it is.' } }
+            ) }
     })
     $OnCount = @($Rows | Where-Object { $_.State -eq 'On' }).Count
-    $Grid = @{ Noun = 'startup programs'; Sort = @{ Key = 'State'; Down = $true }
+    $Grid = @{ Noun = 'startup programs'; Filter = $true; Sort = @{ Key = 'Name' }
         Columns = @(
-            @{ Key = 'Name'; Title = 'Name'; Star = 1.2 }
-            @{ Key = 'State'; Title = 'State'; Width = 76; Down = $true; Tip = 'Sort by whether it starts (Task Manager > Startup apps turns them on and off)' }
-            @{ Key = 'Command'; Title = 'Runs'; Star = 2.4 }
-            @{ Key = 'Where'; Title = 'Set in'; Star = 1.2 })
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.2; Min = 150 }
+            @{ Key = 'Maker'; Title = 'Publisher'; Star = 1.0; Min = 90; Tip = 'Sort by who made it (the file''s company, else who signed it)' }
+            @{ Key = 'Command'; Title = 'Runs'; Star = 1.8; Min = 100 }
+            @{ Key = 'Where'; Title = 'Set in'; Width = 100 }
+            @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 })
         Rows = $Rows }
     if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)$(if ($OnCount -lt $Rows.Count) { ", $OnCount on" })" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) $Fields -Grid $Grid }
     else { Add-Item 'Startup programs' "$($Names.Count)$(if ($OnCount -lt $Rows.Count) { ", $OnCount on" })" 'Info' (($Names) -join ', ') $Fields -Grid $Grid }
@@ -6837,6 +7059,7 @@ Invoke-Check 'Busiest programs' {
                 $Value = 0.0; if ($Gpu.ProcessBusy.TryGetValue([int]$Id, [ref]$Value)) { $G.Busy = [Math]::Min(100.0, $G.Busy + $Value) }
                 $Value = 0.0; if ($Gpu.ProcessMemory.TryGetValue([int]$Id, [ref]$Value)) { $G.Memory += $Value }
             }
+            $GpuBy = $ByName # (for the table of every program)
             $Top = @($ByName.Values | Where-Object { $_.Busy -ge 0.5 -or $_.Memory -ge 100MB } | Sort-Object { $_.Busy }, { $_.Memory } -Descending | Select-Object -First 5)
             $GpuScale = 10.0; foreach ($T in $Top) { if ($T.Busy -gt $GpuScale) { $GpuScale = $T.Busy } }
             $Pct = { param([double]$V) if ($V -lt 10) { "$([Math]::Round($V, 1))%" } else { "$([Math]::Round($V))%" } }
@@ -6871,6 +7094,7 @@ Invoke-Check 'Busiest programs' {
                 $G.Count++; $G.In += 8 * $Sample.In[$i] / $Sample.Seconds; $G.Out += 8 * $Sample.Out[$i] / $Sample.Seconds
                 if (-not $G.Path -and $P) { $G.Path = "$(Get-ProcessPath $P)" }
             }
+            $NetBy = $ByName # (for the table of every program)
             $Net = @($ByName.Values | Where-Object { $_.In + $_.Out -ge 1000 } | Sort-Object { $_.In + $_.Out } -Descending | Select-Object -First 5)
             if ($Net) {
                 $NetScale = [Math]::Max(100e3, $Net[0].In + $Net[0].Out)
@@ -6879,28 +7103,261 @@ Invoke-Check 'Busiest programs' {
             } else { Add-Item 'Using the network now' 'No traffic right now' 'Info' -Section 'Network connections' -Before 'Connections' }
         }
     }
+    # Every program, with what it uses of each: a table that sorts by any of them (see New-DetailGrid), kept up to date
+    # in place while the window is open, like Task Manager's Processes tab. A program is the same row from one update
+    # to the next (_Key), so only its numbers change. The graphics card and the network only where they were measured.
+    if ($Programs) {
+        $Cores = [Environment]::ProcessorCount
+        $Pct = { param([double]$V) if ($V -lt 10) { "$([Math]::Round($V, 1))%" } else { "$([Math]::Round($V))%" } }
+        $Columns = @(
+            @{ Key = 'Name'; Title = 'Program'; Star = 1.0; Min = 140 }
+            @{ Key = 'Cpu'; Title = 'CPU'; Kind = 'Number'; Width = 74; Down = $true; Tip = 'Sort by how much of the processor it uses now, most first' }
+            @{ Key = 'Memory'; Title = 'Memory'; Kind = 'Size'; Width = 132; Down = $true; Tip = 'Sort by memory, most first (its own memory, as Task Manager counts it)' }
+            @{ Key = 'Disk'; Title = 'Disk'; Kind = 'Number'; Width = 92; Down = $true; Tip = 'Sort by reading and writing a second, most first (Windows counts the network here too)' })
+        if ($GpuBy) { $Columns += @{ Key = 'Gpu'; Title = 'GPU'; Kind = 'Number'; Width = 74; Down = $true; Tip = 'Sort by how much of the graphics card it uses now, most first' } }
+        if ($NetBy) { $Columns += @{ Key = 'Net'; Title = 'Network'; Kind = 'Number'; Width = 104; Down = $true; Tip = 'Sort by network traffic now, in and out together, most first' } }
+        $Lines = @(); $TableLines = @("Program`tProcesses`tCPU %`tMemory (MB)`tDisk (KB/s)$(if ($GpuBy) { "`tGPU %" })$(if ($NetBy) { "`tNetwork in (Kbps)`tNetwork out (Kbps)" })`tFile")
+        $GridRows = @(foreach ($P in @($Programs | Sort-Object Name)) {
+            $Cpu = [Math]::Round($P.Cpu / $Cores, 1)
+            $Row = @{ Name = $P.Name; Cpu = $Cpu; Memory = $P.Memory; Disk = $(if ($P.IoBytes -ge 1KB) { $P.IoBytes }); _Key = $P.Name
+                _Text = @{ Cpu = (& $Pct $Cpu); Disk = $(if ($P.IoBytes -ge 1KB) { Format-ByteRate $P.IoBytes }) }
+                _Tip = (@($(if ($P.Path) { $P.Path }), "$($P.Count) process$(if ($P.Count -ne 1) { 'es' })") -join "`n") }
+            $Use = @("CPU $($Row._Text.Cpu)", "memory $(Format-Size $P.Memory)"); if ($Row.Disk) { $Use += "disk $($Row._Text.Disk)" }
+            $GpuBusy = 0.0; $InBits = 0.0; $OutBits = 0.0
+            if ($GpuBy -and $GpuBy[$P.Name] -and $GpuBy[$P.Name].Busy -ge 0.1) { $GpuBusy = $GpuBy[$P.Name].Busy; $Row.Gpu = [Math]::Round($GpuBusy, 1); $Row._Text.Gpu = & $Pct $GpuBusy; $Use += "GPU $($Row._Text.Gpu)" }
+            if ($NetBy -and $NetBy[$P.Name]) { $InBits = $NetBy[$P.Name].In; $OutBits = $NetBy[$P.Name].Out }
+            if ($InBits + $OutBits -ge 1000) { $Row.Net = $InBits + $OutBits; $Row._Text.Net = Format-BitRate ($InBits + $OutBits); $Row._Tip += "`nNetwork: $(Format-BitRate $InBits) in, $(Format-BitRate $OutBits) out"; $Use += "network $($Row._Text.Net)" }
+            $Lines += New-Field '' "$($P.Name): $($Use -join ', ')$(if ($P.Count -gt 1) { " ($($P.Count) processes)" })"
+            $TableLines += "$($P.Name)`t$($P.Count)`t$Cpu`t$([Math]::Round($P.Memory / 1MB))`t$([Math]::Round($P.IoBytes / 1KB))$(if ($GpuBy) { "`t$([Math]::Round($GpuBusy, 1))" })$(if ($NetBy) { "`t$([Math]::Round($InBits / 1e3))`t$([Math]::Round($OutBits / 1e3))" })`t$($P.Path)"
+            $Row
+        })
+        $Grid = @{ Noun = 'programs'; Columns = $Columns; Rows = $GridRows; Sort = @{ Key = 'Cpu'; Down = $true }; SizeTip = 'The memory they use, as Task Manager counts it.' }
+        $Processes = [int]($Programs | Measure-Object Count -Sum).Sum
+        Add-Item 'Programs running now' "$($Programs.Count) programs, $Processes processes" 'Info' 'Updated every few seconds while this window is open. Click a heading to sort by it, as in Task Manager; right-click to copy them as a table.' $Lines -Table ($TableLines -join "`r`n") -Grid $Grid -Section 'Startup and running programs' -After 'Startup time'
+    }
 }
-Invoke-Check 'Services not running' {
+# Services, as a table (see New-DetailGrid): the services programs added, each with its maker, how it starts, whether it
+# runs and as whom; Windows' own on request. Marks: set to start automatically but not running (a stopped Windows
+# service, such as Windows Audio, DHCP Client or the Print Spooler, breaks the feature that needs it; services that
+# start when needed, or stop by design, are left out), stopped unexpectedly or could not start in the last 7 days (not
+# while Windows Fix-Up ran: it stops some on purpose), its program gone (left by a removed program), its program in a
+# user or temporary folder (as malware does) or of unknown maker. Those marked always show, Windows' own included.
+Invoke-Check 'Services' {
     $Skip = 'sppsvc', 'RemoteRegistry', 'MapsBroker', 'gupdate', 'gupdatem', 'edgeupdate', 'edgeupdatem', 'MicrosoftEdgeElevationService', 'BITS', 'wuauserv', 'UsoSvc', 'WbioSrvc', 'DoSvc', 'TrustedInstaller', 'CDPSvc', 'tiledatamodelsvc', 'ShellHWDetection', 'sedsvc', 'WaaSMedicSvc', 'TabletInputService', 'IntelAudioService'
-    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
-    $Stopped = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" | Where-Object {
-        $Name = $_.Name
-        $Name -notin $Skip -and $Name -notlike 'GoogleUpdater*' -and $Name -notlike 'clr_optimization*' -and
-            -not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Name\TriggerInfo") -and
-            -not ($Uptime.TotalMinutes -lt 10 -and (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Name").DelayedAutostart -eq 1)
-    })
-    if (-not $Stopped) { Add-Item 'Services not running' 'None' 'OK'; return }
     $Core = 'Winmgmt', 'EventLog', 'Dhcp', 'Dnscache', 'LanmanWorkstation', 'AudioSrv', 'Audiosrv', 'Spooler', 'Schedule', 'CryptSvc', 'BFE', 'mpssvc', 'WSearch', 'ProfSvc', 'Themes', 'nsi', 'Power', 'PlugPlay', 'RpcSs', 'Wcmsvc', 'WlanSvc', 'netprofm', 'NlaSvc', 'SENS', 'UserManager', 'StateRepository'
-    $IsCore = @($Stopped | Where-Object { $Core -contains $_.Name }).Count -gt 0
-    Add-Item 'Services not running' (($Stopped | Select-Object -First 10 | ForEach-Object { $_.DisplayName }) -join ', ') $(if ($IsCore) { 'Warning' } else { 'Note' }) 'Set to start automatically but not running. A stopped Windows service (for example Windows Audio, DHCP Client or the Print Spooler) breaks the feature that needs it; the standard repairs restart the core ones.'
+    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\'
+    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
+    $All = @(Get-CimInstance Win32_Service -Property Name, DisplayName, State, StartMode, PathName, StartName, ProcessId, Description, DelayedAutoStart)
+    # Stopped unexpectedly (7031, 7034) or could not start (7000, 7009, 7011, 7022, 7023, 7024), by display name.
+    $Crashed = @{}; $Failed = @{}
+    foreach ($E in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034, 7000, 7009, 7011, 7022, 7023, 7024; StartTime = $Since7 } -MaxEvents 2000 -ErrorAction SilentlyContinue)) {
+        if (Test-DuringFixUp $E.TimeCreated) { continue }
+        $Shown = "$($E.Properties[$(if ($E.Id -in 7009, 7011) { 1 } else { 0 })].Value)"
+        if ($E.Id -in 7031, 7034) { $Crashed[$Shown] = 1 + [int]$Crashed[$Shown] } else { $Failed[$Shown] = 1 + [int]$Failed[$Shown] }
+    }
+    $Makers = @{}
+    function Get-ServiceMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Makers.ContainsKey($File)) { return $Makers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Makers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }) }
+        $Makers[$File]
+    }
+    $Keys = [Microsoft.Win32.Registry]::LocalMachine
+    $Accounts = @{ 'localsystem' = 'System'; 'nt authority\localservice' = 'Local service'; 'nt authority\local service' = 'Local service'; 'nt authority\networkservice' = 'Network service'; 'nt authority\network service' = 'Network service' }
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $Stopped = New-Object System.Collections.Generic.List[object]
+    foreach ($Svc in $All) {
+        $Name = "$($Svc.Name)"; $Shown = if ($Svc.DisplayName) { "$($Svc.DisplayName)" } else { $Name }
+        $Image = "$($Svc.PathName)"
+        $File = if ($Image -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($Image -match '^\s*(.+?\.(exe|sys|dll))(\s|$)') { $Matches[1] } else { $Image.Trim() }
+        $File = [Environment]::ExpandEnvironmentVariables($File) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:SystemRoot\"
+        if ($File -match '^(?i)(system32|SysWOW64)\\') { $File = Join-Path $env:SystemRoot $File }
+        $Key = try { $Keys.OpenSubKey("SYSTEM\CurrentControlSet\Services\$Name") } catch { $null }
+        $Trigger = $false; $Dll = ''
+        if ($Key) {
+            $Trigger = [bool]@($Key.GetSubKeyNames() | Where-Object { $_ -eq 'TriggerInfo' }).Count
+            if ($File -match '(?i)\\svchost\.exe$') { # (the DLL svchost runs for it: some keys need administrator rights)
+                $P = try { $Key.OpenSubKey('Parameters') } catch { $null }
+                if ($P) { $Dll = [Environment]::ExpandEnvironmentVariables("$($P.GetValue('ServiceDll'))"); $P.Close() }
+            }
+            $Key.Close()
+        }
+        $Made = Get-ServiceMaker $(if ($Dll) { $Dll } else { $File })
+        $Windows = $Made.Maker -like 'Microsoft*'
+        $Auto = "$($Svc.StartMode)" -eq 'Auto'
+        $Start = switch ("$($Svc.StartMode)") { 'Auto' { if ($Svc.DelayedAutoStart) { 'Automatic (delayed)' } elseif ($Trigger) { 'Automatic (when needed)' } else { 'Automatic' } } 'Manual' { if ($Trigger) { 'Manual (when needed)' } else { 'Manual' } } 'Disabled' { 'Disabled' } default { "$($Svc.StartMode)" } }
+        $Status = switch ("$($Svc.State)") { 'Running' { 'Running' } 'Stopped' { 'Stopped' } 'Start Pending' { 'Starting' } 'Stop Pending' { 'Stopping' } 'Paused' { 'Paused' } default { "$($Svc.State)" } }
+        $As = "$($Svc.StartName)"; $As = if ($Accounts.ContainsKey($As.ToLowerInvariant())) { $Accounts[$As.ToLowerInvariant()] } else { $As -replace '^\.\\', '' }
+        $NotRunning = $Auto -and "$($Svc.State)" -ne 'Running' -and $Name -notin $Skip -and $Name -notlike 'GoogleUpdater*' -and $Name -notlike 'clr_optimization*' -and -not $Trigger -and
+            -not ($Uptime.TotalMinutes -lt 10 -and $Svc.DelayedAutoStart)
+        if ($NotRunning) { $Stopped.Add($Svc) }
+        $Gone = if ($File -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $File)) { $File } else { '' }
+        # (a signed program in a user folder is normal for some updaters; an unsigned one there is what malware does)
+        $Odd = $File -match $UserPlace -and -not $Gone -and "$((Get-AuthenticodeSignature -LiteralPath $File -ErrorAction SilentlyContinue).Status)" -ne 'Valid'
+        $Unknown = -not $Gone -and -not $Windows -and $Made.Signed -eq $false -and -not $Made.Maker
+        $Crash = [int]$Crashed[$Shown]; $Fail = if ($Name -eq 'MapsBroker') { 0 } else { [int]$Failed[$Shown] }
+        $Core1 = $Name -in $Core
+        $Badges = @(
+            if ($NotRunning) { @{ Text = 'Not running'; Pill = 'not running'; Level = $(if ($Core1) { 'Warning' } else { 'Info' }); Tip = "Set to start automatically, but not running.$(if ($Core1) { ' Windows needs it: the feature it runs does not work until it starts again. The standard repairs restart it.' } else { ' The feature or program it is for may not work. Start it in Services, or restart the computer.' })" } }
+            if ($Crash) { @{ Text = 'Crashed'; Pill = 'crashed|crashed'; Level = 'Warning'; Tip = "Stopped unexpectedly $Crash time$(if ($Crash -ne 1) { 's' }) in the last 7 days.$(if ($Windows) { ' When Windows'' own services crash, damaged system files are a common cause (the standard repairs fix those).' } else { ' Updating or reinstalling its program often helps.' })" } }
+            if ($Fail) { @{ Text = 'Failed to start'; Pill = 'failed to start|failed to start'; Level = $(if ($Core1) { 'Warning' } else { 'Info' }); Tip = "Could not start $Fail time$(if ($Fail -ne 1) { 's' }) in the last 7 days. The timeline says why." } }
+            if ($Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = $(if ($Auto) { 'Warning' } else { 'Info' }); Tip = "Its program is gone ($Gone): left behind by a program that was removed. It fails whenever Windows tries to start it." } }
+            if ($Odd) { @{ Text = 'Odd place'; Pill = 'in an odd place|in odd places'; Level = 'Warning'; Tip = "Its program runs from a user or temporary folder ($File) and is not signed: malware does this. If you do not know it, run a full antivirus scan." } }
+            if ($Unknown) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Its program is neither named nor signed by its maker: check that you know what it is.' } }
+        )
+        $Rows.Add(@{ Name = $Shown; Maker = $Made.Maker; Start = $Start; Status = $Status; As = $As
+            _Key = $Name; _Dim = "$($Svc.StartMode)" -eq 'Disabled'; _Extra = $Windows -and -not $Badges; _Badge = $Badges
+            _Copy = $(if ($Image.Trim()) { @{ Label = 'the command'; Value = $Image.Trim() } })
+            _Tip = (@("Service name: $Name", $(if ($Image.Trim()) { "Runs: $(if ($Image.Length -gt 180) { $Image.Substring(0, 180) + '...' } else { $Image.Trim() })" }), $(if ($Dll) { "In: $Dll" }), $(if ($Svc.ProcessId) { "Process ID: $($Svc.ProcessId)" }), $(if ($Svc.Description -and "$($Svc.Description)" -notlike '@*') { "$($Svc.Description)" })) | Where-Object { $_ }) -join "`n" })
+    }
+    $Mine = @($Rows | Where-Object { -not $_._Extra })
+    $Fields = @(foreach ($R in @($Mine | Sort-Object { -not $_._Badge }, Name)) {
+        New-Field $R.Name "$($R.Start), $($R.Status.ToLowerInvariant())$(if ($R.Maker) { ", $($R.Maker)" })$(if ($R._Badge) { "; $((@($R._Badge) | ForEach-Object { $_.Text }) -join ', ')" })"
+    })
+    $Grid = @{ Noun = 'services'; Filter = $true; Sort = @{ Key = 'Name' }
+        Extra = @{ Text = "Windows' own services"; Tip = 'The services that come with Windows, from Microsoft. Ones that need a look (not running, crashed) show anyway.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.6; Min = 140 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'Start'; Title = 'Starts'; Width = 150 }
+            @{ Key = 'Status'; Title = 'Status'; Width = 76 }
+            @{ Key = 'As'; Title = 'Runs as'; Hint = 'account'; Width = 108 })
+        Rows = [object[]]$Rows.ToArray() }
+    $Running = @($All | Where-Object { "$($_.State)" -eq 'Running' }).Count
+    $Bad = @($Rows | Where-Object { @($_._Badge | Where-Object { $_.Level -eq 'Warning' }).Count })
+    $Value = if ($Stopped.Count) { "$($Stopped.Count) not running: $((@($Stopped | Select-Object -First 5 | ForEach-Object { $_.DisplayName })) -join ', ')$(if ($Stopped.Count -gt 5) { ', ...' })" } else { "$Running running, $($Mine.Count) from programs" }
+    $Level = if ($Bad) { 'Warning' } elseif ($Stopped.Count -or @($Rows | Where-Object { $_._Badge }).Count) { 'Note' } else { 'OK' }
+    $Detail = if ($Stopped.Count) { 'Set to start automatically but not running. A stopped Windows service (for example Windows Audio, DHCP Client or the Print Spooler) breaks the feature that needs it; the standard repairs restart the core ones. The marked rows say more.' }
+              elseif ($Bad) { 'The marked services need a look: hover over a mark to see why.' }
+              else { 'Services that programs added, such as updaters and drivers'' helpers. Click Show Windows'' own services for the rest.' }
+    Add-Item 'Services' $Value $Level $Detail $Fields -Grid $Grid
 }
-Invoke-Check 'Temporary files' {
-    $Total = 0
-    foreach ($Folder in @($env:TEMP, "$env:windir\Temp") | Select-Object -Unique) { $Total += [double](Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
-    if ($Total -ge 5GB) { Add-Item 'Temporary files' (Format-Size $Total) 'Note' '"Clean up junk files" removes them.' }
-    else { Add-Item 'Temporary files' (Format-Size $Total) 'Info' }
+# Scheduled tasks, as a table (see New-DetailGrid): the tasks programs added, each with its maker, when it runs, when
+# it last ran and how that went; Windows' own tasks (in \Microsoft\) on request. Marks: tasks that look like adware or
+# malware coming back (hidden or encoded PowerShell, script hosts running scripts from outside Windows and Program
+# Files, a DLL run from a user folder, or an unsigned program in a user or temporary folder; signed programs in user
+# folders, such as OneDrive, Teams and many updaters, are normal), tasks whose program no longer exists (leftovers of
+# uninstalled programs: harmless, but they fail each time), tasks turned off, tasks whose last run failed, hidden tasks
+# and programs of unknown maker. Read through the Task Scheduler's COM object: much quicker than Get-ScheduledTask.
+Invoke-Check 'Scheduled tasks' {
+    $Safe = '^(?i)(' + ((@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\\'
+    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\|^[a-z]:\\ProgramData\\[^\\]+\.(exe|dll|vbs|js|ps1|bat|cmd)$'
+    $Service = New-Object -ComObject Schedule.Service; $Service.Connect()
+    $Tasks = New-Object System.Collections.Generic.List[object]
+    $Folders = New-Object System.Collections.Stack; $Folders.Push($Service.GetFolder('\'))
+    while ($Folders.Count) { $F = $Folders.Pop(); foreach ($T in @($F.GetTasks(1))) { $Tasks.Add($T) }; foreach ($Sub in @($F.GetFolders(0))) { $Folders.Push($Sub) } }
+    $Makers = @{}; $Signed = @{}; $Dlls = @{}
+    function Get-TaskMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Makers.ContainsKey($File)) { return $Makers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Makers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }) }
+        $Makers[$File]
+    }
+    $Every = { param($Span) if ("$Span" -match '^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$') { $M = [int]$Matches[1] * 1440 + [int]$Matches[2] * 60 + [int]$Matches[3]
+        if ($M -eq 1440) { 'daily' } elseif ($M -ge 1440 -and -not ($M % 1440)) { "every $($M / 1440) days" } elseif ($M -ge 60 -and -not ($M % 60)) { "every $(if ($M -eq 60) { 'hour' } else { "$($M / 60) hours" })" } elseif ($M) { "every $M minutes" } } }
+    $Kinds = @{ 0 = 'on an event'; 1 = 'at a set time'; 2 = 'daily'; 3 = 'weekly'; 4 = 'monthly'; 5 = 'monthly'; 6 = 'when idle'; 7 = 'when created'; 8 = 'at startup'; 9 = 'at sign-in'; 11 = 'on lock or unlock'; 12 = 'on a system event' }
+    $Quiet = @(0x41301, 0x41303, 0x41325, 0x41306, 0x800710E0) # running, not run yet, queued, stopped, skipped (its conditions were not met)
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $Odd = 0; $Missing = 0; $On = 0
+    foreach ($T in $Tasks) {
+        $D = try { $T.Definition } catch { $null }
+        if (-not $D) { continue }
+        $Path = "$($T.Path)"; $Windows = $Path -like '\Microsoft\*'; $Enabled = [bool]$T.Enabled
+        if ($Enabled) { $On++ }
+        $Why = ''; $Gone = ''; $File = ''; $Command = ''; $Commands = @()
+        foreach ($A in @($D.Actions)) {
+            if ($A.Type -eq 5) { # a COM handler: the DLL its class loads
+                if (-not $File) {
+                    $Id = "$($A.ClassId)"
+                    if (-not $Dlls.ContainsKey($Id)) { $Key = try { [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey("CLSID\$Id\InprocServer32") } catch { $null }; $Dlls[$Id] = if ($Key) { [Environment]::ExpandEnvironmentVariables("$($Key.GetValue(''))".Trim('"')); $Key.Close() } else { '' } }
+                    $File = $Dlls[$Id]; $Command = "COM handler $Id$(if ($File) { " ($File)" })"
+                }
+                $Commands += "COM handler $($A.ClassId)$(if ($A.Data) { " $($A.Data)" })"
+                continue
+            }
+            if ($A.Type -ne 0 -or -not $A.Path) { continue }
+            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Path)".Trim().Trim('"'))
+            $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
+            $Name = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
+            if ($Exe -notmatch '\\' -and $Exe) { $Found = Get-Command $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($Found) { $Exe = $Found.Source } }
+            $Program = "$($A.Path)".Trim(); if ($Program -match '\s' -and $Program -notmatch '^"') { $Program = '"' + $Program + '"' }
+            $Full = "$Program $($A.Arguments)".Trim() # (as Task Scheduler has it, with %variables%)
+            $Commands += $(if ($A.WorkingDirectory) { "$Full   (in $($A.WorkingDirectory))" } else { $Full })
+            if (-not $Command) { $Command = "$Exe $Arguments".Trim(); $File = $Exe }
+            # The script or DLL it runs, when it is a file.
+            $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
+            if ($Why) { continue }
+            if ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
+            elseif ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
+            elseif ($Name -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $Name" }
+            elseif ($Name -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
+            elseif ($Name -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
+            elseif ($Exe -match '^[a-zA-Z]:\\' -and $Exe -match $UserPlace -and (Test-Path -LiteralPath $Exe)) {
+                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -LiteralPath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
+                if (-not $Signed[$Exe]) { $Why = 'runs an unsigned program from a user or temporary folder' }
+            }
+            if (-not $Windows -and -not $Gone -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Gone = $Exe }
+        }
+        $Made = Get-TaskMaker $File
+        $Maker = if ($Made.Maker) { $Made.Maker } elseif ("$($D.RegistrationInfo.Author)" -and "$($D.RegistrationInfo.Author)" -notlike '$(*') { "$($D.RegistrationInfo.Author)" -replace '^.*\\', '' } else { '' }
+        $When = @(foreach ($Tr in @($D.Triggers)) {
+            if (-not $Tr.Enabled) { continue }
+            $K = if ($Kinds.ContainsKey([int]$Tr.Type)) { $Kinds[[int]$Tr.Type] } else { 'other' }
+            $R = try { & $Every $Tr.Repetition.Interval } catch { $null }
+            if ($R -and $K -in 'at a set time', 'daily') { $R } elseif ($R) { "$K, then $R" } else { $K }
+        }) | Select-Object -Unique
+        $Ran = if ($T.LastRunTime -and $T.LastRunTime.Year -ge 2000) { [datetime]$T.LastRunTime } else { $null }
+        $Code = [int64]$T.LastTaskResult -band 0xFFFFFFFFL
+        $Result = if (-not $Ran -or $Code -eq 0x41303) { 'Not run yet' } elseif ($Code -eq 0) { 'OK' } elseif ($Code -eq 0x41301) { 'Running' } elseif ($Code -eq 0x41325) { 'Queued' } elseif ($Code -eq 0x41306) { 'Stopped' } elseif ($Code -eq 0x800710E0) { 'Skipped' }
+                  elseif ($Code -eq 0x80070002) { 'File not found' } elseif ($Code -eq 0x8007010B) { 'Folder not found' } elseif ($Code -lt 0x10000) { "Failed (code $Code)" } else { 'Failed (0x{0:X8})' -f $Code }
+        $Failed = $Enabled -and $Ran -and $Code -ne 0 -and $Code -notin $Quiet
+        $Next = if ($T.NextRunTime -and $T.NextRunTime.Year -ge 2000) { ([datetime]$T.NextRunTime).ToString('g') } else { '' }
+        $As = "$(if ($D.Principal.UserId) { $D.Principal.UserId } elseif ($D.Principal.GroupId) { $D.Principal.GroupId })"
+        if ($Enabled -and $Why) { $Odd++ }
+        if ($Enabled -and $Gone) { $Missing++ }
+        $Short = if ($Command.Length -gt 180) { $Command.Substring(0, 180) + '...' } else { $Command }
+        $Rows.Add(@{ Name = "$($T.Name)"; Maker = $Maker; When = ($When -join ', '); Ran = $(if ($Ran) { $Ran.ToString('yyyy-MM-dd HH:mm') } else { '' }); Result = $Result; Path = $Path; Why = $Why; Gone = $Gone; Command = ($Commands -join "`r`n")
+            _Key = $Path; _Dim = -not $Enabled; _Extra = $Windows -and -not ($Enabled -and $Why)
+            _Copy = $(if ($Commands) { @{ Label = $(if ($Commands.Count -gt 1) { "its $($Commands.Count) commands" } else { 'the command' }); Value = ($Commands -join "`r`n"); Row = "Runs: $($Commands -join ' ; ')" } })
+            _Tip = (@($Path, $(if ($Short) { "Runs: $Short$(if ($Commands.Count -gt 1) { " (and $($Commands.Count - 1) more)" })" }), $(if ($As) { "As: $As" }), $(if ($Next -and $Enabled) { "Next run: $Next" }), $(if ($D.RegistrationInfo.Description -and "$($D.RegistrationInfo.Description)" -notlike '$(*') { "$($D.RegistrationInfo.Description)" })) | Where-Object { $_ }) -join "`n"
+            _Badge = @(
+                if ($Enabled -and $Why) { @{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = "It $Why, as adware and malware do to come back after being removed. If you do not recognize it, run a full antivirus scan (or Malwarebytes), then delete it in Task Scheduler." } }
+                if ($Enabled -and $Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = "Its program is gone ($Gone): left behind by a program that was removed, so it fails each time it runs. Harmless; it can be deleted in Task Scheduler." } }
+                if ($Failed -and -not $Gone) { @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = "Its last run, $($Ran.ToString('g')), ended with an error ($Result). Once is often nothing; every time means the program it runs has a problem." } }
+                if ("$($D.Settings.Hidden)" -eq 'True' -and -not $Windows) { @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list (shown only with View > Show Hidden Tasks). Some programs do this; so does adware.' } }
+                if ($Made.Signed -eq $false -and -not $Made.Maker -and -not $Windows) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Its program is neither named nor signed by its maker: check that you know what it is.' } }
+                if (-not $Enabled) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
+            ) })
+    }
+    $Mine = @($Rows | Where-Object { -not $_._Extra })
+    $Fields = @(foreach ($R in @($Mine | Sort-Object { -not $_.Why }, { -not $_.Gone }, Name)) {
+        New-Field $R.Path "$(if ($R._Dim) { 'Off, ' })$(if ($R.Why -and -not $R._Dim) { "$($R.Why): " } elseif ($R.Gone -and -not $R._Dim) { "program missing: $($R.Gone); " })$(if ($R.Maker) { "$($R.Maker), " })$(if ($R.When) { "$($R.When), " })last run $(if ($R.Ran) { "$($R.Ran), $($R.Result)" } else { 'never' })" "$($R.Command)"
+    })
+    $Grid = @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
+        Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself, in the Microsoft folder of Task Scheduler: updates, maintenance, backups, diagnostics.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }
+            @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true; Tip = 'Sort by the last run, newest first' }
+            @{ Key = 'Result'; Title = 'Result'; Width = 110 })
+        Rows = [object[]]$Rows.ToArray() }
+    $Of = "of $On turned on"
+    if ($Odd) {
+        $Managed = (Get-Management).Managed
+        Add-Item 'Scheduled tasks' "$Odd look$(if ($Odd -eq 1) { 's' }) suspicious ($Of)" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields -Grid $Grid
+    } elseif ($Missing) {
+        Add-Item 'Scheduled tasks' "None look suspicious; $Missing left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields -Grid $Grid
+    } else { Add-Item 'Scheduled tasks' "None look suspicious ($Of)" 'OK' 'Tasks that programs set to run by themselves: at sign-in, at startup or at set times. Click Show Windows'' own tasks for the rest.' $Fields -Grid $Grid }
 }
-
 # ---------------------------------------------------------------------------
 Start-Section 'Apps, Office and Search'
 # How programs, scripts and shortcuts open (Get-FileAssociationProblem, the same check the repair makes).
@@ -7046,6 +7503,12 @@ Invoke-Check 'Program updates' {
 # Every installed program (for all users and the signed-in user), as Settings > Apps lists the desktop programs: not
 # Windows' own components and updates. Store apps are not included.
 Invoke-Check 'Installed programs' {
+    # Who each is installed for: everyone, or accounts by name (the part after the domain; the full name in the tip).
+    function Get-AccountName([string]$Sid, [string]$Name = '') {
+        if (-not $Name) { $Name = try { ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value } catch { $Sid } }
+        return $Name
+    }
+    $UserName = if ($UserSid) { Get-AccountName $UserSid } else { '' }
     $Keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') +
         @(if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' })
     $Seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -7057,28 +7520,84 @@ Invoke-Check 'Installed programs' {
             if (-not $Seen.Add("$Name|$($I.DisplayVersion)")) { continue }
             $Date = if ("$($I.InstallDate)" -match '^(\d{4})(\d{2})(\d{2})$') { try { Get-Date -Year $Matches[1] -Month $Matches[2] -Day $Matches[3] } catch { $null } } else { $null }
             [PSCustomObject]@{ Name = $Name; Version = "$($I.DisplayVersion)".Trim(); Publisher = "$($I.Publisher)".Trim(); Date = $Date
-                               Size = $(if ($I.EstimatedSize -gt 0) { [double]$I.EstimatedSize * 1KB } else { 0 }); Folder = "$($I.InstallLocation)".Trim('"', ' ') }
+                               Size = $(if ($I.EstimatedSize -gt 0) { [double]$I.EstimatedSize * 1KB } else { 0 }); Folder = "$($I.InstallLocation)".Trim('"', ' ')
+                               For = $(if ($K -like 'HKLM:*') { @() } else { @($(if ($UserName) { $UserName } else { 'this account' })) }); Mine = $true }
         }
+    })
+    # Store apps (packaged apps) of the signed-in account, as Settings > Apps lists them: not Windows' own parts (signed
+    # by the system), the frameworks and language packs apps use, Windows App Runtime or winget's catalog, and not the
+    # package a desktop program adds to itself (AllowExternalContent: that program is listed above, from its uninstall
+    # entry). Their names are in their manifests, often as a resource that Windows reads in the account's language
+    # (FixUpGui.Native, in the window's process: this computer only); otherwise from the package's name.
+    $Resolve = 'FixUpGui.Native' -as [type]
+    if ($Resolve -and -not $Resolve.GetMethod('SHLoadIndirectString')) { $Resolve = $null }
+    function Get-PackageText([string]$Text, $P) {
+        if ($Text -notmatch '^ms-resource:') { return $Text }
+        if (-not $Resolve) { return '' }
+        $Rest = $Text.Substring(12)
+        $Tries = if ($Rest.StartsWith('//')) { @("ms-resource:$Rest") } elseif ($Rest.StartsWith('/')) { @("ms-resource://$($P.Name)$Rest") } else { @("ms-resource://$($P.Name)/Resources/$Rest", "ms-resource://$($P.Name)/$Rest") }
+        foreach ($Try in $Tries) {
+            $Buffer = New-Object System.Text.StringBuilder 512
+            if ($Resolve::SHLoadIndirectString("@{$($P.PackageFullName)?$Try}", $Buffer, 512, [IntPtr]::Zero) -eq 0 -and $Buffer.Length) { return $Buffer.ToString() }
+        }
+        return ''
+    }
+    # Each account registers its own Store apps (the files are shared), so with an administrator's rights every
+    # account's are listed, with the accounts each is installed for; otherwise only the signed-in account's.
+    $AllUsers = $false
+    $Packages = @(try { Get-AppxPackage -AllUsers -ErrorAction Stop; $AllUsers = $true } catch { })
+    if (-not $AllUsers) { $Packages = @(try { if ($UserSid) { Get-AppxPackage -User $UserSid -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop } } catch { }) }
+    $Apps += @(foreach ($P in $Packages) {
+        if ($P.IsFramework -or $P.IsResourcePackage -or "$($P.SignatureKind)" -eq 'System' -or -not $P.InstallLocation -or $P.Name -match 'WinAppRuntime|^Microsoft\.Winget\.Source$') { continue }
+        $For = @($(if ($UserName) { $UserName } else { 'this account' })); $Mine = $true
+        if ($AllUsers) {
+            # (installed, not only staged or provisioned for accounts to come; not the system's own registration)
+            $Owners = @($P.PackageUserInformation | Where-Object { "$($_.InstallState)" -eq 'Installed' -and $_.UserSecurityId -and "$($_.UserSecurityId.Sid)" -notin 'S-1-5-18', '' })
+            if (-not $Owners) { continue }
+            $For = @($Owners | ForEach-Object { Get-AccountName "$($_.UserSecurityId.Sid)" "$($_.UserSecurityId.Username)" } | Sort-Object -Unique)
+            $Mine = -not $UserSid -or @($Owners | Where-Object { "$($_.UserSecurityId.Sid)" -eq $UserSid }).Count -gt 0
+        }
+        $Manifest = try { [IO.File]::ReadAllText((Join-Path $P.InstallLocation 'AppxManifest.xml')) } catch { '' }
+        if ($Manifest -match '<(\w+:)?AllowExternalContent>\s*true') { continue }
+        $Name = if ($Manifest -match '<Properties>[\s\S]*?<DisplayName>([^<]+)</DisplayName>') { Get-PackageText $Matches[1].Trim() $P } else { '' }
+        if (-not $Name) { $Name = (($P.Name -replace '^[^.]+\.', '') -creplace '(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ').Replace('.', ' ') }
+        if (-not $Seen.Add("$Name|$($P.Version)")) { continue }
+        $Publisher = if ($Manifest -match '<PublisherDisplayName>([^<]+)</PublisherDisplayName>') { Get-PackageText $Matches[1].Trim() $P } else { '' }
+        # (its folder is made when it is installed or updated, as Store apps are every few weeks)
+        $Date = try { (Get-Item -LiteralPath $P.InstallLocation -ErrorAction Stop).CreationTime } catch { $null }
+        [PSCustomObject]@{ Name = $Name; Version = "$($P.Version)"; Publisher = $Publisher; Date = $Date; Size = 0; Folder = ''; Store = $(if ("$($P.SignatureKind)" -eq 'Store') { 'Store' } else { 'Packaged' }); Package = "$($P.Name)"; For = $For; Mine = $Mine }
     })
     if (-not $Apps) { return }
     $Apps = @($Apps | Sort-Object Name)
+    $StoreCount = @($Apps | Where-Object { $_.Store }).Count
+    $OthersCount = @($Apps | Where-Object { -not $_.Mine }).Count
+    # "For" in the table: Everyone, or the accounts by their short names (AzureAD\MariaGarcia: MariaGarcia).
+    function Format-For($A) { if (-not @($A.For).Count) { 'Everyone' } else { (@($A.For) | ForEach-Object { ($_ -split '\\')[-1] }) -join ', ' } }
     $Fields = @(foreach ($A in $Apps) {
-        $Parts = @($A.Version, $A.Publisher, $(if ($A.Date) { "installed $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
+        $Parts = @($(if ($A.Store -eq 'Store') { 'Store app' } elseif ($A.Store) { 'packaged app' }), "for $(Format-For $A)", $A.Version, $A.Publisher, $(if ($A.Date) { "$(if ($A.Store) { 'updated' } else { 'installed' }) $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
         New-Field $A.Name ($Parts -join ', ') $(if ($A.Folder) { "Folder: $($A.Folder)" } else { '' })
     })
-    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)" })) -join "`n"
+    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder`tKind`tFor") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)`t$(if ($_.Store -eq 'Store') { 'Store app' } elseif ($_.Store) { 'Packaged app' } else { 'Desktop program' })`t$(if (@($_.For).Count) { @($_.For) -join '; ' } else { 'Everyone' })" })) -join "`r`n"
     $Grid = @{ Noun = 'programs'; New = 'Date'
         Columns = @(
             @{ Key = 'Name'; Title = 'Name'; Star = 2.2 }
             @{ Key = 'Publisher'; Title = 'Publisher'; Star = 1.4 }
+            @{ Key = 'For'; Title = 'For'; Hint = 'account'; Star = 1.0; Min = 90; Tip = 'Sort by who it is installed for: everyone on this computer, or only some accounts (each account installs its own Store apps)' }
             @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 124; Down = $true }
             @{ Key = 'Date'; Title = 'Installed'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was installed or last updated, newest first' }
             @{ Key = 'Size'; Title = 'Size'; Kind = 'Size'; Width = 132; Down = $true; Tip = 'Sort by size, biggest first' })
         Rows = @(foreach ($A in $Apps) {
-            @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
-               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), $(if ($A.Folder) { "Folder: $($A.Folder)" })) | Where-Object { $_ }) -join "`n" }
+            $Row = @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; For = (Format-For $A); Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
+               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), "For: $(if (@($A.For).Count) { @($A.For) -join ', ' } else { 'everyone on this computer' })$(if (-not $A.Mine) { ' (not the signed-in account)' })", $(if ($A.Folder) { "Folder: $($A.Folder)" }), $(if ($A.Package) { "Package: $($A.Package)" })) | Where-Object { $_ }) -join "`n" }
+            if ($A.Store) {
+                # (Store apps update themselves every few weeks: the date is the last update, not when it came)
+                $Row._NotNew = $true
+                $Row._Badge = if ($A.Store -eq 'Store') { @{ Text = 'Store'; Pill = 'from the Store'; Level = 'Info'; Tip = 'A Store app: remove it in Settings > Apps. The date is when it last updated.' } } else { @{ Text = 'Packaged'; Pill = 'packaged apps'; Level = 'Info'; Tip = 'A packaged app, like a Store app, that did not come from the Store: remove it in Settings > Apps. The date is when it last updated.' } }
+            }
+            $Row
         }) }
-    Add-Item 'Installed programs' "$($Apps.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Click a heading to sort by it; right-click to copy them as a table for Excel.' $Fields -Table $Table -Grid $Grid
+    $Whose = if ($AllUsers) { 'the Store apps of every account (each account installs its own: For says whose)' } else { 'the signed-in account''s Store apps' }
+    Add-Item 'Installed programs' "$($Apps.Count) programs$(if ($StoreCount) { ", $StoreCount of them Store apps" })$(if ($OthersCount) { ", $OthersCount only for other accounts" })" 'Info' "The desktop programs installed for everyone and for the signed-in account, and $Whose, as Settings > Apps lists them. Click a heading to sort by it; right-click to copy them as a table for Excel." $Fields -Table $Table -Grid $Grid
 }
 # ---------------------------------------------------------------------------
 # The processor, the memory and the graphics card: each a section of its own, with what it is, what is using it now
@@ -7543,6 +8062,13 @@ Invoke-Check 'What fills the Windows drive' {
     if (-not $Sorted) { Add-Item 'What fills the Windows drive' 'Nothing big among the usual places' 'Info' $Detail; return }
     Add-Item 'What fills the Windows drive' (($Sorted | Select-Object -First 3 | ForEach-Object { "$($_.Name) $(Format-Size $_.Bytes)" }) -join ', ') $(if ($Low) { 'Note' } else { 'Info' }) $Detail $Fields
 }
+Invoke-Check 'Temporary files' {
+    $Total = 0
+    foreach ($Folder in @($env:TEMP, "$env:windir\Temp") | Select-Object -Unique) { $Total += [double](Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+    if ($Total -ge 5GB) { Add-Item 'Temporary files' (Format-Size $Total) 'Note' '"Clean up junk files" removes them.' }
+    else { Add-Item 'Temporary files' (Format-Size $Total) 'Info' }
+}
+
 # Mapped network drives. Windows Fix-Up runs as administrator, and Windows keeps an administrator's drive mappings apart
 # from the signed-in user's, so the user's saved mappings (HKEY_USERS\<user>\Network) are read as well. Each share's
 # space is asked for with a time limit: an offline server would otherwise hold everything up.
@@ -7693,23 +8219,228 @@ Invoke-Check 'Disk errors (30 days)' {
     $Hint = if ($Serious) { 'Bad blocks (disk 7), paging errors (disk 51) and file system damage (Ntfs 55) on the Windows disk point to a failing drive or cable: back up your files.' } else { 'Errors on another disk (often a USB stick or external drive that was unplugged without ejecting) do not affect Windows itself, but that disk may be failing.' }
     Add-Item 'Disk errors (30 days)' (Get-TopList ($Labelled | Group-Object Key)) $(if ($Serious) { 'Problem' } else { 'Warning' }) "Last on $($Ev[0].TimeCreated.ToString('g')). The Windows disk is disk $WindowsDisk. $Hint Resets (129) and retries (153) often come from a storage driver or a loose cable."
 }
+# BitLocker (and Windows Home's "device encryption", which is BitLocker too), read through WMI so it also works where
+# the BitLocker PowerShell module is missing. Each recovery key is sent to the window with Add-KeyItem: the window
+# shows it only on request, and the text report never contains it.
+Invoke-Check 'BitLocker' {
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $IsAdmin) { Add-Item 'BitLocker' 'Not readable without administrator rights' 'Info'; return }
+    try {
+        $Volumes = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object DriveLetter | Sort-Object DriveLetter)
+    } catch {
+        Add-Item 'BitLocker' 'Not available on this computer' 'Info' 'This edition of Windows or this hardware does not support BitLocker or device encryption.'
+        return
+    }
+    if (-not $Volumes) { Add-Item 'BitLocker' 'No drives that can be encrypted' 'Info'; return }
+    $Methods = @{ 1 = 'AES 128 with Diffuser'; 2 = 'AES 256 with Diffuser'; 3 = 'AES 128'; 4 = 'AES 256'; 5 = 'hardware encryption'; 6 = 'XTS-AES 128'; 7 = 'XTS-AES 256' }
+    $ProtectorNames = @{ 1 = 'TPM'; 2 = 'startup key'; 3 = 'recovery key'; 4 = 'TPM, PIN and startup key'; 5 = 'TPM and startup key'; 6 = 'TPM and PIN'; 7 = 'certificate'; 8 = 'password'; 9 = 'TPM certificate'; 10 = 'account or group' }
+    # Event 845: the recovery key was saved to the organization's Microsoft Entra ID (work or school computers).
+    $EntraBackups = @(Get-Events @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 845 } 200)
+    $InDomain = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
+
+    foreach ($V in $Volumes) {
+        $Drive = $V.DriveLetter
+        $Letter = $Drive.TrimEnd(':')   # "Drive D", so that "Drive D: <state>" reads right in Worth a look
+        $Label = if ($V.VolumeType -eq 0) { "Drive $Letter (Windows)" } else { "Drive $Letter" }
+        $Conversion = Invoke-CimMethod -InputObject $V -MethodName GetConversionStatus
+        $Protection = (Invoke-CimMethod -InputObject $V -MethodName GetProtectionStatus).ProtectionStatus
+        $Method = $Methods[[int](Invoke-CimMethod -InputObject $V -MethodName GetEncryptionMethod).EncryptionMethod]
+        $Protectors = @(@((Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]0 }).VolumeKeyProtectorID) | Where-Object { $_ } | ForEach-Object {
+            [PSCustomObject]@{ Id = $_; Type = [int](Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorType -Arguments @{ VolumeKeyProtectorID = $_ }).KeyProtectorType }
+        })
+        $Unlocks = (@($Protectors | Where-Object { $_.Type -ne 3 } | ForEach-Object { $ProtectorNames[$_.Type] }) | Select-Object -Unique) -join ', '
+        $Percent = [int]$Conversion.EncryptionPercentage
+        $With = if ($Method) { " ($Method)" } else { '' }
+
+        switch ([int]$Conversion.ConversionStatus) {
+            0 { Add-Item $Label 'Not encrypted' 'Info' }
+            2 { Add-Item $Label "Encrypting: $Percent% done$With" 'Info' 'It carries on in the background, also after a restart.' }
+            3 { Add-Item $Label "Decrypting: $Percent% encrypted" 'Info' 'BitLocker is being turned off. It carries on in the background.' }
+            4 { Add-Item $Label "Encryption paused at $Percent%" 'Note' 'Resume it in Control Panel > BitLocker Drive Encryption.' }
+            5 { Add-Item $Label "Decryption paused at $Percent%" 'Note' 'Resume or turn off BitLocker in Control Panel > BitLocker Drive Encryption.' }
+            default {
+                if ($Protection -eq 1) { Add-Item $Label "On$With" 'OK' $(if ($Unlocks) { "Unlocked with: $Unlocks." } else { '' }) }
+                elseif ($Protection -eq 2) { Add-Item $Label "Locked$With" 'Info' 'Unlock it in File Explorer to see more.' }
+                elseif (-not $Protectors) { Add-Item $Label "Encrypted, waiting to be turned on$With" 'Note' 'Windows encrypted the drive but has not finished turning on protection, so its key is still stored unprotected on the drive. That usually finishes when you sign in with a Microsoft account (Settings > Privacy & security > Device encryption).' }
+                else { Add-Item $Label "Encrypted, but protection is suspended$With" 'Warning' 'The drive is encrypted, but its key is stored unprotected, so anyone with the computer can read it. Windows suspends protection for BIOS and some Windows updates and resumes it after the next restart or few. If it stays suspended, choose Resume protection in Control Panel > BitLocker Drive Encryption.' }
+            }
+        }
+
+        # The recovery keys: what the blue BitLocker recovery screen asks for after a BIOS update, a hardware change or a repair.
+        $Keys = @($Protectors | Where-Object { $_.Type -eq 3 })
+        if (-not $Keys -and $Protectors) {
+            Add-Item "Recovery key ($Drive)" 'None' 'Warning' "This drive has no recovery key. If Windows ever asks for one, the files on it cannot be recovered. To add one, run this as administrator: manage-bde -protectors -add $Drive -RecoveryPassword. Then save the key that it shows."
+        }
+        foreach ($K in $Keys) {
+            $Password = (Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorNumericalPassword -Arguments @{ VolumeKeyProtectorID = $K.Id }).NumericalPassword
+            if (-not $Password) { continue }
+            $KeyId = $K.Id.Trim('{}').Substring(0, 8).ToUpperInvariant()
+            $Pattern = [regex]::Escape($K.Id.Trim('{}'))
+            $Saved = @($EntraBackups | Where-Object { "$($_.Message) $(($_.Properties | ForEach-Object { $_.Value }) -join ' ')" -match $Pattern }) | Select-Object -First 1
+            if ($Saved) {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'OK' "Saved to your organization's Microsoft Entra ID on $($Saved.TimeCreated.ToString('d')): IT can look it up. You can also keep your own copy." $Password
+            } elseif ($InDomain) {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Your organization may keep a copy in Active Directory; ask IT. If you are not sure, copy the key and keep it somewhere safe that is not this computer.' $Password
+            } else {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Windows cannot tell whether a copy is saved in your Microsoft account: check at account.microsoft.com/devices/recoverykey (the key ID must match). If it is not there, copy the key and keep it somewhere safe that is not this computer: printed, in a password manager or on your phone.' $Password
+            }
+        }
+    }
+}
 
 # ---------------------------------------------------------------------------
 Start-Section 'Devices and drivers'
+# Every device connected now, as a table (see New-DetailGrid): what it is, its kind, its maker, how it is connected
+# (USB, Bluetooth, inside the computer, built in) and whether it works, marked when it does not work or is turned off
+# in Device Manager. Windows' internal parts (processor threads, system devices, volumes, network miniports, USB hubs,
+# generic input devices) are kept out of sight until asked for, unless one of them does not work.
 Invoke-Check 'Devices' {
     $Meaning = @{ 1 = 'not configured correctly'; 3 = 'driver may be damaged'; 10 = 'cannot start'; 12 = 'not enough resources'; 14 = 'needs a restart'
                   18 = 'drivers need reinstalling'; 19 = 'settings damaged'; 24 = 'not present or not working'; 28 = 'no driver installed'; 31 = 'not working properly'
                   32 = 'driver disabled'; 37 = 'driver failed to start'; 39 = 'driver missing or damaged'; 41 = 'hardware not found'; 43 = 'stopped after reporting a problem'
                   48 = 'driver blocked'; 52 = 'driver signature could not be verified' }
-    $Bad = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 22, 45 })
-    if (-not $Bad) { Add-Item 'Devices' 'All working' 'OK'; return }
-    foreach ($Device in ($Bad | Select-Object -First 15)) {
-        $Code = [int]$Device.ConfigManagerErrorCode
-        $What = if ($Meaning[$Code]) { $Meaning[$Code] } else { 'problem' }
-        $Name = if ($Device.Name) { $Device.Name } else { $Device.PNPDeviceID }
-        Add-Item $Name "Code $Code`: $What" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager.'
+    $Kinds = @{ DISPLAY = 'Display'; NET = 'Network'; MEDIA = 'Sound'; AUDIOENDPOINT = 'Sound'; AUDIOPROCESSINGOBJECT = 'Sound'; BLUETOOTH = 'Bluetooth'; CAMERA = 'Camera'; IMAGE = 'Camera'
+                HIDCLASS = 'Input'; KEYBOARD = 'Keyboard'; MOUSE = 'Mouse'; USB = 'USB'; USBDEVICE = 'USB'; SYSTEM = 'System'; SOFTWARECOMPONENT = 'Software'; SOFTWAREDEVICE = 'Software'
+                FIRMWARE = 'Firmware'; SCSIADAPTER = 'Storage'; HDC = 'Storage'; DISKDRIVE = 'Drive'; VOLUME = 'Volume'; VOLUMESNAPSHOT = 'Volume'; BIOMETRIC = 'Sign-in'
+                SECURITYDEVICES = 'Security'; PRINTER = 'Printer'; PRINTQUEUE = 'Printer'; MONITOR = 'Monitor'; SENSOR = 'Sensor'; BATTERY = 'Battery'; PROCESSOR = 'Processor'
+                SMARTCARDREADER = 'Card reader'; SDHOST = 'Card reader'; WPD = 'Portable device'; PORTS = 'Port'; COMPUTER = 'Computer'; XBOXCOMPOSITE = 'Game controller'; XNACOMPOSITE = 'Game controller' }
+    $Inner = 'SYSTEM', 'PROCESSOR', 'VOLUMESNAPSHOT', 'VOLUME', 'SOFTWARECOMPONENT', 'SOFTWAREDEVICE', 'COMPUTER', 'AUDIOPROCESSINGOBJECT', 'FIRMWARE', 'LEGACYDRIVER', 'PRINTQUEUE'
+    $InnerName = '^(HID-compliant|USB Input Device|WAN Miniport|Microsoft Kernel Debug|Microsoft Wi-Fi Direct Virtual|Teredo|6to4|IP-HTTPS|Generic USB Hub|USB Root Hub|USB Composite Device|Generic SuperSpeed USB Hub|Remote Desktop|Microsoft Streaming Service Proxy|Microsoft Device Association Root Enumerator|Bluetooth Device \(RFCOMM|Bluetooth LE Generic Attribute|Generic Attribute Profile|Device Identification Service|Microsoft Bluetooth (LE )?Enumerator)'
+    $All = @(Get-CimInstance Win32_PnPEntity -Property Name, PNPDeviceID, PNPClass, Manufacturer, ConfigManagerErrorCode, Present -ErrorAction SilentlyContinue)
+    if (-not $All) { return }
+    $List = @(foreach ($D in $All) {
+        $Id = "$($D.PNPDeviceID)"; $Bus = ($Id -split '\\')[0].ToUpperInvariant(); $Class = "$($D.PNPClass)".ToUpperInvariant()
+        $Code = [int]$D.ConfigManagerErrorCode
+        $Name = if ("$($D.Name)".Trim()) { "$($D.Name)".Trim() } else { $Id }
+        $Via = switch -Regex ($Bus) {
+            '^(USB|USBSTOR|USBPRINT)$' { 'USB'; break }
+            '^(BTHENUM|BTH|BTHLE|BTHLEDEVICE|BTHHFENUM)$' { 'Bluetooth'; break }
+            '^HID$' { if ($Id -match '\{0000(1124|1812)-') { 'Bluetooth' } elseif ($Id -match 'VID_') { 'USB' } else { 'Built in' }; break }
+            '^(PCI|HDAUDIO|STORAGE|SCSI|NVME|INTELAUDIO)$' { 'Inside'; break }
+            '^(ACPI|ACPI_HAL|UEFI|INTELPEP)$' { 'Built in'; break }
+            '^DISPLAY$' { 'Display cable'; break }
+            '^SWD$' { ''; break } # (speakers, microphones, printers: made by software for a device connected some other way)
+            '^(ROOT|SW|HTREE|UMB)$' { 'Software'; break }
+            '^TS_' { 'Remote desktop'; break }
+            default { '' } }
+        $Maker = "$($D.Manufacturer)".Trim()
+        if ($Maker -match '^\(Standard') { $Maker = 'Standard' }
+        $Status = if (-not $Code) { 'Working' } elseif ($Code -eq 22) { 'Turned off' } elseif ($Code -eq 45) { 'Not connected' } else { "Code $Code`: $(if ($Meaning[$Code]) { $Meaning[$Code] } else { 'a problem' })" }
+        [PSCustomObject]@{ Name = $Name; Kind = $(if ($Kinds[$Class]) { $Kinds[$Class] } elseif ($Class) { (Get-Culture).TextInfo.ToTitleCase($Class.ToLowerInvariant()) } else { '' })
+            Maker = $Maker; Via = $Via; Status = $Status; Code = $Code; Id = $Id; Class = "$($D.PNPClass)"
+            Bad = $Code -and $Code -notin 22, 45
+            Inner = ($Class -in $Inner -or -not $Class -or $Name -match $InnerName -or $Bus -in 'ROOT', 'ACPI_HAL', 'HTREE', 'UMB') -and (-not $Code -or $Code -eq 45) }
+    })
+    $Bad = @($List | Where-Object { $_.Bad })
+    $Off = @($List | Where-Object { $_.Code -eq 22 })
+    $Grid = @{ Noun = 'devices'; Filter = $true
+        Extra = @{ Text = "Windows' internal parts"; Tip = 'The parts Windows makes for itself and the computer''s own plumbing: processor threads, system devices, volumes, network miniports, USB hubs and generic input devices.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Device'; Star = 2.4; Min = 180 }
+            @{ Key = 'Kind'; Title = 'Kind'; Width = 110 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 110 }
+            @{ Key = 'Status'; Title = 'Status'; Star = 1.0; Min = 90 })
+        Sort = @{ Key = 'Kind' }
+        Rows = @(foreach ($D in $List) {
+            $Row = @{ Name = $D.Name; Kind = $D.Kind; Maker = $D.Maker; Via = $D.Via; Status = $D.Status; _Extra = $D.Inner
+                _Tip = (@($D.Name, $(if ($D.Maker) { "Maker: $($D.Maker)" }), $(if ($D.Class) { "Class: $($D.Class)" }), "Device: $($D.Id)") | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($D.Bad) { @{ Text = 'Not working'; Level = 'Problem'; Tip = "$($D.Status). Install its driver from the computer maker's website, or look in Device Manager." } }
+                if ($D.Code -eq 22) { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Device Manager: right-click it there and pick Enable device to use it again.' } }
+            )
+            $Row
+        }) }
+    $Fields = @($Bad + $Off | ForEach-Object { New-Field $_.Name $_.Status })
+    $Table = (@("Device`tKind`tMaker`tConnection`tStatus`tDevice ID") + @($List | Sort-Object Kind, Name | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Maker)`t$($_.Via)`t$($_.Status)`t$($_.Id)" })) -join "`r`n"
+    $Tail = "$(if ($Off) { ", $($Off.Count) turned off" })"
+    if ($Bad) {
+        Add-Item 'Devices' "$($Bad.Count) not working: $(@($Bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.Code))" }) -join ', ')$(if ($Bad.Count -gt 3) { ', ...' })$Tail" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager. Click a heading to sort by it; right-click to copy them all as a table.' $Fields -Table $Table -Grid $Grid
+    } else {
+        Add-Item 'Devices' "All $($List.Count - $Off.Count) working$Tail" 'OK' 'Every device connected now. Click a heading to sort by it, such as Connection to see what is plugged in by USB or Bluetooth; right-click to copy them all as a table.' $Fields -Table $Table -Grid $Grid
     }
 }
+# Every driver, as a table (see New-DetailGrid): what each device runs, who made it, its version, how old it is and
+# when it was installed (its INF file in Windows\INF is copied there then), marked when it does not work, is not
+# signed, is more than 5 years old or was installed in the last 30 days. Windows' own drivers (from Microsoft) are
+# kept out of sight until asked for: there are hundreds, and the ones from other makers are the ones that go wrong and
+# that the computer maker's update tool updates. A device that does not work shows whoever made its driver.
+Invoke-Check 'Drivers' {
+    $Kinds = @{ DISPLAY = 'Display'; NET = 'Network'; MEDIA = 'Sound'; AUDIOENDPOINT = 'Sound'; BLUETOOTH = 'Bluetooth'; CAMERA = 'Camera'; IMAGE = 'Camera'
+                AUDIOPROCESSINGOBJECT = 'Sound'; HIDCLASS = 'Input'; KEYBOARD = 'Keyboard'; MOUSE = 'Mouse'; USB = 'USB'; SYSTEM = 'System'; EXTENSION = 'Extension'; SOFTWARECOMPONENT = 'Software'
+                FIRMWARE = 'Firmware'; SCSIADAPTER = 'Storage'; HDC = 'Storage'; DISKDRIVE = 'Drive'; BIOMETRIC = 'Sign-in'; SECURITYDEVICES = 'Security'
+                PRINTER = 'Printer'; PRINTQUEUE = 'Printer'; MONITOR = 'Monitor'; SENSOR = 'Sensor'; BATTERY = 'Battery'; PROCESSOR = 'Processor'
+                SMARTCARDREADER = 'Card reader'; SDHOST = 'Card reader'; WPD = 'Portable device'; NETSERVICE = 'Network'; SOFTWAREDEVICE = 'Software' }
+    $Meaning = @{ 1 = 'not configured correctly'; 3 = 'driver may be damaged'; 10 = 'cannot start'; 12 = 'not enough resources'; 14 = 'needs a restart'
+                  18 = 'drivers need reinstalling'; 19 = 'settings damaged'; 24 = 'not present or not working'; 28 = 'no driver installed'; 31 = 'not working properly'
+                  32 = 'driver disabled'; 37 = 'driver failed to start'; 39 = 'driver missing or damaged'; 41 = 'hardware not found'; 43 = 'stopped after reporting a problem'
+                  48 = 'driver blocked'; 52 = 'driver signature could not be verified' }
+    $Drivers = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceName -or $_.DeviceID })
+    if (-not $Drivers) { return }
+    $Broken = @{}
+    foreach ($D in @(Get-CimInstance Win32_PnPEntity -Property PNPDeviceID, ConfigManagerErrorCode, Name -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 22, 45 })) { $Broken["$($D.PNPDeviceID)"] = $D }
+    $InfFolder = Join-Path $env:windir 'INF'
+    $Today = (Get-Date).Date
+    $Seen = @{}
+    $List = @(foreach ($D in $Drivers) {
+        $Id = "$($D.DeviceID)"
+        if ($Id -and $Seen.ContainsKey($Id)) { continue }
+        $Seen[$Id] = $true
+        $Maker = "$($D.DriverProviderName)".Trim()
+        # (INTEL, REALTEK: as a name is written)
+        if ($Maker -cmatch '^[A-Z]{4,}$') { $Maker = $Maker.Substring(0, 1) + $Maker.Substring(1).ToLowerInvariant() }
+        # (Intel and others date some drivers 1968 on purpose, so that Windows prefers any other: no real date)
+        $Date = if ($D.DriverDate -and ([datetime]$D.DriverDate).Year -ge 1990) { ([datetime]$D.DriverDate).Date } else { $null }
+        $Inf = "$($D.InfName)"
+        # (a driver from another maker is copied in as oemNN.inf when it is installed)
+        $Installed = if ($Inf -match '^oem\d+\.inf$') { try { (Get-Item -LiteralPath (Join-Path $InfFolder $Inf) -ErrorAction Stop).CreationTime } catch { $null } } else { $null }
+        $Bad = $Broken[$Id]
+        [PSCustomObject]@{
+            Name = $(if ("$($D.DeviceName)".Trim()) { "$($D.DeviceName)".Trim() } elseif ($Bad -and $Bad.Name) { "$($Bad.Name)" } else { $Id })
+            Kind = $(if ($Kinds["$($D.DeviceClass)"]) { $Kinds["$($D.DeviceClass)"] } elseif ("$($D.DeviceClass)") { (Get-Culture).TextInfo.ToTitleCase("$($D.DeviceClass)".ToLowerInvariant()) } else { '' })
+            Maker = $Maker; Version = "$($D.DriverVersion)"; Date = $Date; Installed = $Installed; Inf = $Inf; Id = $Id
+            Windows = -not $Maker -or $Maker -match '^Microsoft'
+            Code = $(if ($Bad) { [int]$Bad.ConfigManagerErrorCode } else { 0 })
+            Unsigned = $Inf -and $Maker -and -not $D.IsSigned
+            # (not a monitor's: its driver only describes the screen; not one that came with Windows)
+            Old = $Date -and $Date -lt $Today.AddYears(-5) -and $Inf -match '^oem\d+\.inf$' -and "$($D.DeviceClass)" -ne 'MONITOR'
+        }
+    })
+    # Devices that do not work and have no driver at all (code 28) are not in the list of drivers.
+    foreach ($Key in @($Broken.Keys | Where-Object { -not $Seen.ContainsKey($_) })) {
+        $B = $Broken[$Key]
+        $List += [PSCustomObject]@{ Name = $(if ($B.Name) { "$($B.Name)" } else { $Key }); Kind = ''; Maker = ''; Version = ''; Date = $null; Installed = $null; Inf = ''; Id = $Key; Windows = $false; Code = [int]$B.ConfigManagerErrorCode; Unsigned = $false; Old = $false }
+    }
+    $Theirs = @($List | Where-Object { -not $_.Windows -or $_.Code })
+    $Own = $List.Count - $Theirs.Count
+    $Grid = @{ Noun = 'drivers'; New = 'Installed'; Filter = $true
+        Extra = @{ Text = "Windows' own drivers"; Tip = 'The drivers that come with Windows, from Microsoft. Windows Update keeps them up to date.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Device'; Star = 2.6; Min = 180 }
+            @{ Key = 'Kind'; Title = 'Kind'; Width = 86 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 116; Down = $true }
+            @{ Key = 'Date'; Title = 'Driver date'; Kind = 'Date'; Width = 98; Tip = 'Sort by the date its maker gave the driver, oldest first' }
+            @{ Key = 'Installed'; Title = 'Installed'; Kind = 'Date'; Width = 96; Down = $true; Tip = 'Sort by when it was installed on this computer, newest first' })
+        Sort = @{ Key = 'Installed'; Down = $true }
+        Rows = @(foreach ($D in $List) {
+            $Row = @{ Name = $D.Name; Kind = $D.Kind; Maker = $D.Maker; Version = $D.Version
+                Date = $(if ($D.Date) { $D.Date.ToString('yyyy-MM-dd') } else { '' }); Installed = $(if ($D.Installed) { $D.Installed.ToString('yyyy-MM-dd') } else { '' })
+                _Extra = $D.Windows -and -not $D.Code
+                _Tip = (@($D.Name, $(if ($D.Maker) { "Driver by $($D.Maker)$(if ($D.Version) { ", version $($D.Version)" })" }), $(if ($D.Inf) { "Driver file: $($D.Inf)" }), "Device: $($D.Id)") | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($D.Code) { @{ Text = 'Not working'; Level = 'Problem'; Tip = "Code $($D.Code): $(if ($Meaning[$D.Code]) { $Meaning[$D.Code] } else { 'a problem' }). Install its driver from the computer maker's website, or look in Device Manager." } }
+                if ($D.Unsigned) { @{ Text = 'Unsigned'; Level = 'Warning'; Tip = 'Its driver is not signed, so Windows cannot tell who made it or that it was not changed. Get it from the device''s maker.' } }
+                if ($D.Old) { @{ Text = 'Old'; Pill = 'older than 5 years'; Level = 'Info'; Tip = 'Its driver is more than 5 years old: a newer one from the computer or device maker may fix crashes and devices that drop.' } }
+            )
+            $Row
+        }) }
+    $Fields = @($Theirs | Sort-Object Name | ForEach-Object { New-Field $_.Name ((@($_.Maker, $_.Version, $(if ($_.Date) { "from $($_.Date.ToString('yyyy-MM-dd'))" }), $(if ($_.Installed) { "installed $($_.Installed.ToString('yyyy-MM-dd'))" }), $(if ($_.Code) { "not working (code $($_.Code))" }), $(if ($_.Unsigned) { 'unsigned' })) | Where-Object { $_ }) -join ', ') })
+    $Table = (@("Device`tKind`tMaker`tVersion`tDriver date`tInstalled`tDriver file`tProblem code`tSigned`tDevice ID") + @($List | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Maker)`t$($_.Version)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Installed) { $_.Installed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Inf)`t$(if ($_.Code) { $_.Code })`t$(if ($_.Unsigned) { 'No' } else { 'Yes' })`t$($_.Id)" })) -join "`r`n"
+    $Value = "$($Theirs.Count) from other makers, $Own of Windows' own"
+    Add-Item 'Drivers' $Value 'Info' 'The drivers from other makers: the ones that go wrong, and the ones the computer maker''s update tool (Dell Command | Update, Lenovo Vantage, HP Support Assistant and others) updates. Click a heading to sort by it, such as Installed to see what changed lately or Driver date to find old ones; right-click to copy them all as a table.' $Fields -Table $Table -Grid $Grid
+}
+
 # Devices that dropped off by themselves: Windows logs a device that disappears without being ejected ("surprise
 # removed", event 1010) or that stopped answering ("reported to be failing", 1011). Only USB, HID and Bluetooth devices:
 # monitors disappear whenever they go to sleep, and network media players come and go.
@@ -7842,10 +8573,29 @@ namespace FixUpAudio {
             return ids.ToArray();
         }
         // flow: 0 output (speakers), 1 input (microphones); role 1: the default for music and videos.
-        public static Endpoint Default(int flow) {
+        public static Endpoint Default(int flow) { return Default(flow, 1); }
+        // role 2: the default for calls.
+        public static Endpoint Default(int flow, int role) {
             IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
             IMMDevice device;
-            if (devices.GetDefaultAudioEndpoint(flow, 1, out device) != 0 || device == null) return null;
+            if (devices.GetDefaultAudioEndpoint(flow, role, out device) != 0 || device == null) return null;
+            return Read(device);
+        }
+        // Every turned-on device of a flow, with its volume and mute.
+        public static Endpoint[] All(int flow) {
+            System.Collections.Generic.List<Endpoint> list = new System.Collections.Generic.List<Endpoint>();
+            IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            IMMDeviceCollection found;
+            if (devices.EnumAudioEndpoints(flow, 1, out found) != 0 || found == null) return list.ToArray();
+            int count;
+            found.GetCount(out count);
+            for (int i = 0; i < count; i++) {
+                IMMDevice device;
+                if (found.Item(i, out device) == 0 && device != null) list.Add(Read(device));
+            }
+            return list.ToArray();
+        }
+        static Endpoint Read(IMMDevice device) {
             Endpoint result = new Endpoint();
             string id;
             if (device.GetId(out id) == 0) result.Id = id;
@@ -7876,11 +8626,13 @@ namespace FixUpAudio {
     # The audio devices Windows knows (output: Render, input: Capture): state 1 on, 2 turned off, 4 not present, 8 unplugged.
     function Get-AudioDevices([string]$Kind) {
         foreach ($K in @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$Kind" -ErrorAction SilentlyContinue)) {
-            $State = [int](Get-ItemProperty -LiteralPath $K.PSPath).DeviceState
+            # (the state is the low four bits: the others are flags)
+            $State = [int](Get-ItemProperty -LiteralPath $K.PSPath).DeviceState -band 0xF
             $Props = Get-ItemProperty -LiteralPath (Join-Path $K.PSPath 'Properties') -ErrorAction SilentlyContinue
             $Name = "$($Props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2')"
             $Card = "$($Props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6')"
-            [pscustomobject]@{ Name = $(if ($Card) { "$Name ($Card)" } else { $Name }); State = $State }
+            $Form = $Props.'{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0'
+            [pscustomobject]@{ Name = $(if ($Card) { "$Name ($Card)" } else { $Name }); State = $State; Id = $K.PSChildName.ToLowerInvariant(); Device = $Name; Card = $Card; Form = $(if ($null -ne $Form) { [int]$Form } else { -1 }); Flow = $Kind }
         }
     }
     # Camera or microphone privacy: the policy, the switch for the whole device, the signed-in person's switch, and the
@@ -7930,27 +8682,85 @@ namespace FixUpAudio {
         if ($Off) { New-Field 'Turned off' ($Off -join '; ') }
         New-Field 'Windows Audio service' "$($Service.State)"
     )
-    if (-not $Audio) { Add-Item 'Sound output' "$(@($Outputs | Where-Object State -eq 1).Count) turned on (volume and mute could not be read)" 'Info' '' $Fields }
-    elseif (-not $ServiceOk) { Add-Item 'Sound output' 'Windows Audio is not running' 'Problem' 'Without the Windows Audio service there is no sound at all. The standard repairs start it; restarting the computer usually does too.' $Fields }
-    elseif (-not $Out) { Add-Item 'Sound output' 'No speakers or headphones' 'Problem' "No sound device is turned on.$(if ($Off) { ' Some are turned off: Settings > System > Sound > All sound devices.' } else { ' Check that speakers or headphones are plugged in, and the sound driver in Device Manager.' })" $Fields }
-    elseif ($Out.Muted -or $Out.Volume -eq 0) { Add-Item 'Sound output' "$($Out.Name): $(if ($Out.Muted) { 'muted' } else { 'volume 0' })" 'Warning' 'Nothing can be heard: unmute it or turn the volume up with the speaker icon by the clock (or the keyboard''s volume keys).' $Fields }
-    else { Add-Item 'Sound output' "$($Out.Name), volume $($Out.Volume)%" 'OK' 'If sound comes out of the wrong device, pick another with the speaker icon by the clock.' $Fields }
-
+    # (the speaker's part of the Sound row: see the end)
+    $OutFields = $Fields
+    $OutSay = if (-not $Audio) { @("$(@($Outputs | Where-Object State -eq 1).Count) turned on (volume and mute could not be read)", 'Info', '') }
+        elseif (-not $ServiceOk) { @('Windows Audio is not running', 'Problem', 'Without the Windows Audio service there is no sound at all. The standard repairs start it; restarting the computer usually does too.') }
+        elseif (-not $Out) { @('No speakers or headphones', 'Problem', "No sound device is turned on.$(if ($Off) { ' Some are turned off: Settings > System > Sound > All sound devices.' } else { ' Check that speakers or headphones are plugged in, and the sound driver in Device Manager.' })") }
+        elseif ($Out.Muted -or $Out.Volume -eq 0) { @("$($Out.Name): $(if ($Out.Muted) { 'muted' } else { 'volume 0' })", 'Warning', 'Nothing can be heard: unmute it or turn the volume up with the speaker icon by the clock (or the keyboard''s volume keys).') }
+        else { @("$($Out.Name), volume $($Out.Volume)%", 'OK', 'If sound comes out of the wrong device, pick another with the speaker icon by the clock.') }
     # Microphone.
     $In = if ($Audio) { try { [FixUpAudio.Audio]::Default(1) } catch { $null } } else { $null }
     $Mic = Get-Privacy 'microphone'
     # Who records right now, from the audio engine itself (Windows' privacy record is not reliable for this).
     if ($Audio) { try { $Mic.InUse = @([FixUpAudio.Audio]::RecordingProcesses() | ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName } | Where-Object { $_ } | Select-Object -Unique) } catch { } }
-    $Fields = @(
-        if ($In) { New-Field 'Level' $(if ($In.Volume -ge 0) { "$($In.Volume)%$(if ($In.Muted) { ', muted' })" }) }
-        New-Field 'Access for apps' $(if ($Mic.Blocked) { $Mic.Blocked } else { 'Allowed' })
-        New-Field 'In use now by' ($Mic.InUse -join ', ')
+    $MicFields = @(
+        if ($In) { New-Field 'Microphone level' $(if ($In.Volume -ge 0) { "$($In.Volume)%$(if ($In.Muted) { ', muted' })" }) }
+        New-Field 'Microphone access for apps' $(if ($Mic.Blocked) { $Mic.Blocked } else { 'Allowed' })
+        New-Field 'Microphone in use now by' ($Mic.InUse -join ', ')
     )
-    if (-not $Audio) { Add-Item 'Microphone' "Access for apps: $(if ($Mic.Blocked) { $Mic.Blocked } else { 'allowed' }) (level and mute could not be read)" $(if ($Mic.Blocked) { 'Warning' } else { 'Info' }) '' $Fields }
-    elseif (-not $In) { Add-Item 'Microphone' 'None' 'Info' 'No microphone is turned on (a webcam or headset usually has one).' $Fields }
-    elseif ($Mic.Blocked) { Add-Item 'Microphone' "$($In.Name): apps cannot use it" 'Warning' "Access is $($Mic.Blocked), so calls and recordings get no sound from it." $Fields }
-    elseif ($In.Muted -or $In.Volume -eq 0) { Add-Item 'Microphone' "$($In.Name): $(if ($In.Muted) { 'muted' } else { 'level 0' })" 'Warning' 'Others cannot hear you: Settings > System > Sound > the microphone > Input volume, and unmute it there.' $Fields }
-    else { Add-Item 'Microphone' "$($In.Name), level $($In.Volume)%" 'OK' '' $Fields }
+    $MicSay = if (-not $Audio) { @("access for apps $(if ($Mic.Blocked) { $Mic.Blocked } else { 'allowed' }) (level and mute could not be read)", $(if ($Mic.Blocked) { 'Warning' } else { 'Info' }), '') }
+        elseif (-not $In) { @('none', 'Info', 'No microphone is turned on (a webcam or headset usually has one).') }
+        elseif ($Mic.Blocked) { @("$($In.Name): apps cannot use it", 'Warning', "Microphone access is $($Mic.Blocked), so calls and recordings get no sound from it.") }
+        elseif ($In.Muted -or $In.Volume -eq 0) { @("$($In.Name): $(if ($In.Muted) { 'muted' } else { 'level 0' })", 'Warning', 'Others cannot hear you: Settings > System > Sound > the microphone > Input volume, and unmute it there.') }
+        else { @("$($In.Name), level $($In.Volume)%", 'OK', '') }
+    # Every sound device, as a table (see New-DetailGrid): speakers, headphones and microphones, what they are on,
+    # whether each is on, turned off or unplugged, its volume, and which are the defaults (for everything, and for
+    # calls). Devices not connected now (an old headset, a monitor that is off) are kept out of sight until asked for.
+    $Inputs = @(Get-AudioDevices 'Capture')
+    $Levels = @{}; $Defaults = @{}
+    if ($Audio) {
+        foreach ($Flow in 0, 1) {
+            try { foreach ($E in @([FixUpAudio.Audio]::All($Flow))) { if ($E.Id) { $Levels[(($E.Id -split '\.')[-1]).ToLowerInvariant()] = $E } } } catch { }
+            foreach ($Role in 1, 2) { try { $E = [FixUpAudio.Audio]::Default($Flow, $Role); if ($E -and $E.Id) { $Defaults["$Flow$Role"] = (($E.Id -split '\.')[-1]).ToLowerInvariant() } } catch { } }
+        }
+    }
+    $Forms = @{ Render = @{ 1 = 'Speakers'; 2 = 'Line out'; 3 = 'Headphones'; 5 = 'Headset'; 6 = 'Handset'; 8 = 'Digital out'; 9 = 'Display (HDMI)' }
+                Capture = @{ 2 = 'Line in'; 4 = 'Microphone'; 5 = 'Headset mic'; 6 = 'Handset'; 8 = 'Digital in' } }
+    $Sounds = @(foreach ($D in $Outputs + $Inputs) {
+        if (-not $D.Device) { continue }
+        $F = if ($D.Flow -eq 'Render') { 0 } else { 1 }
+        $L = $Levels[$D.Id]
+        [pscustomobject]@{ Name = $D.Device; Card = $D.Card; Id = $D.Id; Output = $F -eq 0
+            Kind = $(if ($Forms[$D.Flow][$D.Form]) { $Forms[$D.Flow][$D.Form] } elseif ($F -eq 0) { 'Output' } else { 'Input' })
+            State = $(switch ($D.State) { 1 { 'On' } 2 { 'Turned off' } 4 { 'Not connected' } 8 { 'Unplugged' } default { '' } })
+            Volume = $(if ($L -and $L.Volume -ge 0) { $L.Volume } else { $null }); Muted = [bool]($L -and $L.Muted)
+            Main = $Defaults["${F}1"] -eq $D.Id; Calls = $Defaults["${F}2"] -eq $D.Id -and $Defaults["${F}1"] -ne $D.Id }
+    })
+    $Grid = $null; $Table = ''
+    if ($Sounds) {
+        $Grid = @{ Noun = 'sound devices'; Filter = $true; Sort = @{ Key = 'Kind' }
+            Extra = @{ Text = 'devices not connected now'; Tip = 'Sound devices Windows remembers that are not connected now: an old headset, a dock, or a monitor that is off or unplugged.' }
+            Columns = @(
+                @{ Key = 'Name'; Title = 'Device'; Star = 1.6; Min = 160 }
+                @{ Key = 'Kind'; Title = 'Kind'; Width = 112 }
+                @{ Key = 'Card'; Title = 'On'; Hint = 'sound card'; Star = 1.4; Min = 110; Tip = 'Sort by the sound card or device it belongs to' }
+                @{ Key = 'State'; Title = 'Status'; Width = 112 }
+                @{ Key = 'Volume'; Title = 'Volume'; Kind = 'Number'; Width = 84; Down = $true })
+            Rows = @(foreach ($S in $Sounds) {
+                $Row = @{ Name = $S.Name; Kind = $S.Kind; Card = $S.Card; State = $S.State; _Key = $S.Id; _NotNew = $true; _Extra = $S.State -eq 'Not connected'
+                    _Tip = (@("$($S.Name)$(if ($S.Card) { " ($($S.Card))" })", $(if ($S.Output) { 'Sound output' } else { 'Sound input' }), $(if ($S.Main) { 'The default for everything' } elseif ($S.Calls) { 'The default for calls' })) | Where-Object { $_ }) -join "`n" }
+                if ($null -ne $S.Volume) { $Row.Volume = $S.Volume; $Row._Text = @{ Volume = $(if ($S.Muted) { 'Muted' } else { "$($S.Volume)%" }) } }
+                $Row._Badge = @(
+                    if ($S.Main) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = "The $(if ($S.Output) { 'speaker' } else { 'microphone' }) apps use unless they pick another. Change it with the speaker icon by the clock." } }
+                    if ($S.Calls) { @{ Text = 'Calls'; Pill = 'default for calls'; Level = 'Info'; Tip = 'The default for calls (Teams, Zoom and other calling apps), different from the default for everything else.' } }
+                    if ($S.Main -and ($S.Muted -or $S.Volume -eq 0)) { @{ Text = 'Muted'; Level = 'Warning'; Tip = $(if ($S.Output) { 'The default speaker is muted or at 0, so nothing can be heard.' } else { 'The default microphone is muted or at 0, so others cannot hear you.' }) } }
+                    if ($S.State -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Settings > System > Sound > All sound devices: turn it on there to use it.' } }
+                )
+                $Row
+            }) }
+        $On = @($Sounds | Where-Object { $_.State -eq 'On' })
+        $OffCount = @($Sounds | Where-Object { $_.State -eq 'Turned off' }).Count
+        $SoundCount = "$(@($On | Where-Object Output).Count) outputs and $(@($On | Where-Object { -not $_.Output }).Count) inputs on$(if ($OffCount) { ", $OffCount turned off" })"
+        $Table = (@("Device`tKind`tOn`tStatus`tVolume`tDefault") + @($Sounds | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Card)`t$($_.State)`t$(if ($_.Muted) { 'Muted' } elseif ($null -ne $_.Volume) { "$($_.Volume)%" })`t$(if ($_.Main) { 'Yes' } elseif ($_.Calls) { 'For calls' })" })) -join "`r`n"
+    }
+    # One Sound row: the default speaker and microphone (the worse of the two says how it looks), their details, and
+    # every sound device in the table under it.
+    $Worst = @{ OK = 0; Info = 1; Note = 2; Warning = 3; Problem = 4 }
+    $Level = if ($Worst[$MicSay[1]] -gt $Worst[$OutSay[1]]) { $MicSay[1] } else { $OutSay[1] }
+    $Say = (@($OutSay[2], $MicSay[2]) | Where-Object { $_ }) -join ' '
+    if ($Grid) { $Say = "$Say Every speaker, headphone and microphone Windows knows ($SoundCount) is in the table: click a heading to sort by it.".Trim() }
+    Add-Item 'Sound' "$($OutSay[0]); microphone: $($MicSay[0])" $Level $Say (@($OutFields) + @($MicFields)) -Table $Table -Grid $Grid
 
     # Camera.
     $Cameras = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -in 'Camera', 'Image' -and $_.Name -notmatch 'scanner|printer' })
@@ -7961,11 +8771,54 @@ namespace FixUpAudio {
         New-Field 'Access for apps' $(if ($Cam.Blocked) { $Cam.Blocked } else { 'Allowed' })
         New-Field 'In use now by' ($Cam.InUse -join ', ')
     )
+    # The cameras as a table (see New-DetailGrid): what each is (an infrared one is for Windows Hello face sign-in),
+    # how it is connected, its maker and driver (from the device's driver key in the registry: quick, and readable
+    # without administrator rights, where the list of drivers takes seconds) and whether it works.
+    $Extra = @{}
+    if ($Cameras) {
+        $CamMeaning = @{ 10 = 'cannot start'; 28 = 'no driver installed'; 31 = 'not working properly'; 43 = 'stopped after reporting a problem'; 45 = 'not connected' }
+        $CamList = @(foreach ($C in $Cameras) {
+            $Id = "$($C.PNPDeviceID)"; $Code = [int]$C.ConfigManagerErrorCode
+            $Key = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$Id" -ErrorAction SilentlyContinue).Driver)"
+            $Drv = if ($Key) { Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$Key" -ErrorAction SilentlyContinue } else { $null }
+            $DrvDate = $null
+            if ($Drv.DriverDate) { try { $DrvDate = [datetime]::ParseExact("$($Drv.DriverDate)", 'M-d-yyyy', [Globalization.CultureInfo]::InvariantCulture) } catch { } }
+            if ($DrvDate -and $DrvDate.Year -lt 1990) { $DrvDate = $null }
+            $Bus = ($Id -split '\\')[0].ToUpperInvariant()
+            $Maker = "$($C.Manufacturer)".Trim(); if ($Maker -match '^\(Standard') { $Maker = '' }
+            [pscustomobject]@{ Name = "$($C.Name)"; Id = $Id; Code = $Code
+                Kind = $(if ("$($C.Name)" -match '\bIR\b|Infrared') { 'Infrared (Windows Hello)' } else { 'Camera' })
+                Via = $(switch -Regex ($Bus) { '^USB' { 'USB'; break } '^(PCI|ACPI|INTELCAMERA|MIPI|CSI)' { 'Built in'; break } '^SWD$' { 'Software'; break } default { '' } })
+                Maker = $(if ($Maker) { $Maker } else { "$($Drv.ProviderName)" }); Version = "$($Drv.DriverVersion)"; Date = $DrvDate
+                State = $(if (-not $Code) { 'Working' } elseif ($Code -eq 22) { 'Turned off' } else { "Code $Code`: $(if ($CamMeaning[$Code]) { $CamMeaning[$Code] } else { 'a problem' })" }) }
+        })
+        $CamGrid = @{ Noun = 'cameras'; Sort = @{ Key = 'Name' }
+            Columns = @(
+                @{ Key = 'Name'; Title = 'Camera'; Star = 1.8; Min = 160 }
+                @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 96 }
+                @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+                @{ Key = 'Version'; Title = 'Driver'; Kind = 'Version'; Width = 120; Down = $true }
+                @{ Key = 'Date'; Title = 'Driver date'; Kind = 'Date'; Width = 98 }
+                @{ Key = 'State'; Title = 'Status'; Star = 1.0; Min = 90 })
+            Rows = @(foreach ($C in $CamList) {
+                $Row = @{ _Key = $C.Id; Name = $C.Name; Kind = $C.Kind; Via = $C.Via; Maker = $C.Maker; Version = $C.Version; State = $C.State; _NotNew = $true
+                    Date = $(if ($C.Date) { $C.Date.ToString('yyyy-MM-dd') } else { '' })
+                    _Tip = (@($C.Name, $(if ($C.Kind -ne 'Camera') { $C.Kind }), $(if ($C.Version) { "Driver $($C.Version)$(if ($C.Maker) { " by $($C.Maker)" })" }), "Device: $($C.Id)") | Where-Object { $_ }) -join "`n" }
+                $Row._Badge = @(
+                    if ($C.Code -and $C.Code -ne 22) { @{ Text = 'Not working'; Level = 'Problem'; Tip = "$($C.State). Reinstall its driver from the computer maker, or look in Device Manager (Cameras)." } }
+                    if ($C.Code -eq 22) { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Device Manager: right-click it under Cameras and pick Enable device.' } }
+                    if (($C.Kind -like 'Infrared*') -and -not $C.Code) { @{ Text = 'Face sign-in'; Level = 'Ok'; Tip = 'An infrared camera: Windows Hello uses it to sign in with your face (Settings > Accounts > Sign-in options).' } }
+                )
+                $Row
+            }) }
+        $Extra.Table = (@("Camera`tKind`tConnection`tMaker`tDriver`tDriver date`tStatus`tDevice ID") + @($CamList | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Via)`t$($_.Maker)`t$($_.Version)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$($_.State)`t$($_.Id)" })) -join "`r`n"
+        $Extra.Grid = $CamGrid
+    }
     if (-not $Cameras) { Add-Item 'Camera' 'None found' 'Info' 'A laptop camera that is missing may be turned off with a key (often F8 or F10 with a camera icon) or a slider over the lens.' $Fields }
-    elseif (-not $Working) { Add-Item 'Camera' 'Not working' 'Warning' 'Turn the camera on in Device Manager (Cameras), or reinstall its driver from the computer maker.' $Fields }
-    elseif ($Cam.Blocked) { Add-Item 'Camera' 'Apps cannot use it' 'Warning' "Access is $($Cam.Blocked)." $Fields }
-    elseif ($Cam.InUse) { Add-Item 'Camera' "In use by $($Cam.InUse -join ', ')" 'Info' 'Most cameras work for one app at a time: close the other app if another one shows a black picture.' $Fields }
-    else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields }
+    elseif (-not $Working) { Add-Item 'Camera' 'Not working' 'Warning' 'Turn the camera on in Device Manager (Cameras), or reinstall its driver from the computer maker.' $Fields @Extra }
+    elseif ($Cam.Blocked) { Add-Item 'Camera' 'Apps cannot use it' 'Warning' "Access is $($Cam.Blocked)." $Fields @Extra }
+    elseif ($Cam.InUse) { Add-Item 'Camera' "In use by $($Cam.InUse -join ', ')" 'Info' 'Most cameras work for one app at a time: close the other app if another one shows a black picture.' $Fields @Extra }
+    else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields @Extra }
 }
 Invoke-Check 'Printers' {
     $Spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
@@ -7985,7 +8838,76 @@ Invoke-Check 'Printers' {
     $Level = 'Info'; $Detail = @()
     if ($Default.WorkOffline) { $Level = 'Note'; $Detail += "The default printer is set to work offline, so documents wait instead of printing (open it in Settings > Bluetooth & devices > Printers & scanners and turn that off)." }
     if ($Jobs.Count) { $Level = 'Note'; $Detail += "$($Jobs.Count) document$(if ($Jobs.Count -ne 1) { 's are' } else { ' is' }) waiting to print. A stuck document blocks the ones after it; Windows Fix-Up clears stuck print jobs when it runs." }
-    Add-Item 'Printers' "$($Printers.Count)$(if ($Default) { ", default: $($Default.Name)" })" $Level ($Detail -join ' ') -Fields $Fields
+    # As a table (see New-DetailGrid): each printer's state, the documents waiting for it (a print job is named
+    # "printer, number"), how it is connected (from its port) and its driver.
+    $Waiting = @{}
+    foreach ($J in $Jobs) { $Of = "$($J.Name)" -replace ',\s*\d+$', ''; $Waiting[$Of] = 1 + [int]$Waiting[$Of] }
+    # Who each printer is for. A printer installed on the computer is for everyone, and so is a print server's printer
+    # added for the whole computer (by IT: Control\Print\Connections). One added from a print server by an account
+    # (\\server\printer) is that account's alone: it is in the account's own registry (Printers\Connections, a key
+    # named ",,server,printer"), read here for every account signed in now. Windows lists only the printers of the
+    # account that runs this, so another account's appear from its registry, without a state.
+    $Owners = @{}; $ForAll = @{}
+    function ConvertFrom-ConnectionKey([string]$Key) { if ($Key -match '^,,([^,]+),(.+)$') { "\\$($Matches[1])\$($Matches[2])" } else { '' } }
+    foreach ($Sub in @(Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Connections' -ErrorAction SilentlyContinue)) {
+        $Path = "$((Get-ItemProperty -LiteralPath $Sub.PSPath -ErrorAction SilentlyContinue).Printer)"
+        if (-not $Path) { $Path = ConvertFrom-ConnectionKey $Sub.PSChildName }
+        if ($Path) { $ForAll[$Path.ToLowerInvariant()] = $Path }
+    }
+    foreach ($Sid in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match '^S-1-5-21-[\d-]+$' })) {
+        $Who = try { ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value } catch { $Sid }
+        foreach ($Sub in @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS\$Sid\Printers\Connections" -ErrorAction SilentlyContinue)) {
+            $Path = ConvertFrom-ConnectionKey $Sub.PSChildName
+            if (-not $Path -or $ForAll.ContainsKey($Path.ToLowerInvariant())) { continue }
+            $K = $Path.ToLowerInvariant()
+            if (-not $Owners[$K]) { $Owners[$K] = @{ Path = $Path; Who = @() } }
+            $Owners[$K].Who += $Who
+        }
+    }
+    $Me = try { [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { '' }
+    $Listed = @{}
+    $List = @(foreach ($P in $Printers) {
+        $Listed["$($P.Name)".ToLowerInvariant()] = $true
+        $K = "$($P.Name)".ToLowerInvariant()
+        $For = if ("$($P.Name)" -notmatch '^\\\\' -or $ForAll.ContainsKey($K)) { @() } elseif ($Owners[$K]) { @($Owners[$K].Who) } elseif ($Me) { @($Me) } else { @() }
+        $Port = "$($P.PortName)"
+        $Via = if ("$($P.Name)" -match '^\\\\') { 'Print server' }
+            elseif ($Port -match '^USB\d+') { 'USB' }
+            elseif ($Port -match '^WSD') { 'Network (found by Windows)' }
+            elseif ($Port -match '^(IP_)?\d{1,3}(\.\d{1,3}){3}' -or $Port -match '^(IP_|TCP)') { 'Network' }
+            elseif ($Port -match '^(PORTPROMPT:|FILE:|nul:?|SHRFAX:|XPS|PDF|Microsoft\.Office\.OneNote|.*OneNote)' -or "$($P.Name)" -match 'PDF|XPS|OneNote|Fax') { 'Saves a file' }
+            elseif ($Port -match '^(LPT|COM)\d') { "Cable ($($Port.TrimEnd(':')))" }
+            elseif ($Port -match '^BTH|Bluetooth') { 'Bluetooth' }
+            else { '' }
+        $State = if ($P.WorkOffline) { 'Set to work offline' } else { switch ([int]$P.PrinterStatus) { 3 { 'Ready' } 4 { 'Printing' } 5 { 'Warming up' } 6 { 'Stopped' } 7 { 'Offline' } default { 'Ready' } } }
+        [PSCustomObject]@{ Name = "$($P.Name)"; State = $State; Waiting = [int]$Waiting["$($P.Name)"]; Via = $Via; Driver = "$($P.DriverName)"; Port = $Port; Default = [bool]$P.Default
+            Shared = $(if ($P.Shared) { "$($P.ShareName)" } else { '' }); Location = "$($P.Location)".Trim(); For = $For }
+    })
+    foreach ($O in @($Owners.Values | Where-Object { -not $Listed.ContainsKey($_.Path.ToLowerInvariant()) } | Sort-Object { $_.Path })) {
+        $List += [PSCustomObject]@{ Name = $O.Path; State = 'Another account''s'; Waiting = 0; Via = 'Print server'; Driver = ''; Port = ''; Default = $false; Shared = ''; Location = ''; For = @($O.Who) }
+    }
+    function Format-PrinterFor($P) { if (-not @($P.For).Count) { 'Everyone' } else { (@($P.For) | ForEach-Object { ($_ -split '\\')[-1] }) -join ', ' } }
+    $Grid = @{ Noun = 'printers'; Sort = @{ Key = 'Name' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Printer'; Star = 1.6; Min = 160 }
+            @{ Key = 'State'; Title = 'Status'; Width = 116 }
+            @{ Key = 'Waiting'; Title = 'Waiting'; Kind = 'Number'; Width = 76; Down = $true; Tip = 'Sort by the documents waiting to print, most first' }
+            @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 104 }
+            @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 100 }
+            @{ Key = 'Driver'; Title = 'Driver'; Star = 1.2; Min = 90 })
+        Rows = @(foreach ($P in $List) {
+            $Row = @{ _Key = $P.Name; Name = $P.Name; State = $P.State; Waiting = $P.Waiting; Via = $P.Via; Driver = $P.Driver; For = (Format-PrinterFor $P); _NotNew = $true
+                _Tip = (@($P.Name, "For: $(if (@($P.For).Count) { (@($P.For) -join ', ') + ' (added by the account: other accounts do not have it)' } else { 'every account on this computer' })", $(if ($P.Port) { "Port: $($P.Port)" } else { 'Added by another account: Windows shows its state only to that account.' }), $(if ($P.Location) { "Location: $($P.Location)" }), $(if ($P.Shared) { "Shared as: $($P.Shared)" }), $(if ($P.Waiting) { "$($P.Waiting) document$(if ($P.Waiting -ne 1) { 's' }) waiting" })) | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($P.Default) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = 'The printer apps use unless another is picked.' } }
+                if ($P.State -in 'Offline', 'Set to work offline') { @{ Text = 'Offline'; Level = 'Warning'; Tip = $(if ($P.State -eq 'Offline') { 'Windows cannot reach it: check that it is on and connected (cable, Wi-Fi or network).' } else { 'Set to work offline, so documents wait instead of printing: open it in Settings > Bluetooth & devices > Printers & scanners and turn that off.' }) } }
+                if ($P.State -eq 'Stopped') { @{ Text = 'Stopped'; Level = 'Problem'; Tip = 'Paused or stopped: open its queue (Settings > Bluetooth & devices > Printers & scanners > Open print queue) and resume it.' } }
+            )
+            $Row
+        }) }
+    $Table = (@("Printer`tStatus`tWaiting`tConnection`tFor`tDriver`tPort`tDefault`tShared as`tLocation") + @($List | ForEach-Object { "$($_.Name)`t$($_.State)`t$($_.Waiting)`t$($_.Via)`t$(Format-PrinterFor $_)`t$($_.Driver)`t$($_.Port)`t$(if ($_.Default) { 'Yes' })`t$($_.Shared)`t$($_.Location)" })) -join "`r`n"
+    $Others = $List.Count - $Printers.Count
+    Add-Item 'Printers' "$($Printers.Count)$(if ($Default) { ", default: $($Default.Name)" })$(if ($Others) { "; $Others more for other accounts" })" $Level ($Detail -join ' ') -Fields $Fields -Table $Table -Grid $Grid
 }
 
 # ---------------------------------------------------------------------------
@@ -8009,6 +8931,11 @@ Invoke-Check 'Network adapters' {
         Private             = @('Private', 'other devices on the network can find this computer, and file and printer sharing can be on: right for home and trusted networks')
         DomainAuthenticated = @('Domain', 'the organization''s network, recognized by its domain: its IT sets what is allowed')
     }
+    # Virtual adapters with no way out (Hyper-V's vEthernet (Default Switch), VirtualBox's and VMware's host-only
+    # adapters) get no row of their own: they are in All network adapters. One with a gateway carries this computer's
+    # traffic (a Hyper-V external switch), so it keeps its row; so do VPNs.
+    $Own = @($Up | Where-Object { -not ($_.NetAdapter.InterfaceDescription -match '(?i)Hyper-V|VirtualBox|VMware|Virtual|Loopback' -and -not $_.IPv4DefaultGateway) })
+    if ($Own) { $Up = $Own }
     foreach ($C in $Up) {
         $Ip = @($C.IPv4Address | ForEach-Object IPAddress) -join ', '
         $Net = $Kinds[[int]$C.InterfaceIndex]
@@ -8048,9 +8975,48 @@ Invoke-Check 'Network adapters' {
         $Probe = if ($Wired) { @{ Adapter = $C.InterfaceAlias } } else { $null }
         Add-Item $C.InterfaceAlias "$($C.NetAdapter.InterfaceDescription), $($C.NetAdapter.LinkSpeed)$(if ($Kind) { ", $($Kind[0]) network" })" $Level $Hint -Fields $Facts -Probe $Probe
     }
-    # Adapters that are not connected right now, for their MAC address (asked for by IT, or to allow a computer on a network).
-    foreach ($A in @(Get-NetAdapter -Physical | Where-Object { $_.Status -ne 'Up' -and $_.MacAddress } | Sort-Object Name)) {
-        Add-Item $A.Name "$($A.InterfaceDescription), not connected" 'Info' '' -Fields @((New-Field 'MAC address' $A.MacAddress))
+    # Every adapter as a table (see New-DetailGrid), connected or not, for its MAC address (asked for by IT, or to allow
+    # a computer on a network), its speed and its address. Virtual adapters that are not connected (VPNs not in use,
+    # virtual machines' switches) are kept out of sight until asked for.
+    $All = @(Get-NetAdapter -ErrorAction SilentlyContinue)
+    if ($All) {
+        $Ipv4 = @{}
+        foreach ($A in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) { $Ipv4[[int]$A.InterfaceIndex] = @($Ipv4[[int]$A.InterfaceIndex]) + "$($A.IPAddress)" | Where-Object { $_ } }
+        $AdapterList = @(foreach ($A in $All) {
+            $Desc = "$($A.InterfaceDescription)"
+            $Kind = switch -Regex ("$($A.PhysicalMediaType)") {
+                '802\.3' { 'Ethernet'; break } '802\.11' { 'Wi-Fi'; break } '(?i)bluetooth' { 'Bluetooth'; break } '(?i)wireless wan|mobile' { 'Cellular'; break }
+                default { if ($Desc -match '(?i)VPN|TAP-|WireGuard|Wintun|Tunnel|AnyConnect|GlobalProtect|Fortinet|Zscaler|Pulse|OpenVPN') { 'VPN' } elseif ($Desc -match '(?i)Hyper-V|VirtualBox|VMware|Virtual|Loopback') { 'Virtual' } else { '' } } }
+            $Up = "$($A.Status)" -eq 'Up'
+            $State = switch ("$($A.Status)") { 'Up' { 'Connected' } 'Disabled' { 'Turned off' } 'Disconnected' { 'Not connected' } 'Not Present' { 'Not present' } default { "$($A.Status)" } }
+            [pscustomobject]@{ Name = "$($A.Name)"; Desc = $Desc; Kind = $Kind; State = $State; Up = $Up
+                Speed = $(if ($Up -and $A.Speed -gt 0) { [double]$A.Speed } else { $null }); SpeedText = $(if ($Up) { "$($A.LinkSpeed)" } else { '' })
+                Ip = (@($Ipv4[[int]$A.ifIndex] | Where-Object { $_ -notmatch '^169\.254\.' -or $Up }) -join ', '); Mac = "$($A.MacAddress)"
+                Hardware = [bool]$A.HardwareInterface }
+        })
+        $AdapterGrid = @{ Noun = 'adapters'; Filter = $true; Sort = @{ Key = 'State' }
+            Extra = @{ Text = 'virtual adapters not connected'; Tip = 'Adapters made by software that are not connected now: VPNs not in use, and virtual machines'' network switches.' }
+            Columns = @(
+                @{ Key = 'Name'; Title = 'Adapter'; Star = 1.0; Min = 120 }
+                @{ Key = 'Desc'; Title = 'Hardware'; Star = 1.4; Min = 100 }
+                @{ Key = 'Kind'; Title = 'Kind'; Width = 76 }
+                @{ Key = 'State'; Title = 'Status'; Width = 100 }
+                @{ Key = 'Speed'; Title = 'Speed'; Kind = 'Number'; Width = 84; Down = $true; Tip = 'Sort by the speed of the connection, fastest first' }
+                @{ Key = 'Ip'; Title = 'IPv4'; Hint = 'address'; Width = 108 }
+                @{ Key = 'Mac'; Title = 'MAC address'; Hint = 'MAC'; Width = 132 })
+            Rows = @(foreach ($A in $AdapterList) {
+                $Row = @{ _Key = $A.Name; Name = $A.Name; Desc = $A.Desc; Kind = $A.Kind; State = $A.State; Ip = $A.Ip; Mac = $A.Mac; _NotNew = $true
+                    _Extra = -not $A.Hardware -and -not $A.Up; _Dim = -not $A.Up
+                    _Tip = (@($A.Name, $A.Desc, $(if ($A.SpeedText) { "Speed: $($A.SpeedText)" }), $(if ($A.Mac) { "MAC address: $($A.Mac)" })) | Where-Object { $_ }) -join "`n" }
+                if ($null -ne $A.Speed) { $Row.Speed = $A.Speed; $Row._Text = @{ Speed = $A.SpeedText } }
+                $Row._Badge = @(
+                    if ($A.State -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Settings > Network and internet > Advanced network settings: turn it on there to use it.' } }
+                )
+                $Row
+            }) }
+        $UpCount = @($AdapterList | Where-Object Up).Count
+        $AdapterTable = (@("Adapter`tHardware`tKind`tStatus`tSpeed`tIPv4`tMAC address") + @($AdapterList | ForEach-Object { "$($_.Name)`t$($_.Desc)`t$($_.Kind)`t$($_.State)`t$($_.SpeedText)`t$($_.Ip)`t$($_.Mac)" })) -join "`r`n"
+        Add-Item 'All network adapters' "$($AdapterList.Count) adapters, $UpCount connected" 'Info' 'Every network adapter, with its MAC address (IT may ask for it, to let the computer on a network). Click a heading to sort by it; right-click to copy a value, a row or a column.' @($AdapterList | ForEach-Object { New-Field $_.Name "$($_.Desc), $($_.State.ToLowerInvariant())$(if ($_.Mac) { ", $($_.Mac)" })" }) -Table $AdapterTable -Grid $AdapterGrid
     }
 }
 # Wi-Fi quality: signal, band, standard and speed from "netsh wlan show interfaces". Its labels are translated, so the
@@ -8357,29 +9323,30 @@ Invoke-Check 'Connections' {
     $In = @($Rows | Where-Object Direction -eq 'In')
     $Out = @($Rows | Where-Object Direction -eq 'Out')
     $Summary = "$($In.Count) incoming, $($Out.Count) outgoing, with $(@($Rows | Select-Object -ExpandProperty Address -Unique).Count) addresses"
-    Add-Item 'Connections now' $Summary 'Info' 'Updated every few seconds while this window is open. Open programs keep connections to their servers: that is normal. Right-click for all of them as a table.' -Table (Format-ConnectionTable $Rows)
-
-    # Incoming: someone else's computer connected to this one. From the internet that deserves a look.
-    foreach ($G in @($In | Group-Object Program | Sort-Object Count -Descending)) {
-        $Public = @($G.Group | Where-Object { -not $_.Private })
-        $Level = if ($Public) { 'Note' } else { 'Info' }
-        $Detail = if ($Public) { 'A computer on the internet is connected to this one: make sure you know this program (remote access tools let someone control the computer).' } else { '' }
-        Add-Item "In: $($G.Name)" "$($G.Count) incoming connection$(if ($G.Count -ne 1) { 's' })" $Level $Detail -Fields @($G.Group | Sort-Object $NamedFirst, Host, Address | ForEach-Object { New-ConnectionField $_ " to local port $($_.LocalPort)" }) -Table (Format-ConnectionTable $G.Group) -Tip (Get-ProgramFiles ($G.Group | ForEach-Object Id))
-    }
-    # Outgoing, by program: where it connects to.
-    foreach ($G in @($Out | Group-Object Program | Sort-Object Count -Descending)) {
-        Add-Item "Out: $($G.Name)" "$($G.Count) outgoing connection$(if ($G.Count -ne 1) { 's' })" 'Info' '' -Fields @($G.Group | Sort-Object $NamedFirst, Host, Address | ForEach-Object { New-ConnectionField $_ }) -Table (Format-ConnectionTable $G.Group) -Tip (Get-ProgramFiles ($G.Group | ForEach-Object Id))
-    }
-    # Programs waiting for connections from other computers (not only from this one).
-    $Listening = @($All | Where-Object { "$($_.State)" -eq 'Listen' -and "$($_.LocalAddress)" -notmatch '^(127\.|::1$)' })
-    $ByProgram = @($Listening | Group-Object { Get-ProgramName $_.OwningProcess } | Sort-Object Name | ForEach-Object {
-        New-Field $_.Name (@($_.Group | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) -join ', ') (Get-ProgramFiles ($_.Group | ForEach-Object { [int]$_.OwningProcess }))
-    })
-    $AllPorts = @($Listening | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique)
-    if ($ByProgram) {
-        Add-Item 'Listening' "$($AllPorts.Count) TCP ports, $($ByProgram.Count) programs" 'Info' 'Other computers can connect to these ports, as far as Windows Firewall lets them. Most belong to Windows itself.' -Fields $ByProgram
-    }
-
+    # Every connection as a table that sorts (see New-DetailGrid); it updates in place while the window is open. An
+    # incoming one from the internet deserves a look: someone else's computer connected to this one.
+    $Files = @{}
+    foreach ($Id in @($Rows | ForEach-Object Id | Sort-Object -Unique)) { $Files[$Id] = Get-ProgramFiles $Id }
+    $Public = @($In | Where-Object { -not $_.Private })
+    $Grid = @{
+        Noun = 'connections'; Filter = $true
+        Columns = @(
+            @{ Key = 'Program'; Title = 'Program'; Star = 1.0; Min = 110 }
+            @{ Key = 'Direction'; Title = 'In/Out'; Width = 78; Tip = 'Sort by direction: In is another computer that connected to this one' }
+            @{ Key = 'Host'; Title = 'Host name'; Star = 1.9; Min = 120 }
+            @{ Key = 'Address'; Title = 'Address'; Star = 1.2; Min = 108 }
+            @{ Key = 'Port'; Title = 'Port'; Kind = 'Number'; Plain = $true; Width = 64 }
+            @{ Key = 'LocalPort'; Title = 'Local port'; Kind = 'Number'; Plain = $true; Width = 92 })
+        Rows = @(foreach ($R in $Rows) {
+            $Row = @{ Program = $R.Program; Direction = $R.Direction; Host = "$($R.Host)"; Address = $R.Address; Port = $R.Port; LocalPort = $R.LocalPort
+                _Tip = (@($(if ($Files[$R.Id]) { $Files[$R.Id] } else { $R.Program }), "Process ID $($R.Id)") -join "`n") }
+            if ($R.Direction -eq 'In' -and -not $R.Private) { $Row._Badge = @{ Text = 'From the internet'; Level = 'Warning'; Tip = 'A computer on the internet is connected to this one: make sure you know this program (remote access tools let someone control the computer).' } }
+            $Row
+        }) }
+    $Fields = @($Rows | Sort-Object Direction, Program, $NamedFirst, Host, Address | ForEach-Object { New-ConnectionField $_ $(if ($_.Direction -eq 'In') { " to local port $($_.LocalPort), $($_.Program), incoming" } else { ", $($_.Program)" }) })
+    $Detail = 'Updated every few seconds while this window is open. Open programs keep connections to their servers: that is normal. Click a heading to sort by it; right-click to copy them as a table.'
+    if ($Public) { $Detail = "A computer on the internet is connected to this one ($(($Public | ForEach-Object Program | Select-Object -Unique) -join ', ')): make sure you know this program (remote access tools let someone control the computer). $Detail" }
+    Add-Item 'Connections now' $Summary $(if ($Public) { 'Note' } else { 'Info' }) $Detail $Fields -Table (Format-ConnectionTable $Rows) -Grid $Grid
 }
 # Network ports: each connection a program opens takes a port from a range Windows sets aside (usually 16,384 for TCP
 # and as many for UDP). When one program takes them all, new connections fail until it lets go, which feels like the
@@ -8407,12 +9374,26 @@ Invoke-Check 'Network ports' {
         $H = $Held[$K]
         New-Field $Name ("{0:N0} TCP, {1:N0} UDP{2}" -f $H.Tcp, $H.Udp, $(if ($K -ne 0 -and $H.Waiting) { " ($($H.Waiting) closing)" })) $(if ($P) { Get-ProcessPath $P })
     })
+    # Programs waiting for connections from other computers (not only from this one): the ports others can reach.
+    $Listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { "$($_.LocalAddress)" -notmatch '^(127\.|::1$)' })
+    $ListenPorts = @($Listening | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique)
+    $Listeners = @($Listening | Group-Object { [int]$_.OwningProcess } | ForEach-Object {
+        $K = [int]$_.Name; $P = Get-Process -Id $K -ErrorAction SilentlyContinue
+        $Name = if ($K -eq 4) { 'System' } elseif ($P) { $P.ProcessName } else { "process $K" }
+        if ($Name -eq 'svchost' -and $Services[$K]) { $Name = "svchost ($(@($Services[$K] | Select-Object -First 3) -join ', '))" }
+        [PSCustomObject]@{ Name = $Name; Ports = @($_.Group | ForEach-Object { [int]$_.LocalPort }); Path = $(if ($P) { Get-ProcessPath $P }) }
+    } | Group-Object Name | Sort-Object Name)
+    $Fields += @(foreach ($L in $Listeners) {
+        $Ports = @($L.Group | ForEach-Object { $_.Ports } | Sort-Object -Unique)
+        New-Field $L.Name "open to other computers on port$(if ($Ports.Count -gt 1) { 's' }) $($Ports -join ', ')" ((@($L.Group | ForEach-Object Path | Where-Object { $_ } | Select-Object -Unique)) -join "`n")
+    })
     $Task = Get-ScheduledTask -TaskName 'Windows Fix-Up port watch' -ErrorAction SilentlyContinue
     $Fields += New-Field 'Watch' $(if ($Task) { 'On: when Windows runs out of ports, it records who held them, and the timeline shows it' } else { 'Off' })
-    $Value = '{0:N0} of {1:N0} TCP ports ({2:0}%), {3:N0} of {4:N0} UDP ({5:0}%)' -f $Tcp.Count, $TcpSize, ($TcpShare * 100), $Udp.Count, $UdpSize, ($UdpShare * 100)
+    $Value = '{0:N0} of {1:N0} TCP ports in use ({2:0}%), {3:N0} of {4:N0} UDP ({5:0}%); {6:N0} open to other computers' -f $Tcp.Count, $TcpSize, ($TcpShare * 100), $Udp.Count, $UdpSize, ($UdpShare * 100), $ListenPorts.Count
     $Level = if ($Share -ge 0.5) { 'Warning' } elseif ($Share -ge 0.25) { 'Note' } else { 'OK' }
     $Detail = if ($Share -ge 0.25) { "A program is holding many ports: when they run out, new connections fail. The first program below holds the most; closing or restarting it lets them go." } else { 'Plenty are free. If the timeline shows Windows ran out of ports, the watch records which program held them next time it happens.' }
-    Add-Item 'Network ports in use' $Value $Level $Detail -Fields $Fields -Action @{ Kind = $(if ($Task) { 'WatchOff' } else { 'WatchOn' }) }
+    if ($Listeners) { $Detail = "$Detail Programs marked ""open to other computers"" wait for connections from other computers, as far as Windows Firewall lets them; most belong to Windows itself." }
+    Add-Item 'Network ports' $Value $Level $Detail -Fields $Fields -Action @{ Kind = $(if ($Task) { 'WatchOff' } else { 'WatchOn' }) }
 }
 
 
@@ -8504,7 +9485,7 @@ Invoke-Check 'Failed sign-ins (7 days)' {
         [PSCustomObject]@{
             Account = if ($Domain -and $Domain -ne '-') { "$Domain\$User" } else { $User }; Time = $E.TimeCreated; From = $From
             Reason = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" })
-            Type = $(if ($Browsers.ContainsKey(("$($P[18].Value)" -replace '^.*\\', '').ToLower())) { "$($Browsers[("$($P[18].Value)" -replace '^.*\\', '').ToLower()]) asking for the Windows password (to show a saved password)" } else { $Types[[int]$P[10].Value] })
+            Type = $(if ($Browsers.ContainsKey(("$($P[18].Value)" -replace '^.*\\', '').ToLower())) { "$($Browsers[("$($P[18].Value)" -replace '^.*\\', '').ToLower()]) asking for the Windows password" } else { $Types[[int]$P[10].Value] })
         }
     })
     $Locked = @($Ev | Where-Object Id -eq 4740 | ForEach-Object { "$($_.Properties[0].Value)" } | Select-Object -Unique)
@@ -8523,26 +9504,42 @@ Invoke-Check 'Failed sign-ins (7 days)' {
     $Most = if ($Groups) { $Groups[0].Count } else { 0 }
     $Remote = @($Fails | Where-Object { $_.From -or $_.Type -eq 'Remote Desktop' }).Count
     $Table = (@("Time`tAccount`tReason`tHow`tFrom") + @($Fails | Sort-Object Time -Descending | ForEach-Object { "$($_.Time.ToString('yyyy-MM-dd HH:mm:ss'))`t$($_.Account)`t$($_.Reason)`t$($_.Type)`t$($_.From)" })) -join "`n"
-    # As a table: each account, how many times, the last time, why, how and from where; locked-out accounts marked.
+    # As a table: each account, how many times, the last time, why, how and from where, with a mark for each thing to
+    # know: locked out, a name that does not exist, tried from another computer, many attempts, a browser asking.
     $LockedBy = { param($Account) $Short = "$Account" -replace '^.*\\', ''; @($Locked | Where-Object { $_ -ieq $Short -or $_ -ieq "$Account" }).Count -gt 0 }
+    $LockedMark = @{ Text = 'Locked out'; Pill = 'locked out'; Level = 'Warning'; Tip = 'Windows blocked this account for a while after too many wrong passwords in a row.' }
     $Rows = @(foreach ($G in $Groups) {
-        $Last = ($G.Group | Sort-Object Time -Descending)[0].Time
+        $Sorted = @($G.Group | Sort-Object Time -Descending)
+        $Last = $Sorted[0].Time; $First = $Sorted[-1].Time
         $Account = if ($G.Name) { $G.Name } else { '(no name)' }
+        $Elsewhere = @($G.Group | Where-Object { $_.From -or $_.Type -eq 'Remote Desktop' })
+        $Places = @($G.Group | Where-Object From | Group-Object From | Sort-Object Count -Descending); $Places = @($Places | ForEach-Object { if ($Places.Count -gt 1) { "$($_.Name) x$($_.Count)" } else { $_.Name } })
+        $Asked = @($G.Group | Where-Object { "$($_.Type)" -like '*asking for the Windows password*' })
+        $Nobody = @($G.Group | Where-Object Reason -eq 'no such account')
+        $How = @($G.Group | Where-Object Type | Group-Object Type | Sort-Object Count -Descending | ForEach-Object { if ($G.Count -gt 1) { "$($_.Name) x$($_.Count)" } else { $_.Name } }) -join ', '
         @{ Account = $Account; Attempts = $G.Count; Last = $Last.ToString('yyyy-MM-dd HH:mm')
            Reason = (@($G.Group | Group-Object Reason | Sort-Object Count -Descending | ForEach-Object Name) -join ', ')
-           How = (@($G.Group | Where-Object Type | Group-Object Type | Sort-Object Count -Descending | ForEach-Object Name) -join ', ')
-           From = (@($G.Group | Where-Object From | Group-Object From | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
-           _Badge = $(if (& $LockedBy $G.Name) { @{ Text = 'Locked out'; Level = 'Warning'; Tip = 'Locked out after too many wrong passwords' } }) }
+           How = $How; From = ($Places -join ', ')
+           _Tip = (@($(if ($G.Count -gt 1) { "First: $($First.ToString('g')), last: $($Last.ToString('g'))" } else { "At $($Last.ToString('g'))" }),
+                     $(if ($How) { "How: $How" }),
+                     $(if ($Elsewhere) { "$($Elsewhere.Count) from another computer or Remote Desktop$(if ($Places) { ": $($Places -join ', ')" })" }),
+                     $(if ($Asked) { "$($Asked.Count) by a browser asking for the Windows password, not a sign-in to Windows" })) | Where-Object { $_ }) -join "`n"
+           _Badge = @(
+               $(if (& $LockedBy $G.Name) { $LockedMark })
+               $(if ($Nobody) { @{ Text = 'Unknown name'; Pill = 'name that does not exist|names that do not exist'; Level = 'Warning'; Tip = 'No account has this name here. Tries with made-up names (admin, test, user) are what password-guessing tools do.' } })
+               $(if ($G.Count -ge 20) { @{ Text = 'Many'; Pill = 'with many attempts'; Level = 'Warning'; Tip = "$($G.Count) times in 7 days: someone or something guessing, or an old password saved in a mapped drive, an app or a phone that keeps trying." } })
+               $(if ($Elsewhere) { @{ Text = 'Remote'; Pill = 'from another computer|from other computers'; Level = 'Info'; Tip = "Tried over the network or Remote Desktop$(if ($Places) { ", from $($Places -join ', ')" }). If that was not you or your IT, make sure Remote Desktop and shared folders are not open to the internet." } })
+               $(if ($Asked) { @{ Text = 'Browser'; Pill = 'asked by a browser'; Level = 'Info'; Tip = 'A browser asked for the Windows password before showing or filling a saved password or card. Not someone signing in to Windows.' } })
+           ) | Where-Object { $_ } }
     })
-    foreach ($L in $Locked) { if (-not @($Groups | Where-Object { ("$($_.Name)" -replace '^.*\\', '') -ieq $L -or "$($_.Name)" -ieq $L }).Count) { $Rows += @{ Account = $L; Reason = 'too many wrong passwords'; _Badge = @{ Text = 'Locked out'; Level = 'Warning' } } } }
-    $Grid = @{ Noun = 'accounts'; Sort = @{ Key = 'Attempts'; Down = $true }
+    foreach ($L in $Locked) { if (-not @($Groups | Where-Object { ("$($_.Name)" -replace '^.*\\', '') -ieq $L -or "$($_.Name)" -ieq $L }).Count) { $Rows += @{ Account = $L; Reason = 'too many wrong passwords'; _Tip = 'Locked out in the last 7 days; its failed sign-ins are older or were not logged.'; _Badge = $LockedMark } } }
+    $Grid = @{ Noun = 'accounts'; Filter = $true; Sort = @{ Key = 'Attempts'; Down = $true }
         Columns = @(
-            @{ Key = 'Account'; Title = 'Account'; Star = 1.7 }
-            @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 96; Down = $true; Tip = 'Sort by how many times, most first' }
-            @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 150; Down = $true; Tip = 'Sort by the last attempt, newest first' }
-            @{ Key = 'Reason'; Title = 'Why'; Star = 1.2 }
-            @{ Key = 'How'; Title = 'How'; Star = 1.2 }
-            @{ Key = 'From'; Title = 'From'; Star = 1.0 })
+            @{ Key = 'Account'; Title = 'Account'; Star = 1.5; Min = 110 }
+            @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 82; Down = $true; Tip = 'Sort by how many times, most first' }
+            @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 128; Down = $true; Tip = 'Sort by the last attempt, newest first' }
+            @{ Key = 'Reason'; Title = 'Why'; Star = 1.0; Min = 110 }
+            @{ Key = 'From'; Title = 'From'; Star = 1.0; Min = 96 })
         Rows = $Rows }
     $Value = "$($Fails.Count) failed sign-in$(if ($Fails.Count -ne 1) { 's' })$(if ($Locked) { ", $($Locked.Count) account(s) locked out" })"
     if ($Most -ge 20 -or $Unknown -ge 5 -or $Locked) {
@@ -8762,92 +9759,62 @@ Invoke-Check 'Remote Desktop' {
         Add-Item 'Remote Desktop' "On$Set" 'Note' 'The accounts below can connect to this computer with Remote Desktop. That is fine when it is used on purpose; it should never be reachable from the internet directly (only through a VPN). If nobody needs it, turn it off in Settings > System > Remote Desktop.' $Fields
     }
 }
-# Scheduled tasks that look like adware or malware coming back: hidden or encoded PowerShell, script hosts running
-# scripts from outside Windows and Program Files, a DLL run from a user folder, or an unsigned program in a user or
-# temporary folder. Signed programs in user folders (OneDrive, Teams, many updaters) are normal and left out. Tasks
-# whose program no longer exists are leftovers of uninstalled programs: harmless, but listed.
-Invoke-Check 'Scheduled tasks' {
-    $Safe = '^(?i)(' + ((@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\\'
-    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\|^[a-z]:\\ProgramData\\[^\\]+\.(exe|dll|vbs|js|ps1|bat|cmd)$'
-    $Signed = @{}
-    $Odd = New-Object System.Collections.Generic.List[object]; $Missing = New-Object System.Collections.Generic.List[object]
-    $All = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Disabled' })
-    foreach ($T in $All) {
-        foreach ($A in @($T.Actions | Where-Object { $_.Execute })) {
-            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Execute)".Trim().Trim('"'))
-            $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
-            $File = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
-            # The script or DLL it runs, when it is a file.
-            $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
-            $Why = ''
-            if ($File -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
-            elseif ($File -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
-            elseif ($File -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $File" }
-            elseif ($File -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
-            elseif ($File -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
-            elseif ($Exe -match '^[a-zA-Z]:\\' -and $Exe -match $UserPlace -and (Test-Path -LiteralPath $Exe)) {
-                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -FilePath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
-                if (-not $Signed[$Exe]) { $Why = 'runs an unsigned program from a user or temporary folder' }
-            }
-            $Name = "$($T.TaskPath)$($T.TaskName)"
-            $Command = "$Exe $Arguments".Trim(); if ($Command.Length -gt 180) { $Command = $Command.Substring(0, 180) + '...' }
-            if ($Why) { $Odd.Add((New-Field $Name "$Why`: $Command")) }
-            elseif ($T.TaskPath -notlike '\Microsoft\*' -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Missing.Add((New-Field $Name "program missing: $Exe")) }
-        }
+Start-Section 'Browsers'
+# Browser extensions of every account signed in now (and the signed-in user), in each profile of Edge, Chrome, Brave
+# and Firefox, as one table (see New-DetailGrid): on or off, where each came from, when it was added, and marks for the
+# ones not from the browser's store, forced by a policy, or allowed to read and change every site. Adware and "search
+# helpers" usually arrive as an extension that another program added, not from the browser's store, or one loaded from
+# a folder (developer mode). Chromium browsers keep each extension's record (with its manifest) in a profile's Secure
+# Preferences; Firefox in extensions.json. Built-in parts of the browser are left out. Another account's folder needs
+# administrator rights; without them only the signed-in user's are read.
+Invoke-Check 'Browser extensions' {
+    $Homes = [ordered]@{}
+    if ($UserProfile) { $Homes[$UserProfile.ToLowerInvariant()] = @{ Dir = $UserProfile; Who = $(if ($UserSid) { try { (([Security.Principal.SecurityIdentifier]$UserSid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { Split-Path $UserProfile -Leaf } } else { Split-Path $UserProfile -Leaf }) } }
+    foreach ($Sid in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' })) {
+        $Dir = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" -ErrorAction SilentlyContinue).ProfileImagePath)")
+        if (-not $Dir -or $Homes.Contains($Dir.ToLowerInvariant()) -or -not (Test-Path -LiteralPath $Dir)) { continue }
+        $Homes[$Dir.ToLowerInvariant()] = @{ Dir = $Dir; Who = $(try { (([Security.Principal.SecurityIdentifier]$Sid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { Split-Path $Dir -Leaf }) }
     }
-    $Fields = [object[]]$Odd.ToArray() + [object[]]@($Missing.ToArray() | Select-Object -First 10)
-    if ($Odd.Count) {
-        $Managed = (Get-Management).Managed
-        Add-Item 'Scheduled tasks' "$($Odd.Count) look suspicious (of $($All.Count))" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like these to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields
-    } elseif ($Missing.Count) {
-        Add-Item 'Scheduled tasks' "None look suspicious; $($Missing.Count) left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields
-    } else { Add-Item 'Scheduled tasks' "None look suspicious (of $($All.Count))" 'OK' }
+    $Found = @(foreach ($H in $Homes.Values) { Get-BrowserExtensionList $H.Dir $H.Who })
+    if (-not $Found.Count) { Add-Item 'Browser extensions' 'None' 'OK'; return }
+    $List = @($Found | Sort-Object @{ Expression = { -not $_.On } }, Browser, Name)
+    $ManyProfiles = [bool]@($Found | Group-Object { "$($_.Account)|$($_.Browser)" } | Where-Object { @($_.Group | ForEach-Object Profile | Select-Object -Unique).Count -gt 1 }).Count
+    $ManyAccounts = @($Found | ForEach-Object Account | Select-Object -Unique).Count -gt 1
+    $Managed = (Get-Management).Managed
+    $Fields = @(foreach ($E in $List) {
+        New-Field "$($E.Name) ($($E.Browser)$(if ($ManyProfiles) { ", $($E.Profile)" })$(if ($ManyAccounts) { ", $($E.Account)" }))" "$(if ($E.On) { 'On' } else { 'Off' }), $($E.Source)$(if ($E.Added) { ", added $($E.Added.ToString('d'))" })$(if ($E.Version) { ", version $($E.Version)" })" "ID: $($E.Id)"
+    })
+    $Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.0; Min = 150 }, @{ Key = 'Browser'; Title = 'Browser'; Width = 74 })
+    if ($ManyProfiles) { $Columns += @{ Key = 'Profile'; Title = 'Profile'; Width = 100 } }
+    if ($ManyAccounts) { $Columns += @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 } }
+    $Columns += @(
+        @{ Key = 'Source'; Title = 'Came from'; Star = 1.2; Min = 100 }
+        @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 96; Down = $true; Tip = 'Sort by when it was added, newest first' })
+    $Grid = @{ Noun = 'extensions'; New = 'Added'; Filter = $true; Columns = $Columns; Sort = @{ Key = 'Name' }
+        Rows = @(foreach ($E in $List) {
+            @{ Name = $E.Name; Browser = $E.Browser; Profile = $E.Profile; For = $E.Account; Source = $E.Source; Added = $(if ($E.Added) { $E.Added.ToString('yyyy-MM-dd') } else { '' }); Version = $E.Version
+               _Dim = -not $E.On; _Tip = (@($E.Name, "$($E.Browser), profile $($E.Profile)$(if ($E.Account) { ", account $($E.Account)" })", $(if ($E.Version) { "Version $($E.Version)" }), $(if (-not $E.On) { 'Turned off in the browser' }), "ID: $($E.Id)") | Where-Object { $_ }) -join "`n"
+               _Badge = @(
+                   if (-not $E.On) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in the browser: it does nothing until turned on again. Remove it if it is not needed.' } }
+                   if ($E.On -and $E.Flag) { @{ Text = 'Not from the store'; Pill = 'not from the store'; Level = 'Warning'; Tip = $(switch ($E.Flag) { 'Folder' { 'Loaded from a folder (developer mode)' } 'Unsigned' { 'Not signed by Mozilla' } default { 'Added by another program, not from the browser''s store' } }) } }
+                   if ($E.Forced) { @{ Text = 'Forced'; Pill = 'forced by policy'; Level = $(if ($Managed) { 'Info' } else { 'Warning' }); Tip = "Installed by a policy, so it cannot be removed in the browser.$(if ($Managed) { ' This computer is managed by an organization, which usually sets this.' } else { ' On a home computer that is often a program that hijacks the browser: see Browser policies.' })" } }
+                   if ($E.On -and $E.AllSites) { @{ Text = 'All sites'; Pill = 'can read every site'; Level = 'Info'; Tip = 'It may read and change every page you open, passwords and forms included. Fine for one you trust (a password manager, an ad blocker); remove one you do not know.' } }
+               ) }
+        }) }
+    $On = @($List | Where-Object On)
+    $Value = "$($On.Count) on$(if ($List.Count -gt $On.Count) { ", $($List.Count - $On.Count) off" })$(if ($ManyAccounts) { " for $(@($Found | ForEach-Object Account | Select-Object -Unique).Count) accounts" })"
+    $Odd = @($On | Where-Object Flag)
+    if ($Odd) {
+        Add-Item 'Browser extensions' "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields -Grid $Grid
+    } elseif ($On.Count -ge 15) {
+        Add-Item 'Browser extensions' $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields -Grid $Grid
+    } else {
+        Add-Item 'Browser extensions' $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know. Click a heading to sort by it.' $Fields -Grid $Grid
+    }
 }
 # Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
 # and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
 # browser then says "Managed by your organization". Extension names come from the user's own browser profile.
-# Browser extensions of the signed-in user, in each profile of Edge, Chrome, Brave and Firefox: on or off, where each
-# came from, and when it was added. Adware and "search helpers" usually arrive as an extension that another program
-# added, not from the browser's store, or one loaded from a folder (developer mode). Chromium browsers keep each
-# extension's record (with its manifest) in a profile's Secure Preferences; Firefox in extensions.json. Built-in parts
-# of the browser are left out.
-Invoke-Check 'Browser extensions' {
-    if (-not $UserProfile) { return }
-    $Found = @(Get-BrowserExtensionList)
-    foreach ($G in @($Found | Group-Object Browser)) {
-        $List = @($G.Group | Sort-Object @{ Expression = { -not $_.On } }, Name)
-        $Profiles = @($List | ForEach-Object Profile | Select-Object -Unique)
-        $Fields = @(foreach ($E in $List) {
-            $Label = if ($Profiles.Count -gt 1) { "$($E.Name) ($($E.Profile))" } else { $E.Name }
-            New-Field $Label "$(if ($E.On) { 'On' } else { 'Off' }), $($E.Source)$(if ($E.Added) { ", added $($E.Added.ToString('d'))" })$(if ($E.Version) { ", version $($E.Version)" })" "ID: $($E.Id)"
-        })
-        $On = @($List | Where-Object On)
-        $Value = "$($On.Count) on$(if ($List.Count -gt $On.Count) { ", $($List.Count - $On.Count) off" })"
-        $Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.2 })
-        if ($Profiles.Count -gt 1) { $Columns += @{ Key = 'Profile'; Title = 'Profile'; Width = 130 } }
-        $Columns += @(
-            @{ Key = 'State'; Title = 'State'; Width = 76; Tip = 'Sort by on or off' }
-            @{ Key = 'Source'; Title = 'Came from'; Star = 1.2 }
-            @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was added, newest first' }
-            @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 110; Down = $true })
-        $Grid = @{ Noun = 'extensions'; New = 'Added'; Columns = $Columns; Sort = @{ Key = 'State'; Down = $true }
-            Rows = @(foreach ($E in $List) {
-                @{ Name = $E.Name; Profile = $E.Profile; State = $(if ($E.On) { 'On' } else { 'Off' }); Source = $E.Source; Added = $(if ($E.Added) { $E.Added.ToString('yyyy-MM-dd') } else { '' }); Version = $E.Version
-                   _Dim = -not $E.On; _Tip = "ID: $($E.Id)"
-                   _Badge = $(if ($E.On -and $E.Flag) { @{ Text = 'Not from the store'; Level = 'Warning'; Tip = $(switch ($E.Flag) { 'Folder' { 'Loaded from a folder (developer mode)' } 'Unsigned' { 'Not signed by Mozilla' } default { 'Added by another program, not from the browser''s store' } }) } }) }
-            }) }
-        $Odd = @($On | Where-Object Flag)
-        $Name = "$($G.Name) extensions"
-        if ($Odd) {
-            Add-Item $Name "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields -Grid $Grid
-        } elseif ($On.Count -ge 15) {
-            Add-Item $Name $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields -Grid $Grid
-        } else {
-            Add-Item $Name $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know.' $Fields -Grid $Grid
-        }
-    }
-    if (-not $Found.Count) { Add-Item 'Browser extensions' 'None' 'OK' }
-}
 Invoke-Check 'Browser policies' {
     $Roots = @('HKLM:\SOFTWARE\Policies') + @(if ($UserHive) { "$UserHive\Software\Policies" })
     $LocalApp = if ($UserProfile) { Join-Path $UserProfile 'AppData\Local' } else { $null }
@@ -8924,78 +9891,6 @@ Invoke-Check 'Browser policies' {
         $(if ($Managed) { 'This computer is managed by an organization, which usually sets them.' }
           else { 'This computer is not managed by an organization, so a program put them there: often adware or a browser hijacker. Uninstall programs you do not recognize (Settings > Apps), then remove the policies (a malware scanner such as Malwarebytes does both).' })
     Add-Item 'Browser policies' "$Forced forced setting(s) or extension(s)" $(if ($Managed) { 'Note' } else { 'Warning' }) $Detail @($Fields)
-}
-
-# ---------------------------------------------------------------------------
-# BitLocker (and Windows Home's "device encryption", which is BitLocker too), read through WMI so it also works where
-# the BitLocker PowerShell module is missing. Each recovery key is sent to the window with Add-KeyItem: the window
-# shows it only on request, and the text report never contains it.
-Start-Section 'BitLocker drive encryption'
-
-Invoke-Check 'BitLocker' {
-    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $IsAdmin) { Add-Item 'BitLocker' 'Not readable without administrator rights' 'Info'; return }
-    try {
-        $Volumes = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object DriveLetter | Sort-Object DriveLetter)
-    } catch {
-        Add-Item 'BitLocker' 'Not available on this computer' 'Info' 'This edition of Windows or this hardware does not support BitLocker or device encryption.'
-        return
-    }
-    if (-not $Volumes) { Add-Item 'BitLocker' 'No drives that can be encrypted' 'Info'; return }
-    $Methods = @{ 1 = 'AES 128 with Diffuser'; 2 = 'AES 256 with Diffuser'; 3 = 'AES 128'; 4 = 'AES 256'; 5 = 'hardware encryption'; 6 = 'XTS-AES 128'; 7 = 'XTS-AES 256' }
-    $ProtectorNames = @{ 1 = 'TPM'; 2 = 'startup key'; 3 = 'recovery key'; 4 = 'TPM, PIN and startup key'; 5 = 'TPM and startup key'; 6 = 'TPM and PIN'; 7 = 'certificate'; 8 = 'password'; 9 = 'TPM certificate'; 10 = 'account or group' }
-    # Event 845: the recovery key was saved to the organization's Microsoft Entra ID (work or school computers).
-    $EntraBackups = @(Get-Events @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 845 } 200)
-    $InDomain = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
-
-    foreach ($V in $Volumes) {
-        $Drive = $V.DriveLetter
-        $Letter = $Drive.TrimEnd(':')   # "Drive D", so that "Drive D: <state>" reads right in Worth a look
-        $Label = if ($V.VolumeType -eq 0) { "Drive $Letter (Windows)" } else { "Drive $Letter" }
-        $Conversion = Invoke-CimMethod -InputObject $V -MethodName GetConversionStatus
-        $Protection = (Invoke-CimMethod -InputObject $V -MethodName GetProtectionStatus).ProtectionStatus
-        $Method = $Methods[[int](Invoke-CimMethod -InputObject $V -MethodName GetEncryptionMethod).EncryptionMethod]
-        $Protectors = @(@((Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]0 }).VolumeKeyProtectorID) | Where-Object { $_ } | ForEach-Object {
-            [PSCustomObject]@{ Id = $_; Type = [int](Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorType -Arguments @{ VolumeKeyProtectorID = $_ }).KeyProtectorType }
-        })
-        $Unlocks = (@($Protectors | Where-Object { $_.Type -ne 3 } | ForEach-Object { $ProtectorNames[$_.Type] }) | Select-Object -Unique) -join ', '
-        $Percent = [int]$Conversion.EncryptionPercentage
-        $With = if ($Method) { " ($Method)" } else { '' }
-
-        switch ([int]$Conversion.ConversionStatus) {
-            0 { Add-Item $Label 'Not encrypted' 'Info' }
-            2 { Add-Item $Label "Encrypting: $Percent% done$With" 'Info' 'It carries on in the background, also after a restart.' }
-            3 { Add-Item $Label "Decrypting: $Percent% encrypted" 'Info' 'BitLocker is being turned off. It carries on in the background.' }
-            4 { Add-Item $Label "Encryption paused at $Percent%" 'Note' 'Resume it in Control Panel > BitLocker Drive Encryption.' }
-            5 { Add-Item $Label "Decryption paused at $Percent%" 'Note' 'Resume or turn off BitLocker in Control Panel > BitLocker Drive Encryption.' }
-            default {
-                if ($Protection -eq 1) { Add-Item $Label "On$With" 'OK' $(if ($Unlocks) { "Unlocked with: $Unlocks." } else { '' }) }
-                elseif ($Protection -eq 2) { Add-Item $Label "Locked$With" 'Info' 'Unlock it in File Explorer to see more.' }
-                elseif (-not $Protectors) { Add-Item $Label "Encrypted, waiting to be turned on$With" 'Note' 'Windows encrypted the drive but has not finished turning on protection, so its key is still stored unprotected on the drive. That usually finishes when you sign in with a Microsoft account (Settings > Privacy & security > Device encryption).' }
-                else { Add-Item $Label "Encrypted, but protection is suspended$With" 'Warning' 'The drive is encrypted, but its key is stored unprotected, so anyone with the computer can read it. Windows suspends protection for BIOS and some Windows updates and resumes it after the next restart or few. If it stays suspended, choose Resume protection in Control Panel > BitLocker Drive Encryption.' }
-            }
-        }
-
-        # The recovery keys: what the blue BitLocker recovery screen asks for after a BIOS update, a hardware change or a repair.
-        $Keys = @($Protectors | Where-Object { $_.Type -eq 3 })
-        if (-not $Keys -and $Protectors) {
-            Add-Item "Recovery key ($Drive)" 'None' 'Warning' "This drive has no recovery key. If Windows ever asks for one, the files on it cannot be recovered. To add one, run this as administrator: manage-bde -protectors -add $Drive -RecoveryPassword. Then save the key that it shows."
-        }
-        foreach ($K in $Keys) {
-            $Password = (Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorNumericalPassword -Arguments @{ VolumeKeyProtectorID = $K.Id }).NumericalPassword
-            if (-not $Password) { continue }
-            $KeyId = $K.Id.Trim('{}').Substring(0, 8).ToUpperInvariant()
-            $Pattern = [regex]::Escape($K.Id.Trim('{}'))
-            $Saved = @($EntraBackups | Where-Object { "$($_.Message) $(($_.Properties | ForEach-Object { $_.Value }) -join ' ')" -match $Pattern }) | Select-Object -First 1
-            if ($Saved) {
-                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'OK' "Saved to your organization's Microsoft Entra ID on $($Saved.TimeCreated.ToString('d')): IT can look it up. You can also keep your own copy." $Password
-            } elseif ($InDomain) {
-                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Your organization may keep a copy in Active Directory; ask IT. If you are not sure, copy the key and keep it somewhere safe that is not this computer.' $Password
-            } else {
-                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Windows cannot tell whether a copy is saved in your Microsoft account: check at account.microsoft.com/devices/recoverykey (the key ID must match). If it is not there, copy the key and keep it somewhere safe that is not this computer: printed, in a password manager or on your phone.' $Password
-            }
-        }
-    }
 }
 
 # ---------------------------------------------------------------------------
@@ -9161,21 +10056,25 @@ Invoke-Check 'User profiles' {
     if ($Orphans) { $Value += ", $($Orphans.Count) orphaned folder$(if ($Orphans.Count -ne 1) { 's' })" }
     $Level = if ($Stale -or $Orphans) { 'Note' } else { 'Info' }
     $Table = (@("User`tAccount type`tEmail`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.Email) { $_.Email.Email })`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
-    $Grid = @{ Noun = 'profiles'; Sort = @{ Key = 'Used'; Down = $false }
+    $Grid = @{ Noun = 'profiles'; Filter = $true; Sort = @{ Key = 'Used'; Down = $false }
         Columns = @(
             @{ Key = 'User'; Title = 'User'; Star = 2.0 }
             @{ Key = 'Type'; Title = 'Account type'; Width = 140 }
             @{ Key = 'Email'; Title = 'Email'; Star = 1.3 }
-            @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110; Tip = 'Sort by when it was last used (from Windows'' sign-in records), oldest first' }
-            @{ Key = 'Notes'; Title = 'Notes'; Star = 1.1 })
+            @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110; Tip = 'Sort by when it was last used (from Windows'' sign-in records), oldest first' })
         Rows = @(foreach ($P in $Sorted) {
-            $Bad = @($P.Notes | Where-Object { $_ -match 'temporary|corrupt|folder missing|deleted|not found' })
+            # A mark for each thing to know (each counts in the summary, where a click shows only those).
+            $Has = { param($Pattern) [bool]@($P.Notes | Where-Object { $_ -match $Pattern }).Count }
             @{ User = $P.UserName; Type = $P.Type; Email = $(if ($P.Email) { $P.Email.Email }); Used = $(if ($P.LastUsed) { $P.LastUsed.ToString('yyyy-MM-dd') } else { '' }); Notes = (@($P.Notes) -join ', ')
-               _Folder = $P.Folder; _Tip = "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })"
+               _Folder = $P.Folder; _Tip = "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })$(if (@($P.Notes).Count) { "`nNotes: $(@($P.Notes) -join ', ')" })"
                _Badge = @(
-                   if ($P.Orphan) { @{ Text = 'Orphaned'; Level = 'Warning'; Tip = 'A folder no profile uses' } }
-                   elseif ($Bad) { @{ Text = 'Needs a look'; Level = 'Warning'; Tip = ($Bad -join ', ') } }
-                   elseif ($P.LastUsed -and ($Now - $P.LastUsed).TotalDays -ge $Old) { @{ Text = "Not used in $Old days"; Level = 'Info' } }) }
+                   if ($P.Orphan) { @{ Text = 'Orphaned'; Pill = 'orphaned folder|orphaned folders'; Level = 'Warning'; Tip = 'A folder no profile uses: left behind by a profile that was removed. It can go once nothing in it is needed.' } }
+                   if (& $Has 'temporary') { @{ Text = 'Temporary'; Pill = 'temporary profile|temporary profiles'; Level = 'Problem'; Tip = 'Signed in to a temporary profile: Windows could not load the real one, and whatever is saved is lost at sign-out. Restart; if it keeps happening, the profile needs repairing.' } }
+                   if (& $Has 'corrupt') { @{ Text = 'Corrupt'; Pill = 'corrupt'; Level = 'Problem'; Tip = 'Windows marked this profile as damaged: signing in to it may give a temporary profile.' } }
+                   if (& $Has 'folder missing') { @{ Text = 'Folder missing'; Pill = 'folder missing|folders missing'; Level = 'Warning'; Tip = 'Its folder is gone: signing in makes a new, empty profile (or a temporary one).' } }
+                   if (& $Has 'deleted|not found') { @{ Text = 'Account gone'; Pill = 'account gone|accounts gone'; Level = 'Warning'; Tip = 'Its account was deleted or cannot be found, so nobody can sign in to it: the profile only takes up space.' } }
+                   if (& $Has 'in use now') { @{ Text = 'In use'; Pill = 'in use now'; Level = 'Ok'; Tip = 'Signed in now (or loaded by a program running as that account): it cannot be removed until it signs out.' } }
+                   if (-not $P.Orphan -and $P.LastUsed -and ($Now - $P.LastUsed).TotalDays -ge $Old) { @{ Text = 'Unused'; Pill = "not used in $Old days"; Level = 'Info'; Tip = "Not used in $Old days or more" } }) }
         }) }
     $Detail = 'Every profile stored on this computer, also of people who signed in only once (cached profiles); oldest first. "Last used" comes from Windows'' sign-in records, not the date Windows shows, which backups and updates move. Hover a line for its folder. Old profiles take up space: Windows Profile Cleanup (in Additional on the Windows Fix-Up GitHub page) shows their sizes and removes the ones you choose.'
     Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table -Grid $Grid
@@ -9226,15 +10125,42 @@ Invoke-Check 'Local groups' {
     }
     if ($Off.Count) { Add-Item 'Built-in accounts' "Turned off: $($Off -join ', ')" 'OK' 'Windows creates these and keeps them off.' }
 
-    # Groups with members, Administrators first. Who is in Administrators can change everything on the computer.
-    $Empty = New-Object System.Collections.Generic.List[string]
-    foreach ($G in @($Groups | Sort-Object { if ($_.Sid -eq 'S-1-5-32-544') { 0 } else { 1 } }, Name)) {
-        if (-not $G.Members) { $Empty.Add($G.Name); continue }
-        $Detail = $G.Description
-        if ($G.Sid -eq 'S-1-5-32-544') { $Detail = "These accounts can change anything on this computer, and approve the permission prompt. $Detail" }
-        Add-Item "Group $($G.Name)" "$($G.Members.Count) member$(if ($G.Members.Count -ne 1) { 's' })" 'Info' $Detail -Fields @($G.Members | ForEach-Object { New-Field '' $_ })
-    }
-    if ($Empty.Count) { Add-Item 'Groups with no members' ($Empty -join ', ') 'Info' }
+    # The groups as one table (see New-DetailGrid): a row for each member of each group, so that a filter on a group
+    # shows its members and a column copies on its own. Who is in Administrators can change everything on the computer;
+    # who is in Remote Desktop Users can sign in from another computer. Groups with no members are kept out of sight
+    # until asked for.
+    $UserNames = @($Children | Where-Object { $_.SchemaClassName -eq 'User' } | ForEach-Object { [string]$_.Properties['Name'][0] })
+    $GroupNames = @($Groups | ForEach-Object Name)
+    $Memberships = @(foreach ($G in $Groups) {
+        $Admin = $G.Sid -eq 'S-1-5-32-544'; $Remote = $G.Sid -eq 'S-1-5-32-555'
+        if (-not $G.Members) { [pscustomobject]@{ Group = $G.Name; Member = ''; Kind = ''; About = $G.Description; Admin = $false; Remote = $false; Gone = $false; Empty = $true }; continue }
+        foreach ($M in $G.Members) {
+            $Kind = if ($M -like 'Unknown account*') { 'Deleted account' } elseif ($M -like 'AzureAD\*' -or $M -like 'Microsoft Entra ID*') { 'Microsoft Entra' }
+                elseif ($M -like '*\*') { 'Domain' } elseif ($UserNames -contains $M) { 'Local account' } elseif ($GroupNames -contains $M) { 'Local group' } else { 'Built-in' }
+            [pscustomobject]@{ Group = $G.Name; Member = $M; Kind = $Kind; About = $G.Description; Admin = $Admin; Remote = $Remote; Gone = $Kind -eq 'Deleted account'; Empty = $false }
+        }
+    })
+    $GroupGrid = @{ Noun = 'memberships'; Filter = $true; Sort = @{ Key = 'Group' }
+        Extra = @{ Text = 'groups with no members'; Tip = 'The groups Windows makes that nobody is in.' }
+        Columns = @(
+            @{ Key = 'Member'; Title = 'Member'; Star = 1.5; Min = 160 }
+            @{ Key = 'Group'; Title = 'Group'; Star = 1.1; Min = 120 }
+            @{ Key = 'Kind'; Title = 'Kind'; Width = 124 }
+            @{ Key = 'About'; Title = 'About the group'; Hint = 'description'; Star = 1.6; Min = 100 })
+        Rows = @(foreach ($M in $Memberships) {
+            $Row = @{ Group = $M.Group; Member = $(if ($M.Empty) { '(no members)' } else { $M.Member }); Kind = $M.Kind; About = $M.About; _NotNew = $true; _Extra = $M.Empty; _Dim = $M.Empty
+                _Tip = (@("$($M.Group)$(if (-not $M.Empty) { ": $($M.Member)" })", $M.About) | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($M.Admin -and -not $M.Empty) { @{ Text = 'Administrator'; Pill = 'in Administrators'; Level = 'Warning'; Tip = 'It can change anything on this computer, and approve the permission prompt.' } }
+                if ($M.Remote -and -not $M.Empty) { @{ Text = 'Remote Desktop'; Pill = 'in Remote Desktop Users'; Level = 'Info'; Tip = 'It can sign in to this computer from another one with Remote Desktop.' } }
+                if ($M.Gone) { @{ Text = 'Deleted account'; Pill = 'deleted account|deleted accounts'; Level = 'Warning'; Tip = 'An account that no longer exists: it can be removed from the group (Local Users and Groups, or Computer Management).' } }
+            )
+            $Row
+        }) }
+    $WithMembers = @($Groups | Where-Object { $_.Members }).Count
+    $GroupTable = (@("Group`tMember`tKind`tAbout the group") + @($Memberships | ForEach-Object { "$($_.Group)`t$($_.Member)`t$($_.Kind)`t$($_.About)" })) -join "`r`n"
+    $GroupFields = @($Memberships | Where-Object { -not $_.Empty } | ForEach-Object { New-Field $_.Group $_.Member })
+    Add-Item 'Local groups' "$WithMembers group$(if ($WithMembers -ne 1) { 's' }) with members, $(@($Memberships | Where-Object { -not $_.Empty }).Count) memberships$(if ($Admins) { "; Administrators: $($Admins -join ', ')" })" 'Info' 'Who is in each group on this computer. Administrators can change anything on it and approve the permission prompt; Remote Desktop Users can sign in from another computer. Click a heading to sort by it, or type a group''s name in the filter to see who is in it.' $GroupFields -Table $GroupTable -Grid $GroupGrid
 }
 # Local accounts' passwords: when each was last changed, whether it ever expires, and accounts that need none. An
 # administrator's password unchanged for years, or not needed at all, is worth changing. Accounts that sign in with a
@@ -9979,7 +10905,7 @@ $RowTools = @(
     @{ Row = '^Windows$'; Label = 'Open About Windows'; Target = 'winver.exe' }
     @{ Row = '^Activation$'; Label = 'Open Activation settings'; Target = 'ms-settings:activation' }
     @{ Row = '^(Antivirus|Microsoft Defender|Threats found)'; Label = 'Open Virus & threat protection'; Target = 'windowsdefender://threat' }
-    @{ Row = '^Firewall$|^(In|Out): '; Label = 'Open Windows Defender Firewall'; Target = 'wf.msc' }
+    @{ Row = '^Firewall$'; Label = 'Open Windows Defender Firewall'; Target = 'wf.msc' }
     @{ Row = '^Core isolation$'; Label = 'Open Core isolation'; Target = 'windowsdefender://coreisolation' }
     @{ Row = '^SmartScreen$'; Label = 'Open App & browser control'; Target = 'windowsdefender://appbrowser' }
     @{ Row = '^Secure Boot and TPM$'; Label = 'Open TPM Management'; Target = 'tpm.msc' }
@@ -9988,16 +10914,16 @@ $RowTools = @(
     @{ Row = '^Windows Hello$'; Label = 'Open Sign-in options'; Target = 'ms-settings:signinoptions' }
     @{ Row = '^Failed sign-ins'; Label = 'Open the security log'; Target = 'eventvwr.exe'; Arguments = '/c:Security' }
     @{ Row = '^(User |Built-in accounts$|Local account passwords$)'; Label = 'Open Other users'; Target = 'ms-settings:otherusers' }
-    @{ Row = '^(Group |Groups with no members$)'; Label = 'Open Local Users and Groups'; Target = 'lusrmgr.msc' }
+    @{ Row = '^Local groups$'; Label = 'Open Local Users and Groups'; Target = 'lusrmgr.msc' }
     @{ Row = '^User profiles$'; Label = 'Open Advanced system settings'; Target = 'SystemPropertiesAdvanced.exe' }
     @{ Row = '^(Blue screens|Unexpected shutdowns|Reliability index|Program crashes|Programs not responding)'; Label = 'Open Reliability Monitor'; Target = 'perfmon.exe'; Arguments = '/rel' }
     @{ Row = '^(System errors|Hardware errors|Display driver resets)'; Label = 'Open Event Viewer'; Target = 'eventvwr.exe'; Arguments = '/c:System' }
     @{ Row = '^(Using the processor now|Using the graphics card now|Using the most memory|Processor slowdowns)'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
-    @{ Row = '^(Reading and writing the most|Using the network now|Connections now|Listening|Network ports in use)'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
+    @{ Row = '^(Reading and writing the most|Using the network now|Connections now|Network ports)'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
     @{ Row = '^(Installed programs|App installs|Program updates|Remote access programs|Built-in apps|Start menu and built-in apps)'; Label = 'Open Installed apps'; Target = 'ms-settings:appsfeatures' }
     @{ Row = '^Startup (programs|time)$'; Label = 'Open Startup apps'; Target = 'ms-settings:startupapps' }
     @{ Row = '^Scheduled tasks$'; Label = 'Open Task Scheduler'; Target = 'taskschd.msc' }
-    @{ Row = '^(Services not running|Services that crashed|Update services)'; Label = 'Open Services'; Target = 'services.msc' }
+    @{ Row = '^(Services$|Services that crashed|Update services)'; Label = 'Open Services'; Target = 'services.msc' }
     @{ Row = '^File associations$'; Label = 'Open Default apps'; Target = 'ms-settings:defaultapps' }
     @{ Row = '^(Failed updates|Last update installed)'; Label = 'Open Update history'; Target = 'ms-settings:windowsupdate-history' }
     @{ Row = "^(Pending restart|Update policies|Windows Update's check)"; Label = 'Open Windows Update'; Target = 'ms-settings:windowsupdate' }
@@ -10005,7 +10931,7 @@ $RowTools = @(
     @{ Row = '^Recovery environment$'; Label = 'Open Recovery settings'; Target = 'ms-settings:recovery' }
     @{ Row = '^(Devices|Devices that dropped|Graphics)'; Label = 'Open Device Manager'; Target = 'devmgmt.msc' }
     @{ Row = '^Displays$'; Label = 'Open Display settings'; Target = 'ms-settings:display' }
-    @{ Row = '^Sound output$'; Label = 'Open Sound settings'; Target = 'ms-settings:sound' }
+    @{ Row = '^Sound$'; Label = 'Open Sound settings'; Target = 'ms-settings:sound' }
     @{ Row = '^Camera$'; Label = 'Open camera privacy settings'; Target = 'ms-settings:privacy-webcam' }
     @{ Row = '^Microphone$'; Label = 'Open microphone privacy settings'; Target = 'ms-settings:privacy-microphone' }
     @{ Row = '^Printers$'; Label = 'Open Printers & scanners'; Target = 'ms-settings:printers' }
@@ -10221,9 +11147,110 @@ function Show-RunDetail {
 
 # -View Connection: opens on the Check a connection tab, and reads nothing until Details or Timeline is picked (see
 # Show-DetailView), so the check is ready at once without the collection running beside it.
+# Dragging System details' edges: a new width makes every row wrap its text again, almost half a second each time on a
+# full computer. So while an edge is dragged, the rows (and the timeline) keep their width, the window follows the
+# mouse, and the rows take the new width when the mouse rests for a moment and when it lets go. FixUpGui.SizeMove hears
+# Windows say a drag starts and ends (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE); it is compiled in the background the first
+# time System details opens, so opening it does not wait. Until it is ready (or if it does not compile), resizing
+# works as before.
+$SizeMoveCode = @'
+using System;
+using System.Windows.Interop;
+namespace FixUpGui {
+public static class SizeMove {
+    public static void Watch(IntPtr window, Action started, Action ended) {
+        HwndSource source = HwndSource.FromHwnd(window);
+        if (source == null) return;
+        source.AddHook(delegate(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
+            if (msg == 0x0231) started(); else if (msg == 0x0232) ended();
+            return IntPtr.Zero;
+        });
+    }
+}
+}
+'@
+function Start-SizeMoveBuild {
+    if (('FixUpGui.SizeMove' -as [type]) -or $script:SizeMoveBuild) { return }
+    $References = @([System.Windows.Interop.HwndSource].Assembly.Location, [System.Windows.Threading.Dispatcher].Assembly.Location)
+    $script:SizeMoveBuild = [powershell]::Create()
+    [void]$script:SizeMoveBuild.AddScript({ param($Code, $Refs) try { Add-Type -TypeDefinition $Code -ReferencedAssemblies $Refs -ErrorAction Stop } catch { } }).AddArgument($SizeMoveCode).AddArgument($References)
+    $script:SizeMoveAsync = $script:SizeMoveBuild.BeginInvoke()
+}
+# Once it is compiled: listens to this System details window (asked again every 2 seconds until then).
+function Register-SizeMove {
+    $D = $script:Det
+    if ($D.SizeMoveOn -or -not ('FixUpGui.SizeMove' -as [type])) { return }
+    $Handle = (New-Object System.Windows.Interop.WindowInteropHelper $D.Window).Handle
+    if ($Handle -eq [IntPtr]::Zero) { return }
+    [FixUpGui.SizeMove]::Watch($Handle, [Action]{ Start-ResizeHold }, [Action]{ Stop-ResizeHold })
+    $D.SizeMoveOn = $true
+}
+# The panels that hold their width, and the width each would take now (its scroll area's, less its margins).
+function Get-ResizeHeld {
+    $D = $script:Det
+    foreach ($Pair in @(@($D.DetailsScroll, $D.DetailsScroll.Content), @($D.TimelineScroll, $D.TimelineList))) {
+        if ($Pair[1]) { @{ Panel = $Pair[1]; Fits = $Pair[0].ViewportWidth - $Pair[1].Margin.Left - $Pair[1].Margin.Right } }
+    }
+}
+function Start-ResizeHold {
+    $D = $script:Det
+    $D.Resizing = $true
+    foreach ($H in @(Get-ResizeHeld)) { if ($H.Panel.ActualWidth -gt 0) { $H.Panel.Width = $H.Panel.ActualWidth } }
+    if (-not $D.ResizeRest) {
+        $D.ResizeRest = New-Object System.Windows.Threading.DispatcherTimer
+        $D.ResizeRest.Interval = [TimeSpan]::FromMilliseconds(250)
+        $D.ResizeRest.Add_Tick({ $this.Stop(); if ($script:Det.Resizing) { Update-ResizeHold } })
+    }
+}
+# The mouse rests while dragging: the rows take the window's width now, and keep it while the drag goes on.
+function Update-ResizeHold {
+    foreach ($H in @(Get-ResizeHeld)) { if ($H.Fits -gt 100 -and [Math]::Abs($H.Panel.Width - $H.Fits) -gt 1) { $H.Panel.Width = $H.Fits } }
+}
+function Stop-ResizeHold {
+    $D = $script:Det
+    $D.Resizing = $false
+    if ($D.ResizeRest) { $D.ResizeRest.Stop() }
+    foreach ($H in @(Get-ResizeHeld)) { $H.Panel.Width = [double]::NaN } # (they follow the window again)
+}
+
+# System details' Windows Fix-Up button: System details is hidden (what it read stays) and the main window comes up.
+# Opened on its own (-Details), the main window is shown when it goes (see the end of the script). Without
+# administrator rights (opened for Check a connection), the main window needs them: it asks, and a copy that has
+# them opens the main window while this one closes.
+function Show-FixUpMain {
+    $D = $script:Det
+    if (-not $IsAdmin) {
+        $Answer = Show-Message "Windows Fix-Up repairs Windows, which only an administrator can do. When you click Continue, Windows asks for permission: it names PowerShell, the program Windows Fix-Up runs in.`n`nSystem details closes when Windows Fix-Up opens." -Buttons YesNo -Icon Question -Title 'Open Windows Fix-Up' -YesText 'Continue' -NoText 'Not now'
+        if ($Answer -ne 'Yes') { return }
+        $script:DetailsOnly = $false; $script:Connection = $false # (the copy opens the main window)
+        try { [void](Start-Relaunch -Exe $CurrentExe -Elevate -NoConnection) } catch {
+            $script:DetailsOnly = $true
+            $Inner = $_.Exception; while ($Inner.InnerException) { $Inner = $Inner.InnerException }
+            if (-not ($Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223)) { Show-Message $Inner.Message -Icon Error -Title 'Windows Fix-Up could not ask for permission' | Out-Null }
+            return # (No on the Windows prompt: System details stays)
+        }
+        $D.Window.Close()
+        return
+    }
+    $script:ShowMainNext = -not $Window.IsVisible
+    $D.Window.Hide() # (on its own it is a dialog: hiding it ends that, and the main window opens)
+    if ($Window.IsVisible) {
+        if ($Window.WindowState -eq 'Minimized') { $Window.WindowState = 'Normal' }
+        [void]$Window.Activate()
+    }
+}
+
 function Show-SystemDetails([string]$View = 'Details') {
     if ($script:Det -and $script:Det.Window.IsVisible) {
         [void]$script:Det.Window.Activate()
+        if ($View -eq 'Connection') { Show-DetailView 'Connection' }
+        return
+    }
+    # Hidden by its Windows Fix-Up button: shown again as it was, with what it had read.
+    if ($script:Det -and $script:Det.Window -and -not $script:Det.Closed) {
+        $Old = $script:Det.Window
+        if ($Window.IsVisible -and -not $Old.Owner) { $Old.Owner = $Window } # (closes with it)
+        $Old.Show(); [void]$Old.Activate()
         if ($View -eq 'Connection') { Show-DetailView 'Connection' }
         return
     }
@@ -10290,12 +11317,15 @@ function Show-SystemDetails([string]$View = 'Details') {
             </Border>
           </StackPanel>
         </DockPanel>
+        <!-- The status line and the progress: about the details, so not on Check a connection (see Update-LiveSwitch). -->
+        <StackPanel x:Name="DetailsStatusArea">
         <DockPanel Margin="0,2,0,0">
           <CheckBox x:Name="DetailsLive" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Content="Live updates" VerticalAlignment="Top" Margin="12,0,0,0" Visibility="Collapsed"
                     ToolTip="Busiest programs and Connections update every few seconds while they are on screen. Switch off if the window feels slow."/>
           <TextBlock x:Name="DetailsStatus" Foreground="#4B5563" TextWrapping="Wrap" Text="Collecting..."/>
         </DockPanel>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
+        </StackPanel>
         <!-- At a glance: processor, memory, drive activity, network, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
         <WrapPanel x:Name="GlanceTiles" Margin="-4,6,-4,-4"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
@@ -10329,7 +11359,9 @@ function Show-SystemDetails([string]$View = 'Details') {
           </ScrollViewer>
         </DockPanel>
       </Border>
-      <ScrollViewer x:Name="DetailsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <!-- The scroll bar is always there: with Auto, WPF lays every row out twice (with and without it) each time the
+           height changes, which made folding the tiles or Worth a look take most of a second. -->
+      <ScrollViewer x:Name="DetailsScroll" Grid.Column="1" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,6,0">
           <TextBlock x:Name="DetailsNoMatch" Foreground="#6B7280" Margin="4,8,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
           <StackPanel x:Name="SectionsPanel"/>
@@ -10350,13 +11382,14 @@ function Show-SystemDetails([string]$View = 'Details') {
             <WrapPanel x:Name="TimelineUsers" Margin="0,0,0,4"/>
         </StackPanel>
         <Rectangle DockPanel.Dock="Top" Height="1" Fill="#E1E5EB" Margin="0,8,0,0"/>
-        <ScrollViewer x:Name="TimelineScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="TimelineScroll" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
           <StackPanel x:Name="TimelineList" Margin="20,4,20,16"/>
         </ScrollViewer>
       </DockPanel>
     </Border>
     <!-- Check a connection, in place of the sections (see New-EndpointPanel): made once, when the window opens. -->
-    <ScrollViewer x:Name="ConnectionScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+    <!-- Its scroll bar always there, as the details' is: the card's right edge lines up with theirs. -->
+    <ScrollViewer x:Name="ConnectionScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
       <StackPanel x:Name="ConnectionHost" Margin="0,0,6,0"/>
     </ScrollViewer>
     <!-- The buttons keep their width; the note takes what is left, and goes when that is too little (see DetailsFooter). -->
@@ -10365,6 +11398,8 @@ function Show-SystemDetails([string]$View = 'Details') {
       <TextBlock x:Name="DetailsFooterNote" Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Left" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330" Margin="0,0,12,0"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
       <StackPanel x:Name="DetailsButtons" Grid.Column="1" Orientation="Horizontal">
+        <Button x:Name="DetailsHome"
+                ToolTip="Back to the Windows Fix-Up window, to repair. System details stays as it is: System details there brings it back"><StackPanel Orientation="Horizontal"><TextBlock x:Name="DetailsHomeIcon" Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock x:Name="DetailsHomeText" Text="Windows Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsConnect"
                 ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
@@ -10386,7 +11421,7 @@ function Show-SystemDetails([string]$View = 'Details') {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsHome', 'DetailsStatusArea', 'DetailsHomeIcon', 'DetailsHomeText', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     # The wheel scrolls the page, or a table under the pointer (New-DetailGrid) while it can still scroll that way. The
     # page sees the wheel first (a preview event comes down from the window), so it passes it on to the table itself.
@@ -10413,7 +11448,8 @@ function Show-SystemDetails([string]$View = 'Details') {
     # the window changes size or the details are collected again: the wider list can fit without its scroll bar, and
     # narrowing again would bring the bar back, over and over, freezing the window.
     # A short window: compact tiles, and Worth a look in a smaller scroll area of its own.
-    $Details.Add_SizeChanged({ $script:Det.SectionNav.Width = 210; Update-DetailTopFit })
+    # (A narrow window: a narrower Find box, so the tabs keep their room beside it.)
+    $Details.Add_SizeChanged({ if ($script:Det.Resizing -and $script:Det.ResizeRest) { $script:Det.ResizeRest.Stop(); $script:Det.ResizeRest.Start() }; $script:Det.SectionNav.Width = 210; $script:Det.DetailsSearch.Width = if ($script:Det.DetailsTop.ActualWidth -lt 880) { 130 } else { 240 }; Update-DetailTopFit })
     $script:Det.DetailsTop.Add_SizeChanged({ Update-DetailTopFit })
     $Details.Add_Closing({ Save-DetailWindowSize $this })
     $script:Det.SectionScroll.Add_ScrollChanged({
@@ -10425,6 +11461,9 @@ function Show-SystemDetails([string]$View = 'Details') {
     $script:Det.Poll.Add_Tick({ Receive-DetailItem })
     $script:Det.DetailsSearch.Add_TextChanged({ Update-DetailFilter })
     $script:Det.DetailsSearch.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
+    $Details.Add_PreviewKeyDown({ param($S, $E)
+        if ($E.Key -eq 'F8') { $E.Handled = $true; Show-NextAttention $(if ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Shift) { -1 } else { 1 }) }
+    })
     # Off at first on a computer with few processor threads, where the updates cost the most.
     $script:Det.DetailsLive.IsChecked = [Environment]::ProcessorCount -gt 4
     $script:Det.DetailsLive.Add_Click({ Update-DetailLiveState })
@@ -10456,7 +11495,16 @@ function Show-SystemDetails([string]$View = 'Details') {
     $CopyMenu.Placement = 'Top'
     $script:Det.DetailsCopy.ContextMenu = $CopyMenu
     $script:Det.DetailsCopy.Add_Click({ $this.ContextMenu.IsOpen = $true })
-    $script:Det.DetailsFooter.Add_SizeChanged({ $script:Det.DetailsFooterNote.Visibility = if ($script:Det.DetailsFooter.ActualWidth - $script:Det.DetailsButtons.ActualWidth -lt 200) { 'Collapsed' } else { 'Visible' } })
+    # Narrow: the note goes first; then the Windows Fix-Up button keeps only its icon (its tip says the rest), so Close
+    # stays in view. ButtonsFull: the buttons' width with every label, taken while they all have one.
+    $script:Det.DetailsFooter.Add_SizeChanged({
+        $D = $script:Det
+        if ($D.DetailsHomeText.Visibility -eq 'Visible') { $D.ButtonsFull = $D.DetailsButtons.ActualWidth }
+        $Short = $D.ButtonsFull -and $D.DetailsFooter.ActualWidth -lt $D.ButtonsFull + 2
+        $D.DetailsHomeText.Visibility = if ($Short) { 'Collapsed' } else { 'Visible' }
+        $D.DetailsHomeIcon.Margin = New-Object System.Windows.Thickness 0, 0, $(if ($Short) { 0 } else { 8 }), 0
+        $D.DetailsFooterNote.Visibility = if ($D.DetailsFooter.ActualWidth - $D.DetailsButtons.ActualWidth -lt 200) { 'Collapsed' } else { 'Visible' }
+    })
     $script:Det.DetailsSave.Add_Click({
         $Dialog = New-Object Microsoft.Win32.SaveFileDialog
         $Dialog.FileName = "System-details_$($script:Det.Computer)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
@@ -10471,7 +11519,10 @@ function Show-SystemDetails([string]$View = 'Details') {
     $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
     Initialize-GlanceTiles
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
-    $Details.Add_Closed({ Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
+    # Hidden (its Windows Fix-Up button), the live updates pause; shown again, they catch up at once.
+    $Details.Add_IsVisibleChanged({ if ($script:Det.Window.IsVisible) { Update-GlanceLive }; Update-DetailLiveState })
+    $script:Det.DetailsHome.Add_Click({ Show-FixUpMain })
+    $Details.Add_Closed({ $script:Det.Closed = $true; Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
     # The collection starts once the window has drawn itself: starting it takes a moment, and the window would stay blank.
     # Opened for Check a connection, it waits for Details or Timeline instead.
     $script:Det.Waiting = $View -eq 'Connection'
@@ -10482,7 +11533,7 @@ function Show-SystemDetails([string]$View = 'Details') {
         $script:Det.DetailsProgress.Visibility = 'Collapsed'
         $script:Det.DetailsStatus.Text = if ($script:Det.Target) { "Nothing is read yet. Pick Details or Timeline to read the details of $($script:Det.Target.Name)." } else { 'Nothing is read yet. Pick Details or Timeline to read the details of this computer.' }
     }
-    $Details.Add_ContentRendered({ if (-not $script:Det.Waiting) { Start-DetailCollection } })
+    $Details.Add_ContentRendered({ if (-not $script:Det.Waiting) { Start-DetailCollection }; Start-SizeMoveBuild; Register-SizeMove })
     if ($DetailsOnly -and -not $Window.IsVisible) {
         # -Details: this is the only window, and closing it ends Windows Fix-Up.
         [void]$Details.ShowDialog()
@@ -10959,10 +12010,13 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
         $Old = @(foreach ($S in @($script:Det.Sections.Values)) { foreach ($R in @($S.Children)) { if ($R -is [System.Windows.Controls.Grid] -and $R.Tag -and $R.Tag.Check -eq $Check) { $R } } })
         $Position = -1; $Stack = $null
         if ($Old) { $Stack = $Old[0].Parent; $Position = $Stack.Children.IndexOf($Old[0]) }
-        $Pair = @{}; $Used = @{}; $Last = -1
+        # In order within each section (its rows are in page order there; the sections themselves come in no set order, so
+        # a check with rows in several sections, such as Busiest programs, is paired section by section).
+        $Pair = @{}; $Used = @{}; $Last = @{}
         for ($i = 0; $i -lt $New.Count; $i++) {
-            for ($j = $Last + 1; $j -lt $Old.Count; $j++) {
-                if ($Old[$j].Tag.Section -eq $New[$i].Section -and $Old[$j].Tag.Name -ceq $New[$i].Name) { $Pair[$i] = $Old[$j]; $Used[$j] = $true; $Last = $j; break }
+            $From = if ($Last.ContainsKey("$($New[$i].Section)")) { $Last["$($New[$i].Section)"] + 1 } else { 0 }
+            for ($j = $From; $j -lt $Old.Count; $j++) {
+                if ($Old[$j].Tag.Section -eq $New[$i].Section -and $Old[$j].Tag.Name -ceq $New[$i].Name) { $Pair[$i] = $Old[$j]; $Used[$j] = $true; $Last["$($New[$i].Section)"] = $j; break }
             }
         }
         for ($j = 0; $j -lt $Old.Count; $j++) { if (-not $Used[$j]) { Remove-DetailRow $Old[$j] } }
@@ -11012,14 +12066,17 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
 # Puts a new item's text into its row as it is: making a row's text boxes again is what makes the window stall, so
 # this is what live updates do most of the time. Only when the row is of the same kind: the same name and mark, a value,
 # fields (labeled or not) and an explanation where it had them, the same links, no bar, map, key or button and no Worth
-# a look line, no table. Field lines are reused in order, with lines added or taken away to match. The row is checked against the
-# old item before anything changes; $false when it has to be made again.
+# a look line. Field lines are reused in order, with lines added or taken away to match; a table gets its new rows in
+# place (Update-DetailGridData), with its sort, filter and scroll. The row is checked against the old item before
+# anything changes; $false when it has to be made again.
 function Set-DetailRowText($Row, $New) {
     $Old = $Row.Tag
     if ($Old.Name -cne $New.Name -or $Old.Level -ne $New.Level -or $New.Level -in 'Problem', 'Warning') { return $false }
     if ([bool]$Old.Value -ne [bool]$New.Value -or [bool]$Old.Detail -ne [bool]$New.Detail) { return $false }
-    foreach ($Part in 'Usage', 'Map', 'Probe', 'Action', 'RecoveryKey', 'Grid') { if ($Old.$Part -or $New.$Part) { return $false } }
-    $OldFields = @($Old.Fields); $NewFields = @($New.Fields)
+    foreach ($Part in 'Usage', 'Map', 'Probe', 'Action', 'RecoveryKey') { if ($Old.$Part -or $New.$Part) { return $false } }
+    if ([bool]$Old.Grid -ne [bool]$New.Grid) { return $false }
+    # (a table's fields are not drawn: they are there for Find, Copy and the report)
+    $OldFields = @(if (-not $Old.Grid) { $Old.Fields }); $NewFields = @(if (-not $New.Grid) { $New.Fields })
     if ([bool]$OldFields.Count -ne [bool]$NewFields.Count) { return $false }
     $Labeled = @($NewFields | Where-Object { $_.Label }).Count -gt 0
     if ($OldFields.Count -and (@($OldFields | Where-Object { $_.Label }).Count -gt 0) -ne $Labeled) { return $false }
@@ -11057,6 +12114,10 @@ function Set-DetailRowText($Row, $New) {
     if ($Old.Detail) {
         $DetailBox = $Kids[$At]
         if ($DetailBox -isnot [System.Windows.Controls.TextBox] -or $DetailBox.Text -cne $Old.Detail) { return $false }
+    }
+    if ($New.Grid) {
+        $Table = @($Row.Children | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.ContainsKey('Body') -and $_.Tag.ContainsKey('Records') })
+        if ($Table.Count -ne 1 -or -not (Update-DetailGridData $Table[0].Tag $New.Grid)) { return $false }
     }
 
     # Field lines stay where they are; lines are added or taken away only when the number of fields changed (a labeled
@@ -11136,6 +12197,8 @@ function Start-DetailCollection {
     $script:Det.AttentionPanel.Visibility = 'Collapsed'
     $script:Det.Items.Clear()
     $script:Det.Sections = @{}
+    $script:Det.SectionCounts = @{}
+    $script:Det.FilterApplied = ''
     $script:Det.NavLinks = @{}
     $Target = $script:Det.Target
     $script:Det.Computer = if ($Target) { $Target.Name } else { $env:COMPUTERNAME }
@@ -11151,7 +12214,7 @@ function Start-DetailCollection {
     $script:Det.DetailsStatus.Text = 'Collecting... This takes a few seconds, up to half a minute on a slower computer.'
     $script:Det.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
     # Live updates and the buttons in the rows (switch port, program updates, connection test) work on this computer only.
-    $script:Det.DetailsLive.Visibility = 'Collapsed'
+    $script:Det.DetailsLive.Visibility = 'Collapsed'; $script:Det.LiveShown = $false
     $Names = [string[]](Get-DetailCheckOrder)
     $script:Det.Order = @{}
     for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $script:Det.Order.ContainsKey($Names[$i])) { $script:Det.Order[$Names[$i]] = $i } }
@@ -11286,6 +12349,15 @@ function Receive-DetailItem {
         elseif ($Msg.Kind -eq 'Timeline') {
             $script:Det.Timeline = @{ Events = @($Msg.Events | Where-Object { $_ }); Total = [int]$Msg.Total; Users = @($Msg.Users | Where-Object { $_ }) }
             Update-Timeline
+            # Drawn ahead, when the window has nothing else to do (a few days at a time), so the Timeline tab opens at once.
+            if ($script:Det.View -ne 'Timeline') {
+                [void]$script:Det.Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{
+                    $D = $script:Det
+                    if (-not $D -or -not $D.Timeline -or $D.View -eq 'Timeline') { return }
+                    Update-Timeline -Prepare
+                    if ($D.View -ne 'Timeline' -and $D.TimelinePanel.Visibility -eq 'Collapsed') { $D.TimelinePanel.Visibility = 'Hidden' }
+                })
+            }
         }
         elseif ($Msg.Kind -eq 'Failed') { Complete-RemoteFailure $Msg; return }
         elseif ($Msg.Kind -eq 'Done') {
@@ -11302,7 +12374,7 @@ function Receive-DetailItem {
             $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $($script:Det.Computer). $Tally"
             foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
             if (-not $script:Det.Target) {
-                $script:Det.DetailsLive.Visibility = 'Visible'
+                $script:Det.LiveShown = $true; Update-LiveSwitch
                 Start-DetailLive
             }
         }
@@ -11364,9 +12436,9 @@ $SectionGlyphs = @{
     'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor' = 0xE950; 'Memory' = 0xE964
     'Graphics and displays' = 0xE7F4
     'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
-    'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
+    'Security' = 0xEA18; 'Browsers' = 0xE774; 'Accounts and groups' = 0xE716
     'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
-    'Windows 11 compatibility' = 0xE73E; 'Apps, Office and Search' = 0xE71D
+    'Apps, Office and Search' = 0xE71D
 }
 function New-SectionIcon([string]$Name, [double]$Size) {
     $I = New-Object System.Windows.Controls.TextBlock
@@ -11379,12 +12451,30 @@ function New-SectionIcon([string]$Name, [double]$Size) {
 }
 
 # The count beside a section in the list on the left: its problems (red) or else its warnings (amber); none, no badge.
+# And after the section's heading: "1 problem, 2 warnings, 3 notes", each in its color; none, nothing.
 function Update-SectionBadge([string]$Section) {
+    $Problems = 0; $Warnings = 0; $Notes = 0
+    foreach ($It in $script:Det.Items) {
+        if ($It.Section -ne $Section) { continue }
+        switch ("$($It.Level)") { 'Problem' { $Problems++ } 'Warning' { $Warnings++ } 'Note' { $Notes++ } }
+    }
+    $Count = if ($script:Det.SectionCounts) { $script:Det.SectionCounts[$Section] }
+    if ($Count) {
+        $Count.Inlines.Clear()
+        $Parts = @(
+            $(if ($Problems) { @("$Problems problem$(if ($Problems -ne 1) { 's' })", '#B42318') })
+            $(if ($Warnings) { @("$Warnings warning$(if ($Warnings -ne 1) { 's' })", '#B54708') })
+            $(if ($Notes) { @("$Notes note$(if ($Notes -ne 1) { 's' })", '#6B7280') }))
+        for ($i = 0; $i -lt $Parts.Count; $i += 2) {
+            if ($i) { $Sep = New-Object System.Windows.Documents.Run ', '; $Sep.Foreground = New-Brush '#6B7280'; $Count.Inlines.Add($Sep) }
+            $Run = New-Object System.Windows.Documents.Run $Parts[$i]
+            $Run.Foreground = New-Brush $Parts[$i + 1]
+            $Count.Inlines.Add($Run)
+        }
+        $Count.Visibility = if ($Parts.Count) { 'Visible' } else { 'Collapsed' }
+    }
     $Link = $script:Det.NavLinks[$Section]
     if (-not $Link) { return }
-    $Mine = @($script:Det.Items | Where-Object { $_.Section -eq $Section })
-    $Problems = @($Mine | Where-Object { $_.Level -eq 'Problem' }).Count
-    $Warnings = @($Mine | Where-Object { $_.Level -eq 'Warning' }).Count
     $Badge = $Link.Resources['Badge']
     if (-not ($Problems + $Warnings)) { $Badge.Visibility = 'Collapsed'; return }
     $Badge.Child.Text = "$($Problems + $Warnings)"
@@ -11576,7 +12666,7 @@ function Initialize-GlanceTiles {
     if ('FixUpGui.GpuMeter' -as [type]) { [FixUpGui.GpuMeter]::ResetHottest() }
     $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
-    $script:Det.GlanceTimer.Add_Tick({ if ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count) { Update-GlanceLive } })
+    $script:Det.GlanceTimer.Add_Tick({ if (-not $script:Det.SizeMoveOn) { Register-SizeMove }; if ($script:Det.Window.IsVisible -and $script:Det.View -ne 'Connection' -and ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count)) { Update-GlanceLive } })
     Update-GlanceLive
     $script:Det.GlanceTimer.Start()
 }
@@ -11837,6 +12927,10 @@ function Show-DetailRow([string[]]$Names, [string]$Section, [switch]$NoScroll) {
         if ($Stack) { Show-DetailSection $Stack.Parent }
         return
     }
+    Select-DetailRow $Row -NoScroll:$NoScroll
+}
+# Scrolls to a row and lights it up for a moment (-NoScroll: only lights it up).
+function Select-DetailRow($Row, [switch]$NoScroll) {
     if (-not $Row.IsVisible) { $script:Det.DetailsSearch.Text = ''; $script:Det.Window.UpdateLayout() } # (hidden by Find in details)
     if (-not $NoScroll) {
         $Top = $Row.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y
@@ -11850,6 +12944,30 @@ function Show-DetailRow([string[]]$Names, [string]$Section, [switch]$NoScroll) {
     $Fade.BeginTime = [TimeSpan]::FromSeconds(0.8)
     $Fade.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromSeconds(1.2))
     $Brush.BeginAnimation([System.Windows.Media.SolidColorBrush]::ColorProperty, $Fade)
+}
+
+# F8: the next problem or warning below the top of the view (after the last, the first again); Shift+F8 the one above.
+# Only those rows are measured, so it stays quick however long the details are.
+function Show-NextAttention([int]$Step = 1) {
+    $Rows = @(foreach ($Card in @($script:Det.SectionsPanel.Children)) {
+        foreach ($Row in @($Card.Child.Children)) {
+            if ($Row -is [System.Windows.Controls.Grid] -and $Row.Tag -and "$($Row.Tag.Level)" -in 'Problem', 'Warning') { $Row }
+        }
+    })
+    if (-not $Rows) { return }
+    Show-DetailView 'Details'
+    if (@($Rows | Where-Object { -not $_.IsVisible })) { $script:Det.DetailsSearch.Text = ''; $script:Det.Window.UpdateLayout() }
+    $At = $script:Det.DetailsScroll.VerticalOffset + 8 # (Select-DetailRow puts a row 8 pixels below the top)
+    $Tops = @($Rows | ForEach-Object { $_.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y })
+    $Pick = $null
+    if ($Step -gt 0) {
+        for ($i = 0; $i -lt $Rows.Count; $i++) { if ($Tops[$i] -gt $At + 2) { $Pick = $i; break } }
+        if ($null -eq $Pick) { $Pick = 0 }
+    } else {
+        for ($i = $Rows.Count - 1; $i -ge 0; $i--) { if ($Tops[$i] -lt $At - 2) { $Pick = $i; break } }
+        if ($null -eq $Pick) { $Pick = $Rows.Count - 1 }
+    }
+    Select-DetailRow $Rows[$Pick]
 }
 
 function Get-DetailSection([string]$Name) {
@@ -11873,6 +12991,15 @@ function Get-DetailSection([string]$Name) {
     $TitleText = New-DetailText $Name '#1F2328' 'SemiBold' 15
     $TitleText.FontFamily = $Window.FindResource('HeadingFont')
     [void]$Title.Children.Add($TitleText)
+    # After the name, how many problems, warnings and notes it has (Update-SectionBadge), each in its own color.
+    $Count = New-Object System.Windows.Controls.TextBlock
+    $Count.FontSize = 12.5
+    $Count.Margin = New-Object System.Windows.Thickness 12, 0, 0, 0
+    $Count.VerticalAlignment = 'Center'
+    $Count.Visibility = 'Collapsed'
+    [void]$Title.Children.Add($Count)
+    if ($null -eq $script:Det.SectionCounts) { $script:Det.SectionCounts = @{} }
+    $script:Det.SectionCounts[$Name] = $Count
     [void]$Stack.Children.Add($Title)
     $Card.Child = $Stack
     [void]$script:Det.SectionsPanel.Children.Add($Card)
@@ -12396,32 +13523,63 @@ if ($IsAddress) {
     try { $Back = "$(@(Resolve-DnsName -Name $Name -Type PTR -QuickTimeout -ErrorAction Stop | Where-Object { $_.NameHost })[0].NameHost)" } catch { }
     Add-Step 'Name (DNS)' 'Skip' "An address: nothing to look up.$(if ($Back) { " Its name in DNS: $Back." })"
 } else {
-    # What programs get (the hosts file and the cache too), then each DNS server on its own.
+    # What programs get (the hosts file and the cache too), then each DNS server on its own. The cache is read first:
+    # the lookup below fills it.
+    $Cached = @(Get-DnsClientCache -Entry $Name -ErrorAction SilentlyContinue | Where-Object { $_.Type -in 1, 28 -and $_.Data })
     $Clock = [Diagnostics.Stopwatch]::StartNew(); $Failure = $null
     try { $Addresses = @([System.Net.Dns]::GetHostAddresses($Name) | Sort-Object { if ($_.AddressFamily -eq 'InterNetwork') { 0 } else { 1 } }) } catch { $Failure = $_.Exception; while ($Failure.InnerException) { $Failure = $Failure.InnerException } }
     $Took = Get-Ms $Clock
     $HostsLines = @(Get-Content -LiteralPath (Join-Path $env:windir 'System32\drivers\etc\hosts') -ErrorAction SilentlyContinue | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ -and @($_ -split '\s+' | Select-Object -Skip 1) -contains $Name })
-    $Alias = @()
-    try { $Alias = @(Resolve-DnsName -Name $Name -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { "$($_.Type)" -eq 'CNAME' } | ForEach-Object { $_.NameHost }) } catch { }
+    # The answer itself: other names on the way (CNAME), the full name asked for (a short name gets the network's
+    # suffix) and how long it is kept (TTL).
+    $Answer = @()
+    try { $Answer = @(Resolve-DnsName -Name $Name -DnsOnly -QuickTimeout -ErrorAction Stop) } catch { }
+    $Alias = @($Answer | Where-Object { "$($_.Type)" -eq 'CNAME' } | ForEach-Object { $_.NameHost })
+    $Records = @($Answer | Where-Object { $_.IPAddress })
+    $AskedAs = "$(@($Answer | Where-Object { "$($_.Section)" -eq 'Answer' })[0].Name)".TrimEnd('.')
+    $Ttl = if ($Records) { [int]($Records | Measure-Object TTL -Minimum).Minimum } else { $null }
     $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' })
     $Servers = @($Up | ForEach-Object { $_.DNSServer } | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique -First 4)
-    $PerServer = @(); $Knows = 0; $NoSuch = 0
+    $ServerOf = @{} # (which adapter each DNS server is set on)
+    foreach ($C in $Up) { foreach ($A in @($C.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses })) { if ($A -and -not $ServerOf[$A]) { $ServerOf[$A] = "$($C.InterfaceAlias)" } } }
+    # A rule that sends names like this one to particular DNS servers (Name Resolution Policy: set by VPNs, DirectAccess
+    # and company policies), whatever the adapters say.
+    $Rule = @(Get-DnsClientNrptPolicy -ErrorAction SilentlyContinue | Where-Object { $N = "$($_.Namespace)"; $N -and (($N.StartsWith('.') -and $Name.EndsWith($N, [StringComparison]::OrdinalIgnoreCase)) -or $N -ieq $Name) })[0]
+    $PerServer = @(); $Knows = 0; $NoSuch = 0; $ServerTtl = $null
     foreach ($S in $Servers) {
         $Shared.Now = "Asking the DNS server $S..."
         $SClock = [Diagnostics.Stopwatch]::StartNew()
         try {
-            $Got = @(Resolve-DnsName -Name $Name -Server $S -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
+            $Said = @(Resolve-DnsName -Name $Name -Server $S -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress })
+            $Got = @($Said | ForEach-Object { $_.IPAddress })
+            if ($Said -and $null -eq $ServerTtl) { $ServerTtl = [int]($Said | Measure-Object TTL -Minimum).Minimum } # (the server's own answer: the full time)
             $Knows++
-            $PerServer += New-Line "DNS server $S" "$(if ($Got) { $Got -join ', ' } else { 'knows the name, but no address for it' }) ($(Get-Ms $SClock) ms)"
+            $PerServer += New-Line "DNS server $S$(if ($ServerOf[$S]) { " ($($ServerOf[$S]))" })" "$(if ($Got) { $Got -join ', ' } else { 'knows the name, but no address for it' }) ($(Get-Ms $SClock) ms)"
         } catch {
             $Code = [int]$_.Exception.NativeErrorCode
             if ($Code -eq 9003) { $NoSuch++ }
-            $PerServer += New-Line "DNS server $S" "$(switch ($Code) { 9003 { 'no such name' } 1460 { 'no answer (timed out)' } 9002 { 'server failure' } 9501 { 'no address for it' } default { "failed: $($_.Exception.Message)" } }) ($(Get-Ms $SClock) ms)"
+            $PerServer += New-Line "DNS server $S$(if ($ServerOf[$S]) { " ($($ServerOf[$S]))" })" "$(switch ($Code) { 9003 { 'no such name' } 1460 { 'no answer (timed out)' } 9002 { 'server failure' } 9501 { 'no address for it' } default { "failed: $($_.Exception.Message)" } }) ($(Get-Ms $SClock) ms)"
         }
     }
+    # The server's own name for its first address (reverse DNS), when it says something the name does not.
+    $Own = ''
+    if ($Addresses) { try { $Own = "$(@(Resolve-DnsName -Name "$($Addresses[0])" -Type PTR -QuickTimeout -ErrorAction Stop | Where-Object { $_.NameHost })[0].NameHost)".TrimEnd('.') } catch { } }
+    if ($Own -and ($Own -ieq $Name -or $Own -ieq $AskedAs -or @($Alias | Where-Object { "$_".TrimEnd('.') -ieq $Own }).Count)) { $Own = '' }
+    $V4 = @($Addresses | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { "$_" })
+    $V6 = @($Addresses | Where-Object { $_.AddressFamily -eq 'InterNetworkV6' } | ForEach-Object { "$_" })
+    $From = if ($HostsLines) { 'the hosts file on this computer' }
+        elseif ($Cached) { "this computer's DNS cache, where it stays $([int]($Cached | Measure-Object TimeToLive -Minimum).Minimum) more seconds" }
+        elseif ($Addresses) { 'a DNS server (it was not in the cache)' }
     $Lines = @(
-        New-Line 'Addresses' (($Addresses | ForEach-Object { "$_" }) -join ', ')
+        if ($V4) { New-Line 'IPv4 addresses' ($V4 -join ', ') }
+        if ($V6) { New-Line 'IPv6 addresses' ($V6 -join ', ') }
+        if ($AskedAs -and $AskedAs -ine $Name) { New-Line 'Looked up as' "$AskedAs (the network's DNS suffix added to the short name)" }
         if ($Alias) { New-Line 'Another name for' ($Alias -join ' -> ') }
+        if ($From) { New-Line 'Answer from' $From }
+        $(if ($null -ne $ServerTtl) { $Ttl = $ServerTtl }) # (the cache's copy counts down: the server's answer says the full time)
+        if ($null -ne $Ttl) { New-Line 'Kept for' "$Ttl seconds (TTL)$(if ($Ttl -le 60) { ', short: the address changes often, as with content delivery networks' }). A change to this name reaches this computer at most that long after; ipconfig /flushdns forgets it at once." }
+        if ($Own) { New-Line 'Its own name' "$Own (reverse DNS of $($Addresses[0]))" }
+        if ($Rule) { New-Line 'DNS rule' "Names like this go to $(@($Rule.NameServers) -join ', ')$(if (-not @($Rule.NameServers).Count) { 'particular DNS servers' }) (a rule for $($Rule.Namespace), set by a VPN or a company policy)" }
         if ($HostsLines) { New-Line 'Hosts file' ($HostsLines -join '; ') }
         if ($Knows -and $NoSuch) { New-Line 'Note' 'Some DNS servers know this name and others do not: a name inside a company network is often known only to its own DNS servers (or only over its VPN).' }
     ) + $PerServer
@@ -12660,13 +13818,100 @@ if ($Secure -and ($Open -or $Proxy)) {
             }
             return $true
         }.GetNewClosure())
-        $Ssl = New-Object System.Net.Security.SslStream($Client.GetStream(), $false, $Check)
+        # The server's first handshake messages are not encrypted: a copy of them (FixUpTls.Tap) tells the key exchange
+        # it chose, which .NET does not say. Compiled the first time (here, or on the other computer); without it, no
+        # key exchange line.
+        if (-not ('FixUpTls.Tap' -as [type])) {
+            try {
+                Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+namespace FixUpTls {
+// Passes everything through, and keeps the first 16 KB the server sends.
+public class Tap : Stream {
+    readonly Stream inner; readonly MemoryStream seen = new MemoryStream();
+    public Tap(Stream inner) { this.inner = inner; }
+    public override int Read(byte[] buffer, int offset, int count) {
+        int n = inner.Read(buffer, offset, count);
+        if (n > 0 && seen.Length < 16384) seen.Write(buffer, offset, (int)Math.Min(n, 16384 - seen.Length));
+        return n;
+    }
+    public override void Write(byte[] buffer, int offset, int count) { inner.Write(buffer, offset, count); }
+    public override void Flush() { inner.Flush(); }
+    public override bool CanRead { get { return true; } }
+    public override bool CanWrite { get { return true; } }
+    public override bool CanSeek { get { return false; } }
+    public override long Length { get { throw new NotSupportedException(); } }
+    public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+    public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+    public override void SetLength(long value) { throw new NotSupportedException(); }
+    protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
+    static string Group(int id) {
+        switch (id) {
+            case 0x0017: return "P-256 (secp256r1)"; case 0x0018: return "P-384 (secp384r1)"; case 0x0019: return "P-521 (secp521r1)";
+            case 0x001d: return "X25519"; case 0x001e: return "X448";
+            case 0x0100: return "ffdhe2048"; case 0x0101: return "ffdhe3072"; case 0x0102: return "ffdhe4096";
+            case 0x11eb: return "SecP256r1MLKEM768 (post-quantum hybrid)"; case 0x11ec: return "X25519MLKEM768 (post-quantum hybrid)";
+            case 0x11ed: return "SecP384r1MLKEM1024 (post-quantum hybrid)"; case 0x6399: return "X25519Kyber768 (post-quantum draft)";
+            default: return "group 0x" + id.ToString("x4");
+        }
+    }
+    // The key exchange: the key_share of the ServerHello (TLS 1.3), or the curve or the prime's size in the
+    // ServerKeyExchange (TLS 1.2 ECDHE or DHE). Empty when it cannot tell (RSA key exchange, or nothing seen).
+    public string KeyExchange() {
+        byte[] b = seen.ToArray(); MemoryStream hs = new MemoryStream(); int p = 0;
+        while (p + 5 <= b.Length) {
+            int type = b[p], len = (b[p + 3] << 8) | b[p + 4];
+            if (type != 22) break; // (after the handshake's plain part: ChangeCipherSpec or encrypted records)
+            int take = Math.Min(len, b.Length - p - 5); hs.Write(b, p + 5, take); p += 5 + len;
+        }
+        byte[] h = hs.ToArray(); int q = 0; string found = "";
+        while (q + 4 <= h.Length) {
+            int mt = h[q], ml = (h[q + 1] << 16) | (h[q + 2] << 8) | h[q + 3], body = q + 4, end = Math.Min(h.Length, body + ml);
+            try {
+                if (mt == 2) { // ServerHello
+                    int r = body + 2 + 32; r += 1 + h[r]; r += 2 + 1;
+                    if (r + 2 <= end) {
+                        int el = (h[r] << 8) | h[r + 1]; r += 2; int ee = Math.Min(end, r + el);
+                        while (r + 4 <= ee) {
+                            int et = (h[r] << 8) | h[r + 1], elen = (h[r + 2] << 8) | h[r + 3];
+                            if (et == 0x0033 && elen >= 2) found = Group((h[r + 4] << 8) | h[r + 5]);
+                            r += 4 + elen;
+                        }
+                    }
+                } else if (mt == 12 && found == "") { // ServerKeyExchange
+                    if (h[body] == 3) found = Group((h[body + 1] << 8) | h[body + 2]);
+                    else { int pl = (h[body] << 8) | h[body + 1]; if (pl > 64) found = "DH " + (pl * 8) + "-bit"; }
+                }
+            } catch (IndexOutOfRangeException) { }
+            q = body + ml;
+        }
+        return found;
+    }
+}
+}
+"@ -ErrorAction Stop
+            } catch { }
+        }
+        $Net = $Client.GetStream()
+        $Tap = if ('FixUpTls.Tap' -as [type]) { New-Object FixUpTls.Tap $Net } else { $Net }
+        $Ssl = New-Object System.Net.Security.SslStream($Tap, $false, $Check)
         $Clock = [Diagnostics.Stopwatch]::StartNew()
         $Ssl.AuthenticateAsClient($Sni, $null, [System.Security.Authentication.SslProtocols]::None, $false)
         $Took = Get-Ms $Clock
         $Cert = $Seen.Cert
         $Protocol = "$($Ssl.SslProtocol)" -replace '^Tls(\d)(\d)$', 'TLS $1.$2' -replace '^Tls$', 'TLS 1.0'
         $Cipher = if ($Ssl.PSObject.Properties['NegotiatedCipherSuite']) { "$($Ssl.NegotiatedCipherSuite)" } else { "$($Ssl.CipherAlgorithm) $($Ssl.CipherStrength)-bit" }
+        $Exchange = if ($Tap -ne $Net) { try { $Tap.KeyExchange() } catch { '' } } else { '' }
+        # The certificate's own key and how it is signed.
+        $KeyText = ''
+        try {
+            $Rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)
+            if ($Rsa) { $KeyText = "RSA $($Rsa.KeySize)-bit" }
+            else { $Ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert); if ($Ec) { $KeyText = "ECDSA $($Ec.KeySize)-bit" } }
+        } catch { }
+        if (-not $KeyText) { $KeyText = "$($Cert.PublicKey.Oid.FriendlyName)" }
+        $Signed = "$($Cert.SignatureAlgorithm.FriendlyName)"
         $For = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
         $By = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $true)
         $San = @($Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })[0]
@@ -12689,6 +13934,8 @@ if ($Secure -and ($Open -or $Proxy)) {
             if ($Seen.Path.Count -gt 1) { New-Line 'Chain' ($Seen.Path -join ' > ') }
             New-Line 'Valid until' "$($Cert.NotAfter.ToString('d')) ($(if ($Left -ge 0) { "$Left day$(if ($Left -ne 1) { 's' }) left" } else { 'ran out' }))"
             New-Line 'Protocol' "$Protocol, $Cipher"
+            if ($Exchange) { New-Line 'Key exchange' "$Exchange$(if ($Exchange -match 'post-quantum') { ': safe from future quantum computers as well' })" }
+            if ($KeyText) { New-Line 'Certificate key' "$KeyText$(if ($Signed) { ", signed with $Signed" })" }
             if (-not $Open) { New-Line 'Through' "the proxy $($Proxy.Authority)" }
             if ($Inspector) { New-Line 'Inspected by' "$Inspector opens secure connections to look inside them: the certificate is its own, not the server's." }
             if ($Unsure) { New-Line 'Revocation' 'could not be checked (the list of revoked certificates could not be reached)' }
@@ -12713,7 +13960,7 @@ $Reasons = @{ '200' = 'OK'; '201' = 'Created'; '202' = 'Accepted'; '204' = 'No C
 $Curl = Join-Path $env:windir 'System32\curl.exe'
 if ($Web -and ($Open -or $Proxy)) {
     $Shared.Now = 'Asking for the page (curl)...'
-    $Format = '\n@@FIXUP %{http_code}|%{http_connect}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_pretransfer}|%{time_starttransfer}|%{time_total}|%{time_redirect}|%{num_redirects}|%{url_effective}|%{size_download}|%{remote_ip}'
+    $Format = '\n@@FIXUP %{http_code}|%{http_connect}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_pretransfer}|%{time_starttransfer}|%{time_total}|%{time_redirect}|%{num_redirects}|%{url_effective}|%{size_download}|%{remote_ip}|%{http_version}'
     $Base = @('-sS', '-o', 'NUL', '-D', '-', '-L', '--max-redirs', '5', '--connect-timeout', '5', '--max-time', '12', '-A', 'Windows-Fix-Up-connection-check')
     if ($Proxy) { $Base += '-x', "$($Proxy.Scheme)://$($Proxy.Authority)", '--proxy-anyauth', '--proxy-user', ':' }
     $Note = ''; $Extra = @()
@@ -12757,6 +14004,7 @@ if ($Web -and ($Open -or $Proxy)) {
                     if ([int]$F[9] -gt 0) { New-Line 'Ends at' $F[10] }
                     New-Line 'Server' $Server
                     New-Line 'Through' $(if ($Proxy) { "the proxy $($Proxy.Authority)" } else { "directly, to $($F[12])" })
+                    if ($F.Count -gt 13 -and $F[13] -and $F[13] -ne '0') { New-Line 'HTTP version' "HTTP/$($F[13])" }
                     New-Line 'Downloaded' "$('{0:N0}' -f [double]$F[11]) bytes"
                     if ($Note) { New-Line 'Note' $Note }
                     New-Line 'Try it yourself' $Command $Command
@@ -13663,7 +14911,7 @@ return @{
 }
 '@
 
-# The watch (the button under "Network ports in use"): two scheduled tasks that run as SYSTEM when Windows logs an
+# The watch (the button under "Network ports"): two scheduled tasks that run as SYSTEM when Windows logs an
 # event, and write what they find to the Application log (source Windows-Fix-Up) for the timeline. Their scripts are
 # kept in Program Files, where only administrators can change them (a task that runs as SYSTEM must not run a file
 # other accounts can replace).
@@ -14320,6 +15568,45 @@ function Update-RowMenu($Row, $OpenArgs) {
         Add-MenuCopy $Menu 'Copy' $Node.SelectedText
         [void]$Menu.Items.Add((New-MenuLine))
     }
+    # A table's row under the pointer (see New-GridRow): its value there, the row or the rows picked, a column.
+    $Line = $OpenArgs.OriginalSource
+    while ($Line -and $Line -ne $Row -and -not ($Line -is [System.Windows.Controls.Border] -and $Line.Tag -is [hashtable] -and $Line.Tag.ContainsKey('Cells') -and $Line.Resources.Contains('Table'))) {
+        $Line = if ($Line -is [System.Windows.Media.Visual]) { [System.Windows.Media.VisualTreeHelper]::GetParent($Line) } elseif ($Line -is [System.Windows.FrameworkContentElement]) { $Line.Parent } else { $null }
+    }
+    if ($Line -and $Line -ne $Row) {
+        $T = $Line.Resources['Table']; $Rec = $Line.Tag
+        Select-GridRow $T $Line -Menu
+        # The column under the pointer (the badges' column counts as the first).
+        $Cells = $Line.Child; $X = [System.Windows.Input.Mouse]::GetPosition($Cells).X; $At = 0; $Sum = 0.0
+        for ($d = 0; $d -lt $Cells.ColumnDefinitions.Count; $d++) { $Sum += $Cells.ColumnDefinitions[$d].ActualWidth; if ($X -lt $Sum) { $At = $d; break }; $At = $d }
+        $k = if ($T.HasBadges) { [Math]::Max(0, $At - 1) } else { $At }
+        $C = $T.Columns[[Math]::Min($k, $T.Columns.Count - 1)]
+        $V = Get-GridCellText $C $Rec
+        if ($V) { Add-MenuCopy $Menu "Copy $($C.Title): $(if ($V.Length -gt 40) { $V.Substring(0, 39) + '...' } else { $V })" $V }
+        while ($script:GridBacklog.Contains($T)) { [void]$script:GridBacklog.Remove($T); Update-DetailGrid $T } # (rows still to make: all of them, to copy)
+        $Shown = @($T.Rows | Where-Object { $_.Visibility -eq 'Visible' })
+        $Picked = @($Shown | Where-Object { $T.Picked.Contains("$($_.Tag.Key)") })
+        if ($Picked.Count -gt 1) { Add-MenuCopy $Menu "Copy the $($Picked.Count) selected rows (for Excel)" (Get-GridRowsText $T $Picked) }
+        else { Add-MenuCopy $Menu 'Copy this row' (Get-GridRowText $T $Rec) }
+        if ($Shown.Count -lt $T.Records.Count -and $Shown.Count) { Add-MenuCopy $Menu "Copy the $($Shown.Count) rows shown (for Excel)" (Get-GridRowsText $T $Shown) }
+        # What the row itself offers to copy whole (a scheduled task's command, in full): @{ Label; Value } each.
+        foreach ($Extra in @($Rec.Data._Copy | Where-Object { $_ -and $_.Value })) { Add-MenuCopy $Menu "Copy $($Extra.Label)" "$($Extra.Value)" }
+        # One column, of the rows selected or shown: the columns are listed in the menu itself, under a heading, not in
+        # a submenu (a submenu closes as the pointer crosses the entry under it on its way there).
+        $From = if ($Picked.Count -gt 1) { $Picked } else { $Shown }
+        [void]$Menu.Items.Add((New-MenuLine))
+        $Head = New-Object System.Windows.Controls.MenuItem
+        $Words = New-Object System.Windows.Controls.TextBlock
+        $Words.Text = "Copy a column ($(if ($Picked.Count -gt 1) { "of the $($Picked.Count) selected rows" } else { "of the $($Shown.Count) rows shown" })):"
+        $Words.Foreground = New-Brush '#6B7280'; $Words.FontSize = 11.5
+        $Head.Header = $Words; $Head.IsHitTestVisible = $false; $Head.Focusable = $false
+        [void]$Menu.Items.Add($Head)
+        foreach ($Each in $T.Columns) {
+            Add-MenuCopy $Menu "$($Each.Title)" (@($From | ForEach-Object { Get-GridCellText $Each $_.Tag }) -join "`r`n")
+            $Menu.Items[$Menu.Items.Count - 1].Header.Margin = '12,0,0,0'
+        }
+        [void]$Menu.Items.Add((New-MenuLine))
+    }
     if ($Item.Value) {
         $Short = if ($Item.Value.Length -gt 40) { $Item.Value.Substring(0, 39) + '...' } else { $Item.Value }
         Add-MenuCopy $Menu "Copy `"$Short`"" $Item.Value
@@ -14327,7 +15614,8 @@ function Update-RowMenu($Row, $OpenArgs) {
     # Fields with names of their own (IPv4 address, Build) get an entry each; a list (members, connections) is copied whole.
     $Fields = @($Item.Fields)
     $IsList = $Item.Table -or $Fields.Count -gt 8 -or @($Fields | Where-Object { -not $_.Label }).Count
-    if ($Fields.Count -and -not $IsList) { foreach ($F in $Fields) { Add-MenuCopy $Menu "Copy $($F.Label)" $F.Value } }
+    if ($Item.Grid) { } # (a table: its rows and columns are copied from its own entries, above)
+    elseif ($Fields.Count -and -not $IsList) { foreach ($F in $Fields) { Add-MenuCopy $Menu "Copy $($F.Label)" $F.Value } }
     elseif ($Fields.Count) { Add-MenuCopy $Menu 'Copy the list' (@($Fields | ForEach-Object { if ($_.Label) { "$($_.Label)`t$($_.Value)" } else { $_.Value } }) -join "`r`n") }
     $Commands = @($Fields | Where-Object { $_.Copy } | ForEach-Object { $_.Copy } | Select-Object -Unique) # (program updates)
     if ($Commands) { Add-MenuCopy $Menu 'Copy the commands' ($Commands -join "`r`n") }
@@ -14347,26 +15635,29 @@ function Update-RowMenu($Row, $OpenArgs) {
 # heading is clicked, and the other way when it is clicked again. Each table's sort is kept while the window is open,
 # so Refresh keeps it. A Date column can mark the rows of the last 30 days New; a Size column has a bar against the
 # biggest; badges count in the summary, where a click shows only those rows; double-click a row with a folder to open
-# it (on this computer). The row's fields still hold every line, for Find, Copy and the report.
+# it (on this computer). The row's fields still hold every line, for Find, Copy and the report. A live row (Connections)
+# updates its table in place (Update-DetailGridData): rows that did not change stay, and the filter, the summary's
+# choice and the scroll stay with them.
 $GridBadgeLook = @{
     Ok = @{ Back = '#E7F4E7'; Color = '#107C10' }
     Info = @{ Back = '#E8F1FB'; Color = '#0067C0' }
     Warning = @{ Back = '#FEF0C7'; Color = '#B54708' }
     Problem = @{ Back = '#FECDCA'; Color = '#B42318' }
 }
-# The columns of a heading or a row. -Badges: a column for the badges after the first one, as wide as the widest (the
-# same in every row: a shared size), so that they line up and do not take the name's room.
-function Add-GridColumns($Grid, $Columns, [switch]$Badges) {
+# The columns of a heading or a row. -Badges: a column for the badges after the first one, as wide as the widest
+# ($BadgeWidth, the same in every row: see Measure-GridBadgeWidth), so that they line up and do not take the name's
+# room. (Not a shared size: with one, each row added made every row of the table measure itself again.)
+function Add-GridColumns($Grid, $Columns, [switch]$Badges, [double]$BadgeWidth = 0) {
     $k = 0
     foreach ($C in $Columns) {
         $D = New-Object System.Windows.Controls.ColumnDefinition
         if ($C.Width) { $D.Width = New-Object System.Windows.GridLength ([double]$C.Width) }
-        else { $D.Width = New-Object System.Windows.GridLength $(if ($C.Star) { [double]$C.Star } else { 1.0 }), ([System.Windows.GridUnitType]::Star); $D.MinWidth = $(if ($k -eq 0) { 150 } else { 70 }) }
+        else { $D.Width = New-Object System.Windows.GridLength $(if ($C.Star) { [double]$C.Star } else { 1.0 }), ([System.Windows.GridUnitType]::Star); $D.MinWidth = $(if ($C.Min) { [double]$C.Min } elseif ($k -eq 0) { 150 } else { 70 }) }
         [void]$Grid.ColumnDefinitions.Add($D)
         if ($k -eq 0 -and $Badges) {
             $B = New-Object System.Windows.Controls.ColumnDefinition
-            $B.Width = [System.Windows.GridLength]::Auto
-            $B.SharedSizeGroup = 'Badges'
+            if ($BadgeWidth -gt 0) { $B.Width = New-Object System.Windows.GridLength $BadgeWidth }
+            else { $B.Width = [System.Windows.GridLength]::Auto; $B.SharedSizeGroup = 'Badges' }
             [void]$Grid.ColumnDefinitions.Add($B)
         }
         $k++
@@ -14417,24 +15708,15 @@ function Format-GridAgo($When) {
     return "$([int][Math]::Floor($Days / 365.25)) years ago"
 }
 
-function New-DetailGrid($Item) {
-    $G = $Item.Grid
-    $Columns = @($G.Columns)
-    $First = $Columns[0].Key
+# Each row's values as they sort (a value a row does not have is $null, and goes last), the words the filter looks in,
+# and a key that says whether a row is the same as before (its values, or its _Key).
+function ConvertTo-GridRecords($G, $Columns) {
     $Today = (Get-Date).Date
-    $SizeKey = @($Columns | Where-Object { $_.Kind -eq 'Size' } | ForEach-Object { $_.Key })[0]
-    $Noun = if ($G.Noun) { "$($G.Noun)" } else { 'items' }
-    if (-not $script:Det.GridSort) { $script:Det.GridSort = @{} }
-    if (-not $script:Det.GridSort.ContainsKey($Item.Name)) {
-        $script:Det.GridSort[$Item.Name] = if ($G.Sort) { @{ Key = "$($G.Sort.Key)"; Down = [bool]$G.Sort.Down } } else { @{ Key = $First; Down = $false } }
-    }
-    $T = @{ Name = $Item.Name; Columns = $Columns; First = $First; Rows = New-Object System.Collections.ArrayList; Heads = @{}; Query = ''; Only = ''; Pills = @(); Count = $null; Body = $null; Empty = $null; Noun = $Noun }
-
-    # Each row's values as they sort (a value a row does not have is $null, and goes last), and the words the filter looks in.
-    $Records = @(foreach ($R in @($G.Rows)) {
-        $Sort = @{}; $Words = @()
+    foreach ($R in @($G.Rows)) {
+        $Sort = @{}; $Words = @(); $Values = @()
         foreach ($C in $Columns) {
             $V = $R[$C.Key]
+            $Values += "$V"
             $Sort[$C.Key] = switch ("$($C.Kind)") {
                 'Date' { ConvertFrom-GridDate "$V" }
                 'Size' { if ([double]$V -gt 0) { [double]$V } else { $null } }
@@ -14447,29 +15729,38 @@ function New-DetailGrid($Item) {
             }
             if ($C.Kind -notin 'Date', 'Size', 'Number' -and "$V") { $Words += "$V" }
         }
-        $New = [bool]($G.New -and $Sort[$G.New] -and $Sort[$G.New] -ge $Today.AddDays(-30))
+        $New = [bool]($G.New -and -not $R._NotNew -and $Sort[$G.New] -and $Sort[$G.New] -ge $Today.AddDays(-30))
         $Badges = @(@($R._Badge) | Where-Object { $_ })
-        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges }
-    })
-    $Biggest = 1.0; $Total = 0.0
-    if ($SizeKey) { foreach ($Rec in $Records) { $S = [double]$Rec.Sort[$SizeKey]; $Total += $S; if ($S -gt $Biggest) { $Biggest = $S } } }
-
-    $HasBadges = [bool]@($Records | Where-Object { $_.New -or $_.Badges }).Count
-    $Box = New-Object System.Windows.Controls.StackPanel
-    $Box.Margin = New-Object System.Windows.Thickness 0, 8, 0, 4
-    [System.Windows.Controls.Grid]::SetIsSharedSizeScope($Box, $true)
-
-    # The summary: how many, the space they take and the biggest (with sizes), and how many are new or have each
-    # badge: a click on one of those shows only those rows (again for all).
-    $Sum = New-Object System.Windows.Controls.WrapPanel
-    [void]$Sum.Children.Add((New-GridPill "$($Records.Count) $Noun" '#E8F1FB' '#0067C0'))
-    if ($SizeKey -and $Total -ge 1MB) { $P = New-GridPill "$(Format-SizeText $Total) in all"; $P.ToolTip = 'The space they say they take. Some do not say, so it can be more.'; [void]$Sum.Children.Add($P) }
+        $Look = ($Values + @($Badges | ForEach-Object { "$($_.Text)" }) + @("$($R._Tip)", "$([bool]$R._Dim)") + @(if ($R._Text) { foreach ($C in $Columns) { "$($R._Text[$C.Key])" } })) -join "`t"
+        $Key = if ($R._Key) { "$($R._Key)" } else { $Look }
+        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges; Key = $Key; Look = $Look; Cells = $null; Row = $null; Show = $false }
+    }
+}
+# The biggest and the total of a Size column, for its bars and the summary.
+function Measure-GridSizes($T) {
+    $T.Biggest = 1.0; $T.Total = 0.0
+    if ($T.SizeKey) { foreach ($Rec in $T.Records) { $S = [double]$Rec.Sort[$T.SizeKey]; $T.Total += $S; if ($S -gt $T.Biggest) { $T.Biggest = $S } } }
+}
+# The summary: how many, the space they take and the biggest (with sizes), and how many are new or have each badge: a
+# click on one of those shows only those rows (again for all). Made again when a live table changes; the choice stays
+# while its count is there.
+function Update-GridSummary($T) {
+    $Sum = $T.Sum; $SizeKey = $T.SizeKey
+    # Rows marked _Extra (Windows' own drivers, say) count only while they are shown (see the pill at the end).
+    $ExtraCount = @($T.Records | Where-Object { $_.Data._Extra }).Count
+    $Records = @(if ($T.ShowExtra) { $T.Records } else { $T.Records | Where-Object { -not $_.Data._Extra } })
+    $Sum.Children.Clear(); $T.Pills = @()
+    [void]$Sum.Children.Add((New-GridPill "$($Records.Count) $($T.Noun)" '#E8F1FB' '#0067C0'))
+    if ($SizeKey -and $T.Total -ge 1MB) { $P = New-GridPill "$(Format-SizeText $T.Total) in all"; $P.ToolTip = if ($T.G.SizeTip) { "$($T.G.SizeTip)" } else { 'The space they say they take. Some do not say, so it can be more.' }; [void]$Sum.Children.Add($P) }
     $Filters = @()
     $NewCount = @($Records | Where-Object { $_.New }).Count
     if ($NewCount) { $Filters += @{ Key = 'New'; Text = "$NewCount new in the last 30 days"; Level = 'Ok'; Tip = 'Show only the ones from the last 30 days (click again for all)' } }
     foreach ($Group in @($Records | ForEach-Object { $_.Badges } | Group-Object { "$($_.Text)" } | Sort-Object Count -Descending)) {
-        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $($Group.Name.ToLowerInvariant())"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
+        # (a Pill "account gone|accounts gone": the first for one, the second for more)
+        $Words = if ($Group.Group[0].Pill) { $Forms = "$($Group.Group[0].Pill)" -split '\|'; if ($Group.Count -eq 1 -or $Forms.Count -eq 1) { $Forms[0] } else { $Forms[1] } } else { $Group.Name.ToLowerInvariant() }
+        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $Words"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
     }
+    if ($T.Only -and -not @($Filters | Where-Object { $_.Key -eq $T.Only }).Count) { $T.Only = '' }
     foreach ($F in $Filters) {
         $Look = $GridBadgeLook[$F.Level]; if (-not $Look) { $Look = $GridBadgeLook.Info }
         $P = New-GridPill $F.Text $Look.Back $Look.Color
@@ -14477,7 +15768,7 @@ function New-DetailGrid($Item) {
         $P.ToolTip = $F.Tip
         # A border that shows while it filters; always there, so the pill does not change size.
         $P.BorderThickness = New-Object System.Windows.Thickness 1.5
-        $P.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+        $P.BorderBrush = if ($T.Only -eq $F.Key) { New-Brush $Look.Color } else { [System.Windows.Media.Brushes]::Transparent }
         $P.Padding = New-Object System.Windows.Thickness 8.5, 1.5, 8.5, 2.5
         $P.Tag = @{ Table = $T; Key = $F.Key; Color = $Look.Color }
         $P.Add_MouseLeftButtonUp({
@@ -14491,15 +15782,53 @@ function New-DetailGrid($Item) {
     }
     if ($SizeKey) {
         $Big = @($Records | Where-Object { $_.Sort[$SizeKey] -ge 1MB } | Sort-Object { $_.Sort[$SizeKey] } -Descending | Select-Object -First 1)
-        if ($Big) { [void]$Sum.Children.Add((New-GridPill "Biggest: $($Big[0].Data[$First]), $(Format-SizeText $Big[0].Sort[$SizeKey])")) }
+        if ($Big) { [void]$Sum.Children.Add((New-GridPill "Biggest: $($Big[0].Data[$T.First]), $(Format-SizeText $Big[0].Sort[$SizeKey])")) }
     }
-    if ($Sum.Children.Count -gt 1 -or $Records.Count -gt 8) { [void]$Box.Children.Add($Sum) }
+    if ($ExtraCount) {
+        # The rows kept out of sight: a click shows them (and counts them above), again hides them.
+        $P = New-GridPill $(if ($T.ShowExtra) { "Hide $($T.G.Extra.Text)" } else { "Show $($T.G.Extra.Text) ($ExtraCount)" })
+        $P.Cursor = [System.Windows.Input.Cursors]::Hand
+        $P.ToolTip = "$($T.G.Extra.Tip)"
+        $P.BorderThickness = New-Object System.Windows.Thickness 1.5
+        $P.BorderBrush = if ($T.ShowExtra) { New-Brush '#4B5563' } else { [System.Windows.Media.Brushes]::Transparent }
+        $P.Padding = New-Object System.Windows.Thickness 8.5, 1.5, 8.5, 2.5
+        $P.Tag = $T
+        $P.Add_MouseLeftButtonUp({ $S = $this.Tag; $S.ShowExtra = -not $S.ShowExtra; Update-GridSummary $S; Update-DetailGrid $S })
+        [void]$Sum.Children.Add($P)
+    }
+    $Sum.Visibility = if ($Sum.Children.Count -gt 1 -or $Records.Count -gt 8 -or $T.G.Filter) { 'Visible' } else { 'Collapsed' }
+}
+function New-DetailGrid($Item) {
+    $G = $Item.Grid
+    $Columns = @($G.Columns)
+    $First = $Columns[0].Key
+    $SizeKey = @($Columns | Where-Object { $_.Kind -eq 'Size' } | ForEach-Object { $_.Key })[0]
+    $Noun = if ($G.Noun) { "$($G.Noun)" } else { 'items' }
+    if (-not $script:Det.GridSort) { $script:Det.GridSort = @{} }
+    if (-not $script:Det.GridSort.ContainsKey($Item.Name)) {
+        $script:Det.GridSort[$Item.Name] = if ($G.Sort) { @{ Key = "$($G.Sort.Key)"; Down = [bool]$G.Sort.Down } } else { @{ Key = $First; Down = $false } }
+    }
+    $T = @{ Picked = (New-Object 'System.Collections.Generic.HashSet[string]'); Anchor = ''; Name = $Item.Name; G = $G; Columns = $Columns; First = $First; SizeKey = $SizeKey; Rows = New-Object System.Collections.ArrayList; Heads = @{}; Query = ''; Only = ''; Pills = @(); Count = $null; Body = $null; Empty = $null; Noun = $Noun; Sum = $null; Local = -not $script:Det.Target }
+
+    $Records = @(ConvertTo-GridRecords $G $Columns)
+    $T.Records = $Records; Measure-GridSizes $T
+
+    $HasBadges = [bool]@($Records | Where-Object { $_.New -or $_.Badges }).Count
+    $Box = New-Object System.Windows.Controls.StackPanel
+    $Box.Margin = New-Object System.Windows.Thickness 0, 8, 0, 4
+    [System.Windows.Controls.Grid]::SetIsSharedSizeScope($Box, $true)
+
+    $T.HasBadges = $HasBadges
+    $T.BadgeWidth = if ($HasBadges) { Measure-GridBadgeWidth $T } else { 0 }
+    $T.Sum = New-Object System.Windows.Controls.WrapPanel
+    [void]$Box.Children.Add($T.Sum)
+    Update-GridSummary $T
 
     # The filter (for longer lists), and how many it shows.
     $Bar = New-Object System.Windows.Controls.DockPanel
     $Bar.Margin = New-Object System.Windows.Thickness 0, 4, 0, 8
-    if ($Records.Count -gt 8) {
-        $Words = @($Columns | Where-Object { $_.Kind -notin 'Date', 'Size', 'Number' } | ForEach-Object { "$($_.Title)".ToLowerInvariant() })
+    if ($Records.Count -gt 8 -or $G.Filter) {
+        $Words = @($Columns | Where-Object { $_.Kind -notin 'Date', 'Size', 'Number' } | ForEach-Object { if ($_.Hint) { "$($_.Hint)" } else { "$($_.Title)".ToLowerInvariant() } }) # (Hint: the word for it in the filter's hint, when not its title)
         $Hint = if ($Words.Count -gt 1) { "Filter by $(($Words[0..($Words.Count - 2)]) -join ', ') or $($Words[-1])" } else { "Filter by $($Words[0])" }
         $Filter = New-EndpointInput 0xE71C $Hint
         $Filter.Frame.Width = 340
@@ -14530,7 +15859,7 @@ function New-DetailGrid($Item) {
     $Head.CornerRadius = New-Object System.Windows.CornerRadius 8, 8, 0, 0
     $Head.Padding = New-Object System.Windows.Thickness 12, 0, 12, 0
     $HeadGrid = New-Object System.Windows.Controls.Grid
-    Add-GridColumns $HeadGrid $Columns -Badges:$HasBadges
+    Add-GridColumns $HeadGrid $Columns -Badges:$HasBadges -BadgeWidth $T.BadgeWidth
     for ($k = 0; $k -lt $Columns.Count; $k++) {
         $C = $Columns[$k]
         $Cell = New-Object System.Windows.Controls.Border
@@ -14577,90 +15906,231 @@ function New-DetailGrid($Item) {
     $T.Body = $Body
     [void]$Box.Children.Add($Frame)
 
-    $Local = -not $script:Det.Target
-    foreach ($Rec in $Records) {
-        $R = $Rec.Data
-        $Dim = [bool]$R._Dim
-        $Row = New-Object System.Windows.Controls.Border
-        $Row.CornerRadius = New-Object System.Windows.CornerRadius 4
-        $Row.Padding = New-Object System.Windows.Thickness 8, 6, 8, 6
-        $Row.Background = [System.Windows.Media.Brushes]::Transparent
-        $Row.Tag = $Rec
-        $Grid = New-Object System.Windows.Controls.Grid
-        Add-GridColumns $Grid $Columns -Badges:$HasBadges
-        for ($k = 0; $k -lt $Columns.Count; $k++) {
-            $C = $Columns[$k]; $V = $R[$C.Key]
-            $Color = if ($Dim) { '#8A9099' } elseif ($k -eq 0) { '#1F2328' } else { '#4B5563' }
-            $Cell = switch ("$($C.Kind)") {
-                'Date' {
-                    $When = $Rec.Sort[$C.Key]
-                    $Text = if (-not $When) { '' } elseif ("$V".Length -gt 10) { $When.ToString('g') } else { $When.ToString('d') }
-                    $D = New-GridCell $Text $Color; if ($When) { $D.ToolTip = Format-GridAgo $When }; $D
-                }
-                'Number' { New-GridCell $(if ($null -ne $Rec.Sort[$C.Key]) { '{0:N0}' -f $Rec.Sort[$C.Key] } else { '' }) $Color }
-                'Size' {
-                    $S = New-Object System.Windows.Controls.StackPanel
-                    $S.Orientation = 'Horizontal'
-                    $Bytes = [double]$Rec.Sort[$C.Key]
-                    if ($Bytes -gt 0) {
-                        $W = New-GridCell $(if ($Bytes -lt 1MB) { 'under 1 MB' } else { Format-SizeText $Bytes }) $Color
-                        $W.MinWidth = 62; $W.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
-                        [void]$S.Children.Add($W)
-                        $Track = New-Object System.Windows.Controls.Border
-                        $Track.Width = 48; $Track.Height = 4
-                        $Track.CornerRadius = New-Object System.Windows.CornerRadius 2
-                        $Track.Background = New-Brush '#E1E5EB'
-                        $Track.VerticalAlignment = 'Center'
-                        $Fill = New-Object System.Windows.Controls.Border
-                        $Fill.Width = [Math]::Max(2.0, 48 * $Bytes / $Biggest)
-                        $Fill.CornerRadius = New-Object System.Windows.CornerRadius 2
-                        $Fill.Background = New-Brush $(if ($Dim) { '#8A9099' } else { '#0067C0' })
-                        $Fill.HorizontalAlignment = 'Left'
-                        $Track.Child = $Fill
-                        [void]$S.Children.Add($Track)
-                    }
-                    $S
-                }
-                default {
-                    $Words = New-GridCell "$V" $Color $(if ($k -eq 0) { 'SemiBold' } else { 'Normal' })
-                    if ("$V".Length -gt 24) { $Words.ToolTip = "$V" }
-                    $Words
-                }
-            }
-            [System.Windows.Controls.Grid]::SetColumn($Cell, $(if ($HasBadges -and $k -gt 0) { $k + 1 } else { $k }))
-            [void]$Grid.Children.Add($Cell)
-            if ($k -eq 0 -and ($Rec.New -or $Rec.Badges)) {
-                # Its badges (and New), in their column after the first.
-                $Marks = New-Object System.Windows.Controls.StackPanel
-                $Marks.Orientation = 'Horizontal'
-                $Marks.Margin = New-Object System.Windows.Thickness 0, 0, 4, 0
-                foreach ($B in $Rec.Badges) { [void]$Marks.Children.Add((New-GridBadge "$($B.Text)" "$($B.Level)" "$($B.Tip)")) }
-                if ($Rec.New) { [void]$Marks.Children.Add((New-GridBadge 'New' 'Ok' "From $(Format-GridAgo $Rec.Sort[$G.New])")) }
-                [System.Windows.Controls.Grid]::SetColumn($Marks, 1)
-                [void]$Grid.Children.Add($Marks)
-            }
-        }
-        $Row.Child = $Grid
-        $Tip = @(if ($R._Tip) { "$($R._Tip)" })
-        if ($R._Folder -and $Local) { $Tip += 'Double-click to open its folder.' }
-        if ($Tip) { $Row.ToolTip = $Tip -join "`n" }
-        $Row.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA' })
-        $Row.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
-        if ($Local -and $R._Folder) {
-            $Row.Add_MouseLeftButtonDown({
-                param($S, $E)
-                $Folder = "$($S.Tag.Data._Folder)"
-                if ($E.ClickCount -eq 2 -and (Test-Path -LiteralPath $Folder -PathType Container)) { $E.Handled = $true; Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$Folder`"" }
-            })
-        }
-        [void]$T.Rows.Add($Row)
-    }
     $T.Empty = New-DetailText "Nothing matches." '#6B7280' 'Normal' 12
     $T.Empty.Margin = New-Object System.Windows.Thickness 8, 8, 8, 8
+    $Box.Tag = $T # (for the live updates: Update-DetailGridData)
     Update-DetailGrid $T -Sort
     return $Box
 }
 
+# What a cell shows: a date in this computer's format, a number with its separators (or none: Plain), or the row's own
+# words for it (_Text, such as "3.2%" for a number that sorts as 3.2).
+function Get-GridCellText($C, $Rec) {
+    $V = $Rec.Data[$C.Key]
+    if ($Rec.Data._Text -and $Rec.Data._Text.ContainsKey($C.Key)) { return "$($Rec.Data._Text[$C.Key])" }
+    switch ("$($C.Kind)") {
+        'Date' { $When = $Rec.Sort[$C.Key]; if (-not $When) { return '' } elseif ("$V".Length -gt 10) { return $When.ToString('g') } else { return $When.ToString('d') } }
+        'Number' { if ($null -ne $Rec.Sort[$C.Key]) { return ($(if ($C.Plain) { '{0}' } else { '{0:N0}' })) -f $Rec.Sort[$C.Key] } else { return '' } }
+        'Size' { $Bytes = [double]$Rec.Sort[$C.Key]; if ($Bytes -lt 1MB) { return 'under 1 MB' } else { return (Format-SizeText $Bytes) } }
+    }
+    return "$V"
+}
+# A cell's tip: how long ago, for a date; all of its words, when they may be cut short.
+function Get-GridCellTip($C, $Rec, [string]$Text) {
+    if ("$($C.Kind)" -eq 'Date') { return $(if ($Rec.Sort[$C.Key]) { Format-GridAgo $Rec.Sort[$C.Key] } else { $null }) }
+    if ("$($C.Kind)" -in 'Number', 'Size') { return $null }
+    if ($Text.Length -gt $(if ($C.Width) { 10 } else { 16 })) { return $Text } # (in case it is cut short)
+    return $null
+}
+function Get-GridRowTip($T, $Rec) {
+    $Tip = @(if ($Rec.Data._Tip) { "$($Rec.Data._Tip)" })
+    if ($Rec.Data._Folder -and $T.Local) { $Tip += 'Double-click to open its folder.' }
+    if ($Tip) { return ($Tip -join "`n") } else { return $null }
+}
+# Selecting rows, to copy only some (see Update-RowMenu): a click selects one row (again: none), Ctrl+click adds or
+# takes away one, Shift+click selects every row shown from the last one clicked. Rows are picked by their key ($T.Picked), so
+# a pick stays through sorting, filtering and live updates.
+function Select-GridRow($T, $Row, [switch]$Menu) {
+    $Key = "$($Row.Tag.Key)"
+    $Mods = [System.Windows.Input.Keyboard]::Modifiers
+    if ($Menu) { if (-not $T.Picked.Contains($Key)) { $T.Picked.Clear(); [void]$T.Picked.Add($Key); $T.Anchor = $Key } }
+    elseif ($Mods -band [System.Windows.Input.ModifierKeys]::Shift -and $T.Anchor) {
+        $Shown = @($T.Rows | Where-Object { $_.Visibility -eq 'Visible' })
+        $From = -1; $To = -1
+        for ($i = 0; $i -lt $Shown.Count; $i++) { $K = "$($Shown[$i].Tag.Key)"; if ($K -eq $T.Anchor) { $From = $i }; if ($K -eq $Key) { $To = $i } }
+        if ($From -lt 0) { $From = $To }
+        if (-not ($Mods -band [System.Windows.Input.ModifierKeys]::Control)) { $T.Picked.Clear() }
+        foreach ($i in [Math]::Min($From, $To)..[Math]::Max($From, $To)) { [void]$T.Picked.Add("$($Shown[$i].Tag.Key)") }
+    }
+    elseif ($Mods -band [System.Windows.Input.ModifierKeys]::Control) { if (-not $T.Picked.Remove($Key)) { [void]$T.Picked.Add($Key) }; $T.Anchor = $Key }
+    else { $Only = $T.Picked.Count -eq 1 -and $T.Picked.Contains($Key); $T.Picked.Clear(); if (-not $Only) { [void]$T.Picked.Add($Key) }; $T.Anchor = $Key }
+    Update-GridPicks $T
+}
+function Update-GridPicks($T) {
+    foreach ($R in $T.Rows) {
+        $R.Background = if ($T.Picked.Contains("$($R.Tag.Key)")) { New-Brush '#E8F1FB' } elseif ($R.IsMouseOver) { New-Brush '#F3F6FA' } else { [System.Windows.Media.Brushes]::Transparent }
+    }
+}
+# What to copy from a table: rows as lines of tab-separated values under the headings (they paste into Excel as a
+# table), one row as "Heading: value" lines and its tip's other lines, or one column's values.
+function Get-GridRowsText($T, $Rows) {
+    (@(($T.Columns | ForEach-Object { "$($_.Title)" }) -join "`t") + @($Rows | ForEach-Object { $Rec = $_.Tag; ($T.Columns | ForEach-Object { (Get-GridCellText $_ $Rec) -replace '[\t\r\n]+', ' ' }) -join "`t" })) -join "`r`n"
+}
+function Get-GridRowText($T, $Rec) {
+    $Lines = @($T.Columns | ForEach-Object { $V = Get-GridCellText $_ $Rec; if ($V) { "$($_.Title): $V" } })
+    $Name = Get-GridCellText $T.Columns[0] $Rec
+    $Whole = @($Rec.Data._Copy | Where-Object { $_ -and $_.Row }) # (a line the tooltip shortens, in full: "Runs: ...")
+    $Lines += @("$($Rec.Data._Tip)" -split "`n" | Where-Object { $Tip = $_; $_ -and $_ -ne $Name -and $Lines -notcontains $_ -and -not @($Whole | Where-Object { $Tip.StartsWith((("$($_.Row)" -split ': ')[0]) + ': ') }).Count })
+    $Lines += @($Whole | ForEach-Object { "$($_.Row)" })
+    $Lines -join "`r`n"
+}
+# A row's badges (and New), side by side.
+function New-GridMarks($T, $Rec) {
+    $Marks = New-Object System.Windows.Controls.StackPanel
+    $Marks.Orientation = 'Horizontal'
+    $Marks.Margin = New-Object System.Windows.Thickness 0, 0, 4, 0
+    foreach ($B in $Rec.Badges) { [void]$Marks.Children.Add((New-GridBadge "$($B.Text)" "$($B.Level)" "$($B.Tip)")) }
+    if ($Rec.New) { [void]$Marks.Children.Add((New-GridBadge 'New' 'Ok' "From $(Format-GridAgo $Rec.Sort[$T.G.New])")) }
+    return $Marks
+}
+# The width of the widest badges of a table's rows: each different set measured once, in the window's font.
+function Measure-GridBadgeWidth($T) {
+    $Widest = 0.0; $Seen = @{}
+    foreach ($Rec in $T.Records) {
+        if (-not ($Rec.New -or $Rec.Badges)) { continue }
+        $Set = (@($Rec.Badges | ForEach-Object { "$($_.Text)" }) -join '|') + "|$([bool]$Rec.New)"
+        if ($Seen.ContainsKey($Set)) { continue }
+        $Seen[$Set] = $true
+        $Marks = New-GridMarks $T $Rec
+        if ($script:Det.Window) { $Marks.SetValue([System.Windows.Documents.TextElement]::FontFamilyProperty, $script:Det.Window.FontFamily) }
+        $Marks.Measure((New-Object System.Windows.Size ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
+        if ($Marks.DesiredSize.Width -gt $Widest) { $Widest = $Marks.DesiredSize.Width }
+    }
+    return $(if ($Widest -gt 0) { [Math]::Ceiling($Widest) + 1 } else { 0 })
+}
+# One row of a table. Its cells are kept with it ($Rec.Cells) so that a live update can change their numbers in place.
+function New-GridRow($T, $Rec) {
+    $R = $Rec.Data
+    $Dim = [bool]$R._Dim
+    $Row = New-Object System.Windows.Controls.Border
+    $Row.CornerRadius = New-Object System.Windows.CornerRadius 4
+    $Row.Padding = New-Object System.Windows.Thickness 8, 6, 8, 6
+    $Row.Background = [System.Windows.Media.Brushes]::Transparent
+    $Row.Tag = $Rec; $Rec.Row = $Row
+    $Rec.Cells = @{}
+    $Grid = New-Object System.Windows.Controls.Grid
+    Add-GridColumns $Grid $T.Columns -Badges:$T.HasBadges -BadgeWidth $T.BadgeWidth
+    for ($k = 0; $k -lt $T.Columns.Count; $k++) {
+        $C = $T.Columns[$k]; $V = $R[$C.Key]
+        $Color = if ($Dim) { '#8A9099' } elseif ($k -eq 0) { '#1F2328' } else { '#4B5563' }
+        $Cell = switch ("$($C.Kind)") {
+            'Date' { $D = New-GridCell (Get-GridCellText $C $Rec) $Color; $D.ToolTip = Get-GridCellTip $C $Rec ''; $Rec.Cells[$C.Key] = $D; $D }
+            'Number' { $D = New-GridCell (Get-GridCellText $C $Rec) $Color; $Rec.Cells[$C.Key] = $D; $D }
+            'Size' {
+                $S = New-Object System.Windows.Controls.StackPanel
+                $S.Orientation = 'Horizontal'
+                $Bytes = [double]$Rec.Sort[$C.Key]
+                if ($Bytes -gt 0) {
+                    $W = New-GridCell (Get-GridCellText $C $Rec) $Color
+                    $W.MinWidth = 62; $W.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
+                    [void]$S.Children.Add($W)
+                    $Track = New-Object System.Windows.Controls.Border
+                    $Track.Width = 48; $Track.Height = 4
+                    $Track.CornerRadius = New-Object System.Windows.CornerRadius 2
+                    $Track.Background = New-Brush '#E1E5EB'
+                    $Track.VerticalAlignment = 'Center'
+                    $Fill = New-Object System.Windows.Controls.Border
+                    $Fill.Width = [Math]::Max(2.0, 48 * $Bytes / $T.Biggest)
+                    $Fill.CornerRadius = New-Object System.Windows.CornerRadius 2
+                    $Fill.Background = New-Brush $(if ($Dim) { '#8A9099' } else { '#0067C0' })
+                    $Fill.HorizontalAlignment = 'Left'
+                    $Track.Child = $Fill
+                    [void]$S.Children.Add($Track)
+                    $Rec.Cells[$C.Key] = @{ Text = $W; Fill = $Fill }
+                }
+                $S
+            }
+            default {
+                $Text = Get-GridCellText $C $Rec
+                $Words = New-GridCell $Text $Color $(if ($k -eq 0) { 'SemiBold' } else { 'Normal' })
+                $Words.ToolTip = Get-GridCellTip $C $Rec $Text
+                $Rec.Cells[$C.Key] = $Words
+                $Words
+            }
+        }
+        [System.Windows.Controls.Grid]::SetColumn($Cell, $(if ($T.HasBadges -and $k -gt 0) { $k + 1 } else { $k }))
+        [void]$Grid.Children.Add($Cell)
+        if ($k -eq 0 -and ($Rec.New -or $Rec.Badges)) {
+            # Its badges (and New), in their column after the first.
+            $Marks = New-GridMarks $T $Rec
+            [System.Windows.Controls.Grid]::SetColumn($Marks, 1)
+            [void]$Grid.Children.Add($Marks)
+        }
+    }
+    $Row.Child = $Grid
+    $Row.ToolTip = Get-GridRowTip $T $Rec
+    $Row.Resources['Table'] = $T
+    if ($T.Picked.Contains("$($Rec.Key)")) { $Row.Background = New-Brush '#E8F1FB' }
+    $Row.Add_MouseEnter({ if (-not $this.Resources['Table'].Picked.Contains("$($this.Tag.Key)")) { $this.Background = New-Brush '#F3F6FA' } })
+    $Row.Add_MouseLeave({ $this.Background = if ($this.Resources['Table'].Picked.Contains("$($this.Tag.Key)")) { New-Brush '#E8F1FB' } else { [System.Windows.Media.Brushes]::Transparent } })
+    $Row.Add_MouseLeftButtonUp({ Select-GridRow $this.Resources['Table'] $this })
+    if ($T.Local -and $R._Folder) {
+        $Row.Add_MouseLeftButtonDown({
+            param($S, $E)
+            $Folder = "$($S.Tag.Data._Folder)"
+            if ($E.ClickCount -eq 2 -and (Test-Path -LiteralPath $Folder -PathType Container)) { $E.Handled = $true; Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$Folder`"" }
+        })
+    }
+    return $Row
+}
+
+# A row's new numbers and words, put into its cells as they are: only when nothing else about it changed (its marks,
+# its badges, whether it is greyed) and each cell can take it (a size's bar is there). $false, and nothing changed,
+# when it has to be made again.
+function Update-GridRowCells($T, $Row, $Rec) {
+    $Was = $Row.Tag
+    if (-not $Was.Cells -or [bool]$Was.Data._Dim -ne [bool]$Rec.Data._Dim -or $Was.New -ne $Rec.New) { return $false }
+    if ((@($Was.Badges | ForEach-Object { "$($_.Text)/$($_.Level)/$($_.Tip)" }) -join '|') -cne (@($Rec.Badges | ForEach-Object { "$($_.Text)/$($_.Level)/$($_.Tip)" }) -join '|')) { return $false }
+    foreach ($C in $T.Columns) {
+        $Cell = $Was.Cells[$C.Key]
+        if ("$($C.Kind)" -eq 'Size') { if ($Cell -isnot [hashtable] -or [double]$Rec.Sort[$C.Key] -le 0) { return $false } }
+        elseif ($Cell -isnot [System.Windows.Controls.TextBlock]) { return $false }
+    }
+    foreach ($C in $T.Columns) {
+        $Cell = $Was.Cells[$C.Key]; $Text = Get-GridCellText $C $Rec
+        if ("$($C.Kind)" -eq 'Size') {
+            if ($Cell.Text.Text -cne $Text) { $Cell.Text.Text = $Text }
+            $Width = [Math]::Max(2.0, 48 * [double]$Rec.Sort[$C.Key] / $T.Biggest)
+            if ([Math]::Abs($Cell.Fill.Width - $Width) -ge 0.5) { $Cell.Fill.Width = $Width }
+            continue
+        }
+        if ($Cell.Text -cne $Text) { $Cell.Text = $Text }
+        $Tip = Get-GridCellTip $C $Rec $Text
+        if ("$($Cell.ToolTip)" -cne "$Tip") { $Cell.ToolTip = $Tip }
+    }
+    $Tip = Get-GridRowTip $T $Rec
+    if ("$($Row.ToolTip)" -cne "$Tip") { $Row.ToolTip = $Tip }
+    $Rec.Cells = $Was.Cells
+    $Row.Tag = $Rec; $Rec.Row = $Row
+    return $true
+}
+# A live table's new rows, in place: a row whose key is the same as before keeps its place in the page (making rows is
+# what costs), with its new numbers when they changed (Update-GridRowCells), new ones are made, gone ones go; then the summary, the order and the filter again. $false when the table
+# has to be made again instead (other columns, or badges that come or go).
+function Update-DetailGridData($T, $G) {
+    $Columns = @($G.Columns)
+    if ((@($Columns | ForEach-Object { "$($_.Key)/$($_.Kind)" }) -join '|') -cne (@($T.Columns | ForEach-Object { "$($_.Key)/$($_.Kind)" }) -join '|')) { return $false }
+    $Records = @(ConvertTo-GridRecords $G $Columns)
+    if ([bool]@($Records | Where-Object { $_.New -or $_.Badges }).Count -ne $T.HasBadges) { return $false }
+    $Old = @{}
+    foreach ($R in $T.Rows) { if (-not $Old.ContainsKey($R.Tag.Key)) { $Old[$R.Tag.Key] = New-Object System.Collections.Generic.Queue[object] }; $Old[$R.Tag.Key].Enqueue($R) }
+    $Was = $T.Records; $T.Records = $Records
+    if ($T.HasBadges -and (Measure-GridBadgeWidth $T) -ne $T.BadgeWidth) { $T.Records = $Was; return $false } # (the badges' column has to change)
+    $T.G = $G
+    $Sizes = "$($T.Biggest)"; Measure-GridSizes $T
+    $Same = "$($T.Biggest)" -eq $Sizes # (a new biggest changes every bar)
+    $Rows = New-Object System.Collections.ArrayList
+    foreach ($Rec in $Records) {
+        $R = if ($Old.ContainsKey($Rec.Key) -and $Old[$Rec.Key].Count) { $Old[$Rec.Key].Dequeue() } else { $null }
+        if ($R -and $Same -and $R.Tag.Look -ceq $Rec.Look) { $Rec.Cells = $R.Tag.Cells; $R.Tag = $Rec; $Rec.Row = $R; [void]$Rows.Add($R) }
+        elseif ($R -and (Update-GridRowCells $T $R $Rec)) { [void]$Rows.Add($R) }
+        else { [void]$Rows.Add((New-GridRow $T $Rec)) }
+    }
+    $T.Rows = $Rows
+    Update-GridSummary $T
+    Update-DetailGrid $T -Sort
+    return $true
+}
 # The table (its scrolling box) that an element under the pointer is in, inside the page $Page; $null when it is in none.
 function Get-WheelTable($Element, $Page) {
     $Node = $Element
@@ -14671,6 +16141,11 @@ function Get-WheelTable($Element, $Page) {
     return $null
 }
 
+# A table's rows are made only when shown (making one costs a few milliseconds, and a table of drivers or devices has
+# hundreds, most of them Windows' own, out of sight until asked for), about 80 ms of them at a time: the rest are made
+# a part at a time when the window has nothing else to do (see $GridBacklog), so a big table never freezes it.
+$script:GridBacklog = New-Object System.Collections.ArrayList
+$script:GridFill = $null
 # Puts the rows in the chosen order (-Sort) and shows the ones the filter and the summary's choice let through.
 function Update-DetailGrid($T, [switch]$Sort) {
     $State = $script:Det.GridSort[$T.Name]
@@ -14679,11 +16154,7 @@ function Update-DetailGrid($T, [switch]$Sort) {
     if ($Sort) {
         # Rows without a value in the column go last, whichever way; then by the first column.
         $First = $T.First
-        $Sorted = @($T.Rows | Sort-Object @{ Expression = { $null -eq $_.Tag.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Tag.Sort[$Key] }; Descending = $Down }, @{ Expression = { $_.Tag.Sort[$First] }; Descending = $false })
-        $T.Rows.Clear(); foreach ($R in $Sorted) { [void]$T.Rows.Add($R) }
-        $T.Body.Children.Clear()
-        foreach ($R in $T.Rows) { [void]$T.Body.Children.Add($R) }
-        [void]$T.Body.Children.Add($T.Empty)
+        $T.Records = @($T.Records | Sort-Object @{ Expression = { $null -eq $_.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Sort[$Key] }; Descending = $Down }, @{ Expression = { $_.Sort[$First] }; Descending = $false })
         foreach ($C in $T.Columns) {
             $H = $T.Heads[$C.Key]
             $On = $C.Key -eq $Key
@@ -14691,18 +16162,47 @@ function Update-DetailGrid($T, [switch]$Sort) {
             $H.Title.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#4B5563' })
         }
     }
-    $Shown = 0
-    foreach ($R in $T.Rows) {
-        $Rec = $R.Tag
+    # Which rows show; the ones not made yet are made, for up to 80 ms.
+    $Shown = 0; $Of = 0; $Left = $false
+    $Budget = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($Rec in $T.Records) {
         $Pass = switch -Wildcard ($T.Only) { '' { $true } 'New' { $Rec.New } 'Badge:*' { [bool]@($Rec.Badges | Where-Object { "Badge:$($_.Text)" -eq $T.Only }).Count } default { $true } }
-        $Match = $Pass -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
-        $R.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
-        if ($Match) { $Shown++ }
+        $Out = $Rec.Data._Extra -and -not $T.ShowExtra # (kept out of sight: see Update-GridSummary)
+        if (-not $Out) { $Of++ }
+        $Rec.Show = $Pass -and -not $Out -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
+        if (-not $Rec.Show) { continue }
+        $Shown++
+        if (-not $Rec.Row) { if ($Budget.ElapsedMilliseconds -lt 80) { [void](New-GridRow $T $Rec) } else { $Left = $true } }
     }
+    # The rows made, in order (the page again only when the order changed: a live table is sorted every few seconds).
+    $Rows = New-Object System.Collections.ArrayList
+    foreach ($Rec in $T.Records) { if ($Rec.Row) { [void]$Rows.Add($Rec.Row) } }
+    $T.Rows = $Rows
+    $InOrder = $T.Body.Children.Count -eq $Rows.Count + 1
+    for ($i = 0; $InOrder -and $i -lt $Rows.Count; $i++) { if (-not [object]::ReferenceEquals($T.Body.Children[$i], $Rows[$i])) { $InOrder = $false } }
+    if (-not $InOrder) {
+        $T.Body.Children.Clear()
+        foreach ($R in $Rows) { [void]$T.Body.Children.Add($R) }
+        [void]$T.Body.Children.Add($T.Empty)
+    }
+    foreach ($R in $Rows) { $V = if ($R.Tag.Show) { 'Visible' } else { 'Collapsed' }; if ($R.Visibility -ne $V) { $R.Visibility = $V } }
+    Update-GridPicks $T
     $T.Empty.Visibility = if ($Shown) { 'Collapsed' } else { 'Visible' }
-    if ($T.Count) { $T.Count.Text = if ($Shown -eq $T.Rows.Count) { "$($T.Rows.Count) $($T.Noun)" } else { "Showing $Shown of $($T.Rows.Count)" } }
+    if ($T.Count) { $T.Count.Text = if ($Shown -eq $Of) { "$Of $($T.Noun)" } else { "Showing $Shown of $Of" } }
+    if ($Left) {
+        if (-not $script:GridBacklog.Contains($T)) { [void]$script:GridBacklog.Add($T) }
+        if (-not $script:GridFill) {
+            $script:GridFill = New-Object System.Windows.Threading.DispatcherTimer ([System.Windows.Threading.DispatcherPriority]::Background)
+            $script:GridFill.Interval = [TimeSpan]::FromMilliseconds(10)
+            $script:GridFill.Add_Tick({
+                if (-not $script:GridBacklog.Count) { $this.Stop(); return }
+                $Next = $script:GridBacklog[0]; $script:GridBacklog.RemoveAt(0)
+                Update-DetailGrid $Next # (it puts itself back while rows are left to make)
+            })
+        }
+        $script:GridFill.Start()
+    }
 }
-
 function Add-DetailRow($Item) {
     $Stack = Get-DetailSection $Item.Section
     $Row = New-Object System.Windows.Controls.Grid
@@ -14753,6 +16253,8 @@ function Add-DetailRow($Item) {
         $Row.Resources['NameBox'] = $NameBox
         $Row.Add_MouseEnter({ Show-RowToolButton $this $true })
         $Row.Add_MouseLeave({ Show-RowToolButton $this $false })
+        # The icon's room (22 + 6 px) is kept from the start, so the name does not wrap when it appears.
+        $Name.Margin = New-Object System.Windows.Thickness $Name.Margin.Left, $Name.Margin.Top, ($Name.Margin.Right + 28), $Name.Margin.Bottom
         [void]$NameBox.Children.Add($Name)
     }
     [System.Windows.Controls.Grid]::SetColumn($NameBox, 1)
@@ -14815,6 +16317,8 @@ function Show-RowToolButton($Row, [bool]$Show) {
         $Button.Add_MouseLeftButtonUp({ param($S, $A) Open-Target $S.Tag; $A.Handled = $true })
         [System.Windows.Controls.DockPanel]::SetDock($Button, 'Right')
         $Box = $Row.Resources['NameBox']
+        $Name = $Box.Children[$Box.Children.Count - 1] # (it gives the room it kept to the icon)
+        $Name.Margin = New-Object System.Windows.Thickness $Name.Margin.Left, $Name.Margin.Top, ([Math]::Max(0, $Name.Margin.Right - 28)), $Name.Margin.Bottom
         $Box.Children.Insert(0, $Button) # (docked before the name, which fills the rest)
         $Row.Resources['ToolButton'] = $Button
     }
@@ -14898,9 +16402,21 @@ function Update-GlanceCompact {
     }
 }
 
+# Live updates: once the details are read (this computer's only), and not on Check a connection, where nothing it
+# updates is shown (hidden there, not collapsed: the line keeps its height).
+function Update-LiveSwitch {
+    $D = $script:Det
+    $D.DetailsLive.Visibility = if (-not $D.LiveShown) { 'Collapsed' } elseif ($D.View -eq 'Connection') { 'Hidden' } else { 'Visible' }
+    # The status line ("Collected ... on ...") and the progress go too; opened only for Check a connection, the line
+    # stays: it says to pick Details or Timeline to read the details.
+    $D.DetailsStatusArea.Visibility = if ($D.View -eq 'Connection' -and -not $D.Waiting) { 'Collapsed' } else { 'Visible' }
+}
 function Update-GlanceFold {
     $Folded = [bool]$script:Det.GlanceFolded
-    $script:Det.GlanceTiles.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
+    # On Check a connection the tiles, and Hide tiles, are away (hidden, not collapsed: the heading keeps its layout).
+    $Away = $script:Det.View -eq 'Connection'
+    $script:Det.GlanceTiles.Visibility = if ($Folded -or $Away) { 'Collapsed' } else { 'Visible' }
+    $script:Det.GlanceFold.Visibility = if ($Away) { 'Hidden' } else { 'Visible' }
     $script:Det.GlanceFoldGlyph.Text = if ($Folded) { [string][char]0xE70D } else { [string][char]0xE70E } # down, up
     $script:Det.GlanceFoldText.Text = if ($Folded) { 'Show tiles' } else { 'Hide tiles' }
     $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, graphics card, memory, drive activity, network, drive, restart, security and updates tiles' } else { 'Hide the processor, graphics card, memory, drive activity, network, drive, restart, security and updates tiles' }
@@ -14963,6 +16479,22 @@ function Test-TimelineKind($Event, [string]$Filter) {
 function Show-DetailView([string]$View) {
     $D = $script:Det
     if ($D.View -eq $View) { return }
+    # Opened for Check a connection without administrator rights (from the permission window, or -Connection): the
+    # details need them, so this asks for them and opens System details in a copy that has them, and this one closes.
+    # (Another computer's details need only an account of that computer.)
+    if ($D.Waiting -and $View -ne 'Connection' -and -not $IsAdmin -and -not $D.Target) {
+        foreach ($Tab in @(@($D.ViewDetails, 'Details'), @($D.ViewTimeline, 'Timeline'), @($D.ViewConnection, 'Connection'))) { if ($Tab[0].IsChecked -ne ($Tab[1] -eq $D.View)) { $Tab[0].IsChecked = $Tab[1] -eq $D.View } }
+        $Owner = $D.Window # (Show-Message centers on it)
+        $Answer = Show-Message "System details reads how this computer is set up, and some of it only an administrator can read. When you click Continue, Windows asks for permission: it names PowerShell, the program Windows Fix-Up runs in.`n`nCheck a connection closes when System details opens." -Buttons YesNo -Icon Question -Title 'Open System details' -YesText 'Continue' -NoText 'Not now'
+        if ($Answer -ne 'Yes') { return }
+        try { [void](Start-Relaunch -Exe $CurrentExe -Elevate -NoConnection) } catch {
+            $Inner = $_.Exception; while ($Inner.InnerException) { $Inner = $Inner.InnerException }
+            if (-not ($Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223)) { Show-Message $Inner.Message -Icon Error -Title 'Windows Fix-Up could not ask for permission' | Out-Null }
+            return # (No on the Windows prompt: this window stays as it is)
+        }
+        $D.Window.Close()
+        return
+    }
     # Opened for Check a connection: the details are read the first time they are wanted.
     if ($D.Waiting -and $View -ne 'Connection') {
         $D.Waiting = $false
@@ -14975,12 +16507,17 @@ function Show-DetailView([string]$View) {
     $Timeline = $View -eq 'Timeline'
     $Connection = $View -eq 'Connection'
     foreach ($Tab in @(@($D.ViewDetails, 'Details'), @($D.ViewTimeline, 'Timeline'), @($D.ViewConnection, 'Connection'))) { if ($Tab[0].IsChecked -ne ($Tab[1] -eq $View)) { $Tab[0].IsChecked = $Tab[1] -eq $View } }
-    $D.DetailsBody.Visibility = if ($View -eq 'Details') { 'Visible' } else { 'Collapsed' }
-    $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } else { 'Collapsed' }
+    # Hidden, not collapsed: the sections and the timeline keep their layout while another tab is shown, so coming back
+    # to them is immediate instead of laying out thousands of rows again.
+    $D.DetailsBody.Visibility = if ($View -eq 'Details') { 'Visible' } else { 'Hidden' }
+    $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } elseif ($D.TimelineList.Children.Count) { 'Hidden' } else { 'Collapsed' }
     $D.ConnectionScroll.Visibility = if ($Connection) { 'Visible' } else { 'Collapsed' }
-    $D.DetailsSearch.Visibility = if ($Connection) { 'Collapsed' } else { 'Visible' } # (nothing to find in it)
+    # (Nothing to find in it. Hidden, not collapsed: the heading keeps its height and Hide tiles its place.)
+    $D.DetailsSearch.Visibility = if ($Connection) { 'Hidden' } else { 'Visible' }
     $D.DetailsSearch.Tag = if ($Timeline) { 'Find in timeline' } else { 'Find in details' }
-    if ($Timeline) { Update-Timeline } elseif (-not $Connection) { Update-DetailFilter }
+    if (-not $D.Waiting) { Update-GlanceFold; Update-AttentionList } # (the tiles and Worth a look: not on Check a connection)
+    Update-LiveSwitch
+    if ($Timeline) { Update-Timeline -IfChanged } elseif (-not $Connection) { Update-DetailFilter }
     $D.Window.UpdateLayout()
     if ($Connection) { $Box = $D.ConnectionHost.Children[0].Tag; if ($Box) { [void]$Box.Focus() } }
 }
@@ -14989,10 +16526,15 @@ function Show-DetailView([string]$View) {
 # Draws the timeline: a summary, a bar for each day (problems red, warnings amber, the rest blue; a click shows only
 # that day), the kinds to choose from with their counts, and the events by day on a line, newest first. Drawn when
 # shown, and again when the kind, the day or the words in Find change.
-function Update-Timeline {
+# -IfChanged (a switch of tabs): left as it is when nothing it shows has changed since it was drawn in full. -Prepare:
+# drawn while another tab is shown (ahead of time).
+function Update-Timeline([switch]$IfChanged, [switch]$Prepare) {
     $D = $script:Det
+    $Key = if ($D -and $D.Timeline) { '{0}|{1}|{2}|{3}|{4}|{5}' -f [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($D.Timeline), "$($D.DetailsSearch.Text)".Trim(), $D.TimelineFilter, $D.TimelineUser, $D.TimelineLimit, (Get-Date).Date.Ticks }
+    if ($IfChanged -and $Key -and $D.View -eq 'Timeline' -and -not $D.TimelineWork -and $D.TimelineDrawn -eq $Key -and $D.TimelineList.Children.Count) { return }
     if ($D) { $D.TimelineWork = $null; if ($D.TimelineTimer) { $D.TimelineTimer.Stop() } } # (days still to draw from before)
-    if (-not $D -or $D.View -ne 'Timeline') { return }
+    if (-not $D -or ($D.View -ne 'Timeline' -and -not $Prepare)) { return }
+    $D.TimelineDrawn = $Key # (what is drawn now; a part drawn later counts only when TimelineWork is done)
     $D.TimelineStrip.Children.Clear(); $D.TimelineStrip.ColumnDefinitions.Clear()
     $D.TimelineFilters.Children.Clear(); $D.TimelineList.Children.Clear()
     $Data = $D.Timeline
@@ -15376,8 +16918,9 @@ function Update-AttentionList {
     $Folded = [bool]$script:Det.AttentionFolded
     $script:Det.AttentionList.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
     $script:Det.AttentionChevron.Text = if ($Folded) { [string][char]0xE76C } else { [string][char]0xE70D } # right, down
-    $script:Det.AttentionHeader.ToolTip = if ($Folded) { 'Show the list' } else { 'Hide the list' }
-    $script:Det.AttentionPanel.Visibility = if ($Lines.Count) { 'Visible' } else { 'Collapsed' }
+    $script:Det.AttentionHeader.ToolTip = "$(if ($Folded) { 'Show the list' } else { 'Hide the list' })`nF8 goes to the next problem or warning below, Shift+F8 to the one above."
+    # (Not on Check a connection: it is about the computer, and the check needs the room.)
+    $script:Det.AttentionPanel.Visibility = if ($Lines.Count -and $script:Det.View -ne 'Connection') { 'Visible' } else { 'Collapsed' }
 }
 
 # "Find in details": shows the rows whose section, name, value, fields or explanation contain every word typed, and
@@ -15385,6 +16928,9 @@ function Update-AttentionList {
 function Update-DetailFilter {
     if ($script:Det.View -eq 'Timeline') { Update-Timeline; return }
     $Query = "$($script:Det.DetailsSearch.Text)".Trim()
+    # (Rows arrive shown, so with no search before and none now, every row is already as it should be.)
+    if (-not $Query -and -not $script:Det.FilterApplied) { return }
+    $script:Det.FilterApplied = $Query
     $Shown = 0
     foreach ($Card in @($script:Det.SectionsPanel.Children)) {
         $Any = $false
@@ -15452,9 +16998,37 @@ function Get-DetailReport {
 # timeline entries go first, then the rows at the end.
 function Get-DetailAiBody([switch]$Hide, [switch]$Short, [int]$Limit = 9000) {
     $Lines = New-Object System.Collections.Generic.List[string]
+    # A table, a line a row under its headings, with its marks: all of a small one; the busiest 10 of a live one; of a
+    # long one only the rows with a mark or new in the last 30 days (installed programs added or updated, drivers
+    # that are old or not working), and how many more there are. The rest tells an assistant little for its size.
+    $AddGrid = { param($I)
+        $G = $I.Grid; $Cols = @($G.Columns)
+        $All = @(ConvertTo-GridRecords $G $Cols)
+        $Recs = @($All | Where-Object { -not $_.Data._Extra })
+        if ($G.Sort) {
+            $Key = "$($G.Sort.Key)"; $First = $Cols[0].Key
+            $Recs = @($Recs | Sort-Object @{ Expression = { $null -eq $_.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Sort[$Key] }; Descending = [bool]$G.Sort.Down }, @{ Expression = { $_.Sort[$First] }; Descending = $false })
+        }
+        $Live = $I.Name -in 'Programs running now', 'Connections now'
+        $Pick = @(if ($Recs.Count -le 15) { $Recs } elseif ($Live) { $Recs | Select-Object -First 10 } else { $Recs | Where-Object { $_.Badges -or $_.New } | Select-Object -First 40 })
+        $Marked = [bool]@($Recs | Where-Object { $_.Badges -or $_.New }).Count
+        $Lines.Add("        $((@($Cols | ForEach-Object { "$($_.Title)" }) + @(if ($Marked) { 'Marks' })) -join ' | ')")
+        foreach ($Rec in $Pick) {
+            $Values = @($Cols | ForEach-Object { (Get-GridCellText $_ $Rec) -replace '[\r\n\t|]+', ' ' })
+            $Marks = @(@($Rec.Badges | ForEach-Object { "$($_.Text)" }) + @(if ($Rec.New) { 'new' }))
+            $Lines.Add("        $(($Values + @(if ($Marked) { $Marks -join ', ' })) -join ' | ')")
+            # (what a row that needs a look runs, in full: a suspicious scheduled task's command)
+            if (@($Rec.Badges | Where-Object { "$($_.Level)" -in 'Warning', 'Problem' }).Count) { foreach ($C in @($Rec.Data._Copy | Where-Object { $_ -and $_.Row })) { $Lines.Add("          $($C.Row)") } }
+        }
+        $Rest = $Recs.Count - $Pick.Count
+        if ($Rest -gt 0) { $Lines.Add("        ($Rest more $(if ($Live) { 'using less' } elseif ($G.New) { 'without marks and not new in the last 30 days' } else { 'without marks' }), not listed)") }
+        $Extra = $All.Count - $Recs.Count
+        if ($Extra -gt 0 -and $G.Extra) { $Lines.Add("        (and $Extra more: $($G.Extra.Text), not listed)") }
+    }
     $AddItem = { param($I)
         $Lines.Add("  [$($DetailLook[$I.Level].Mark)] $($I.Name): $($I.Value)")
         if ($I.Tip) { $Lines.Add("        Program file: $($I.Tip -replace "`n", '; ')") }
+        if ($I.Grid -and @($I.Grid.Rows).Count) { & $AddGrid $I; if ($I.Detail) { $Lines.Add("        $($I.Detail)") }; return }
         foreach ($F in @($I.Fields)) {
             $Tip = if ($F.Tip) { " ($($F.Tip))" } else { '' }
             $Lines.Add($(if ($F.Label) { "        $($F.Label): $($F.Value)$Tip" } else { "        $($F.Value)$Tip" }))
@@ -15472,17 +17046,24 @@ function Get-DetailAiBody([switch]$Hide, [switch]$Short, [int]$Limit = 9000) {
         foreach ($I in $Fine) { $Lines.Add("  [+] $($I.Name): $($I.Value)") }
     }
     $Events = @(if ($script:Det.Timeline) { @($script:Det.Timeline.Events) | Where-Object { $_ -and -not ($_.Kind -eq 'Session' -and $_.Level -notin 'Problem', 'Warning') } })
+    $Changes = 'Update', 'Program', 'Driver', 'Setting', 'Change', 'Security'
     if ($Short) { $Events = @($Events | Where-Object { $_.Level -in 'Problem', 'Warning' -or $_.Kind -in 'Update', 'Program', 'Driver', 'Setting', 'Change' }) }
+    # (in full: problems and changes for all 14 days, the everyday rest, starts, sleep, network, only for the last 7, and
+    # an entry's list of what it was about only for problems and the last 3 days: older lists say little for their size)
+    else { $Week = (Get-Date).AddDays(-7); $Events = @($Events | Where-Object { $_.Level -in 'Problem', 'Warning' -or $_.Kind -in $Changes -or [datetime]$_.When -ge $Week }) }
+    $Lists = (Get-Date).AddDays(-3)
     if ($Events) {
         $Lines.Add('')
-        $Lines.Add($(if ($Short) { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems and changes only)' } else { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems, updates, programs, drivers, settings, starts and sleep, network; sign-ins and locks left out)' }))
-        $TimelineAt = $Lines.Count
+        $Lines.Add($(if ($Short) { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems and changes only)' } else { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems, updates, programs, drivers, settings and security for 14 days; starts, sleep and network for the last 7; sign-ins and locks left out)' }))
+        $TimelineAt = $Lines.Count; $Explained = New-Object 'System.Collections.Generic.HashSet[string]'
         foreach ($E in $Events) {
             $Mark = switch ("$($E.Level)") { 'Problem' { '[x]' } 'Warning' { '[!]' } default { '   ' } }
             $When = ([datetime]$E.When).ToString($(if ($E.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' }))
-            $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail) { " ($($E.Detail))" })")
+            # (an explanation the same as a newer entry's once, there: network warnings repeat theirs every day)
+            $Said = $E.Detail -and $Explained.Contains("$($E.Detail)"); if ($E.Detail) { [void]$Explained.Add("$($E.Detail)") }
+            $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail -and -not $Said) { " ($($E.Detail))" } elseif ($Said) { ' (as above)' })")
             $All = Format-EventTimes $E; if ($All) { $Lines.Add("  $(''.PadRight(16))   $All") }
-            if (-not $Short) { foreach ($Part in @($E.Items | Where-Object { $_ })) { $Lines.Add("  $(''.PadRight(16))   - $Part") } }
+            if (-not $Short -and ($E.Level -in 'Problem', 'Warning' -or [datetime]$E.When -ge $Lists)) { foreach ($Part in @($E.Items | Where-Object { $_ })) { $Lines.Add("  $(''.PadRight(16))   - $Part") } }
         }
         $TimelineEnd = $Lines.Count
     }
@@ -15559,7 +17140,10 @@ function Hide-PrivateDetail([string]$Text) {
             '^Serial number$' { & $Add 'Serial' $I.Value }
             '^(Signed in|Administrators)$' { foreach ($A in ("$($I.Value)" -split ',\s*')) { & $Account ($A -replace '\s*\(.*$', '') } }
             '^User (.+)$' { & $Account $Matches[1] }
+            '^Local groups$' { foreach ($F in @($I.Fields)) { & $Account $F.Value } } # (each member: see Invoke-Check 'Local groups')
         }
+        # Accounts in a table's columns: whose printer, extension or startup program, who failed to sign in.
+        if ($I.Grid) { foreach ($R in @($I.Grid.Rows)) { foreach ($K in 'For', 'Account', 'Member') { if ($R -is [hashtable] -and $R[$K] -and "$($R[$K])" -notmatch '^\(') { & $Account "$($R[$K])" } } } }
         foreach ($F in @($I.Fields)) {
             switch -Regex ($F.Label) {
                 '^Computer name$' { & $Add 'PC' $F.Value }
@@ -15699,7 +17283,15 @@ $Window.Add_Closing({
     $PollTimer.Stop()
 })
 
-if ($DetailsOnly) { Show-SystemDetails -View $(if ($Connection) { 'Connection' } else { 'Details' }) } else { [void]$Window.ShowDialog() }
+if ($DetailsOnly) {
+    Show-SystemDetails -View $(if ($Connection) { 'Connection' } else { 'Details' })
+    # Its Windows Fix-Up button hid it to go to the main window; System details there shows it again.
+    if ($script:ShowMainNext) {
+        $script:ShowMainNext = $false
+        $null = $Window.ShowDialog() # (written so: tools\screenshots finds the line below by its text)
+        if ($script:Det -and -not $script:Det.Closed) { $script:Det.Window.Close() } # (hidden, never reopened)
+    }
+} else { [void]$Window.ShowDialog() }
 [void][FixUpGui.Native]::SetThreadExecutionState($ES_CONTINUOUS)
 exit
 #endregion =============================== GUI ===============================
