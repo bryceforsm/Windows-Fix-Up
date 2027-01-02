@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.7'
+$ScriptVersion = '2027.01.02.8'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -11224,7 +11224,8 @@ function Show-SystemDetails([string]$View = 'Details') {
       </DockPanel>
     </Border>
     <!-- Check a connection, in place of the sections (see New-EndpointPanel): made once, when the window opens. -->
-    <ScrollViewer x:Name="ConnectionScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+    <!-- Its scroll bar always there, as the details' is: the card's right edge lines up with theirs. -->
+    <ScrollViewer x:Name="ConnectionScroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
       <StackPanel x:Name="ConnectionHost" Margin="0,0,6,0"/>
     </ScrollViewer>
     <!-- The buttons keep their width; the note takes what is left, and goes when that is too little (see DetailsFooter). -->
