@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.28'
+$ScriptVersion = '2027.01.01.29'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -290,7 +290,10 @@ function Get-AppIconImage {
 # one size and wrong at the next. Instead, once a glyph is laid out, it is moved (a render transform, so nothing
 # else moves) until the middle of its outline is level with the middle of the capitals of the words beside it (their
 # first line, when they wrap), rounded to whole screen pixels so it stays sharp. A glyph with no words beside it (in
-# a badge or an icon button) is centered by its outline instead. This works for every window: a class handler sees
+# a badge or an icon button) is centered by its outline instead, exactly, not rounded: rounding can leave it half a
+# pixel off, which shows in a small circle. The outline is measured at the glyph's own weight: bold is drawn wider
+# and taller than the plain glyph, to the right and up. A triangle (the warning sign) sits a little low, where most
+# of it is, so that it looks centered. This works for every window: a class handler sees
 # each TextBlock as it is laid out, and it does it again when the glyph changes, is shown again or its row changes size.
 $GlyphFont = 'Segoe Fluent Icons, Segoe MDL2 Assets'
 $GlyphOutlines = @{}
@@ -317,12 +320,13 @@ function Register-GlyphAlignment {
     } catch { }
 }
 
-# Where a glyph's outline is in its box, at a size (cached: the same few glyphs come again and again).
-function Get-GlyphOutline([string]$Text, [double]$Size) {
-    $Key = "$Text/$Size"
+# Where a glyph's outline is in its box, at a size and weight (cached: the same few glyphs come again and again).
+function Get-GlyphOutline([string]$Text, [double]$Size, $Weight = [System.Windows.FontWeights]::Normal) {
+    $Key = "$Text/$Size/$Weight"
     if (-not $GlyphOutlines.ContainsKey($Key)) {
+        $Face = New-Object System.Windows.Media.Typeface (New-Object System.Windows.Media.FontFamily $GlyphFont), ([System.Windows.FontStyles]::Normal), $Weight, ([System.Windows.FontStretches]::Normal)
         $Shape = (New-Object System.Windows.Media.FormattedText ($Text, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
-            (New-Object System.Windows.Media.Typeface $GlyphFont), $Size, [System.Windows.Media.Brushes]::Black, 1.0)).BuildGeometry((New-Object System.Windows.Point 0, 0))
+            $Face, $Size, [System.Windows.Media.Brushes]::Black, 1.0)).BuildGeometry((New-Object System.Windows.Point 0, 0))
         $GlyphOutlines[$Key] = $Shape.Bounds
     }
     $GlyphOutlines[$Key]
@@ -375,7 +379,7 @@ function Set-GlyphPlace($Glyph) {
             $Move = New-Object System.Windows.Media.TranslateTransform
             $Glyph.RenderTransform = $Move
         }
-        $Outline = Get-GlyphOutline $Glyph.Text $Glyph.FontSize
+        $Outline = Get-GlyphOutline $Glyph.Text $Glyph.FontSize $Glyph.FontWeight
         if ($Outline.IsEmpty) { return }
         $Scale = 1.0
         $Source = [System.Windows.PresentationSource]::FromVisual($Glyph)
@@ -403,13 +407,31 @@ function Set-GlyphPlace($Glyph) {
         }
         if ($Words) {
             $Y = ($WordsTop + (Get-CapMiddle $Words)) - ($Here.Y + $OutlineMiddle)
+            $Move.X = 0.0
+            $Move.Y = [Math]::Round($Y * $Scale) / $Scale
         } else {
-            # On its own: its outline in the middle of its box, on each side it is centered on.
-            if ($Glyph.VerticalAlignment -eq 'Center') { $Y = $Glyph.ActualHeight / 2 - $OutlineMiddle }
-            if ($Glyph.HorizontalAlignment -eq 'Center' -and [double]::IsNaN($Glyph.Width)) { $X = $Glyph.ActualWidth / 2 - ($Glyph.Padding.Left + $Outline.Left + $Outline.Width / 2) }
+            # On its own: its outline in the middle of what holds it, on each side it is centered on, exactly. What
+            # holds it is a badge (the inside of a border) or a button (the inside of its padding); measured from where
+            # the glyph really is in it, as layout puts it at whole pixels. Anything else: its own box.
+            # The warning triangle a little lower (see above).
+            $InButton = $Row -is [System.Windows.Controls.ContentPresenter] -and $Row.TemplatedParent -is [System.Windows.Controls.Control]
+            $Holder = if ($InButton) { $Row.TemplatedParent } elseif ($Row -is [System.Windows.Controls.Border]) { $Row } else { $Glyph }
+            $Inside = New-Object System.Windows.Thickness 0
+            if ($Holder -ne $Glyph) {
+                $Edge = $Holder.BorderThickness; $Pad = $Holder.Padding
+                $Inside = New-Object System.Windows.Thickness ($Edge.Left + $Pad.Left), ($Edge.Top + $Pad.Top), ($Edge.Right + $Pad.Right), ($Edge.Bottom + $Pad.Bottom)
+                $At = $Glyph.TranslatePoint((New-Object System.Windows.Point (-$Move.X), (-$Move.Y)), $Holder)
+            } else { $At = New-Object System.Windows.Point 0, 0 }
+            $MiddleX = $Inside.Left + ($Holder.ActualWidth - $Inside.Left - $Inside.Right) / 2
+            $MiddleY = $Inside.Top + ($Holder.ActualHeight - $Inside.Top - $Inside.Bottom) / 2
+            if ($Glyph.VerticalAlignment -eq 'Center' -or $InButton) {
+                $Y = $MiddleY - ($At.Y + $OutlineMiddle)
+                if ([int][char]$Glyph.Text[0] -eq 0xE7BA) { $Y += $Outline.Height * 0.04 }
+            }
+            if (($Glyph.HorizontalAlignment -eq 'Center' -or $InButton) -and [double]::IsNaN($Glyph.Width)) { $X = $MiddleX - ($At.X + $Glyph.Padding.Left + $Outline.Left + $Outline.Width / 2) }
+            $Move.X = $X
+            $Move.Y = $Y
         }
-        $Move.X = [Math]::Round($X * $Scale) / $Scale
-        $Move.Y = [Math]::Round($Y * $Scale) / $Scale
     } catch { }
 }
 # --- Asking for administrator rights, explained ---
