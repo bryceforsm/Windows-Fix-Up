@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.29'
+$ScriptVersion = '2027.01.01.31'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4175,9 +4175,15 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # mouse is over the row's name (a program's file); a field can have one too (New-Field -Tip). -Action: the row gets a button
 # that finds out more when clicked (Kind: see $DetailActions in the window's code). -Section: the row goes in another
 # section than its check's, placed right after the check named by -After (or right before the one named by -Before):
-# "Busiest programs" puts "Using the processor now" under Processor, after the Processor row.
-function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '') {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $(if ($Section) { $Section } else { $script:Section }); After = $After; Before = $Before; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action })
+# "Busiest programs" puts "Using the processor now" under Processor, after the Processor row. -Grid: a list drawn as a
+# table that sorts by each column (New-DetailGrid): @{ Noun = 'programs'; Columns = @(@{ Key; Title; Kind = Text (the
+# default), Date (yyyy-MM-dd, or yyyy-MM-dd HH:mm), Size (bytes), Number or Version; Width (pixels) or Star (a share
+# of the rest); Down = the first click sorts biggest or newest first; Tip }); Rows = @(@{ <Key> = value; _Tip = shown on
+# hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip }, or several;
+# _Dim = $true for one that is off }); Sort = @{ Key; Down } to start with; New = a Date column's key: its last 30 days
+# are marked New }. The fields still go with it, for Find, Copy and the report.
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '', $Grid = $null) {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $(if ($Section) { $Section } else { $script:Section }); After = $After; Before = $Before; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action; Grid = $Grid })
 }
 # A field: a label and a value, and maybe a tip (shown on hover) and a share (0-1, drawn as a bar after the value).
 function New-Field([string]$Label, [string]$Value, [string]$Tip = '', [double]$Share = -1) { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip.Trim()) { $F.Tip = $Tip.Trim() }; if ($Share -ge 0) { $F.Share = [Math]::Round([Math]::Min(1.0, $Share), 2) }; $F } }
@@ -6670,8 +6676,32 @@ Invoke-Check 'Startup programs' {
     $Names = @($Commands | ForEach-Object Name | Select-Object -Unique)
     # What each one runs, so an entry with a vague name (or a look-alike of a real program) can be checked.
     $Fields = @($Commands | Group-Object Name | Select-Object -First 25 | ForEach-Object { New-Field $_.Name ((@($_.Group | ForEach-Object { "$($_.Command)" } | Select-Object -Unique)) -join '; ') })
-    if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) $Fields }
-    else { Add-Item 'Startup programs' "$($Names.Count)" 'Info' (($Names) -join ', ') $Fields }
+    # As a table: every one, whether Task Manager has it on, what it runs and where it is set.
+    $Rows = @(foreach ($C in $Commands) {
+        $Where = "$($C.Location)"; $Key = ''; $Value = "$($C.Name)"
+        if ($Where -match '^(HKLM|HKU\\([^\\]+))\\SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Run$') {
+            $Root = if ($Matches[1] -eq 'HKLM') { 'HKLM:' } else { "Registry::HKEY_USERS\$($Matches[2])" }
+            $Key = "$Root\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\$(if ($Matches[3]) { 'Run32' } else { 'Run' })"
+            $Place = if ($Matches[1] -eq 'HKLM') { 'Registry, everyone' } else { "Registry, $($C.User)" }
+        } elseif ($Where -in 'Startup', 'Common Startup') {
+            $Key = if ($Where -eq 'Common Startup') { 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' } elseif ($C.UserSID) { "Registry::HKEY_USERS\$($C.UserSID)\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder" } else { '' }
+            $Value = [IO.Path]::GetFileName("$($C.Command)".Trim('"'))
+            $Place = if ($Where -eq 'Common Startup') { 'Startup folder, everyone' } else { "Startup folder, $($C.User)" }
+        } else { $Place = "$Where$(if ($C.User) { ", $($C.User)" })" }
+        $Flag = if ($Key) { (Get-ItemProperty -LiteralPath $Key -Name $Value -ErrorAction SilentlyContinue).$Value }
+        $Off = $Flag -is [byte[]] -and $Flag.Count -gt 0 -and ($Flag[0] -band 1)
+        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Command = "$($C.Command)"; Where = $Place; _Dim = [bool]$Off; _Tip = "$($C.Command)`nSet in: $Where" }
+    })
+    $OnCount = @($Rows | Where-Object { $_.State -eq 'On' }).Count
+    $Grid = @{ Noun = 'startup programs'; Sort = @{ Key = 'State'; Down = $true }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.2 }
+            @{ Key = 'State'; Title = 'State'; Width = 76; Down = $true; Tip = 'Sort by whether it starts (Task Manager > Startup apps turns them on and off)' }
+            @{ Key = 'Command'; Title = 'Runs'; Star = 2.4 }
+            @{ Key = 'Where'; Title = 'Set in'; Star = 1.2 })
+        Rows = $Rows }
+    if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)$(if ($OnCount -lt $Rows.Count) { ", $OnCount on" })" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) $Fields -Grid $Grid }
+    else { Add-Item 'Startup programs' "$($Names.Count)$(if ($OnCount -lt $Rows.Count) { ", $OnCount on" })" 'Info' (($Names) -join ', ') $Fields -Grid $Grid }
 }
 Invoke-Check 'Startup time' {
     # How long Windows takes to start, and to be ready after signing in (see Get-StartTimings and Get-SignInTimings):
@@ -7037,7 +7067,18 @@ Invoke-Check 'Installed programs' {
         New-Field $A.Name ($Parts -join ', ') $(if ($A.Folder) { "Folder: $($A.Folder)" } else { '' })
     })
     $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)" })) -join "`n"
-    Add-Item 'Installed programs' "$($Apps.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Right-click to copy them as a table for Excel.' $Fields -Table $Table
+    $Grid = @{ Noun = 'programs'; New = 'Date'
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 2.2 }
+            @{ Key = 'Publisher'; Title = 'Publisher'; Star = 1.4 }
+            @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 124; Down = $true }
+            @{ Key = 'Date'; Title = 'Installed'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was installed or last updated, newest first' }
+            @{ Key = 'Size'; Title = 'Size'; Kind = 'Size'; Width = 132; Down = $true; Tip = 'Sort by size, biggest first' })
+        Rows = @(foreach ($A in $Apps) {
+            @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
+               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), $(if ($A.Folder) { "Folder: $($A.Folder)" })) | Where-Object { $_ }) -join "`n" }
+        }) }
+    Add-Item 'Installed programs' "$($Apps.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Click a heading to sort by it; right-click to copy them as a table for Excel.' $Fields -Table $Table -Grid $Grid
 }
 # ---------------------------------------------------------------------------
 # The processor, the memory and the graphics card: each a section of its own, with what it is, what is using it now
@@ -8482,12 +8523,33 @@ Invoke-Check 'Failed sign-ins (7 days)' {
     $Most = if ($Groups) { $Groups[0].Count } else { 0 }
     $Remote = @($Fails | Where-Object { $_.From -or $_.Type -eq 'Remote Desktop' }).Count
     $Table = (@("Time`tAccount`tReason`tHow`tFrom") + @($Fails | Sort-Object Time -Descending | ForEach-Object { "$($_.Time.ToString('yyyy-MM-dd HH:mm:ss'))`t$($_.Account)`t$($_.Reason)`t$($_.Type)`t$($_.From)" })) -join "`n"
+    # As a table: each account, how many times, the last time, why, how and from where; locked-out accounts marked.
+    $LockedBy = { param($Account) $Short = "$Account" -replace '^.*\\', ''; @($Locked | Where-Object { $_ -ieq $Short -or $_ -ieq "$Account" }).Count -gt 0 }
+    $Rows = @(foreach ($G in $Groups) {
+        $Last = ($G.Group | Sort-Object Time -Descending)[0].Time
+        $Account = if ($G.Name) { $G.Name } else { '(no name)' }
+        @{ Account = $Account; Attempts = $G.Count; Last = $Last.ToString('yyyy-MM-dd HH:mm')
+           Reason = (@($G.Group | Group-Object Reason | Sort-Object Count -Descending | ForEach-Object Name) -join ', ')
+           How = (@($G.Group | Where-Object Type | Group-Object Type | Sort-Object Count -Descending | ForEach-Object Name) -join ', ')
+           From = (@($G.Group | Where-Object From | Group-Object From | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
+           _Badge = $(if (& $LockedBy $G.Name) { @{ Text = 'Locked out'; Level = 'Warning'; Tip = 'Locked out after too many wrong passwords' } }) }
+    })
+    foreach ($L in $Locked) { if (-not @($Groups | Where-Object { ("$($_.Name)" -replace '^.*\\', '') -ieq $L -or "$($_.Name)" -ieq $L }).Count) { $Rows += @{ Account = $L; Reason = 'too many wrong passwords'; _Badge = @{ Text = 'Locked out'; Level = 'Warning' } } } }
+    $Grid = @{ Noun = 'accounts'; Sort = @{ Key = 'Attempts'; Down = $true }
+        Columns = @(
+            @{ Key = 'Account'; Title = 'Account'; Star = 1.7 }
+            @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 96; Down = $true; Tip = 'Sort by how many times, most first' }
+            @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 150; Down = $true; Tip = 'Sort by the last attempt, newest first' }
+            @{ Key = 'Reason'; Title = 'Why'; Star = 1.2 }
+            @{ Key = 'How'; Title = 'How'; Star = 1.2 }
+            @{ Key = 'From'; Title = 'From'; Star = 1.0 })
+        Rows = $Rows }
     $Value = "$($Fails.Count) failed sign-in$(if ($Fails.Count -ne 1) { 's' })$(if ($Locked) { ", $($Locked.Count) account(s) locked out" })"
     if ($Most -ge 20 -or $Unknown -ge 5 -or $Locked) {
         $Why = if ($Unknown -ge 5) { "Sign-ins were tried with $Unknown account names that do not exist, which is what password-guessing tools do." } elseif ($Remote) { 'Many came from other computers or Remote Desktop.' } else { 'Many failed for the same account.' }
-        Add-Item 'Failed sign-ins (7 days)' $Value 'Warning' "$Why If that was not you or your IT: make sure Remote Desktop and shared folders are not open to the internet, and use long passwords. An old password saved in a mapped drive, an app or a phone also fails over and over: update it there." $Fields -Table $Table
+        Add-Item 'Failed sign-ins (7 days)' $Value 'Warning' "$Why If that was not you or your IT: make sure Remote Desktop and shared folders are not open to the internet, and use long passwords. An old password saved in a mapped drive, an app or a phone also fails over and over: update it there." $Fields -Table $Table -Grid $Grid
     } else {
-        Add-Item 'Failed sign-ins (7 days)' $Value 'Note' 'A few failed sign-ins are normal: a mistyped password or PIN. Right-click for every attempt as a table.' $Fields -Table $Table
+        Add-Item 'Failed sign-ins (7 days)' $Value 'Note' 'A few failed sign-ins are normal: a mistyped password or PIN. Right-click for every attempt as a table.' $Fields -Table $Table -Grid $Grid
     }
 }
 Invoke-Check 'Firewall' {
@@ -8761,14 +8823,27 @@ Invoke-Check 'Browser extensions' {
         })
         $On = @($List | Where-Object On)
         $Value = "$($On.Count) on$(if ($List.Count -gt $On.Count) { ", $($List.Count - $On.Count) off" })"
+        $Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.2 })
+        if ($Profiles.Count -gt 1) { $Columns += @{ Key = 'Profile'; Title = 'Profile'; Width = 130 } }
+        $Columns += @(
+            @{ Key = 'State'; Title = 'State'; Width = 76; Tip = 'Sort by on or off' }
+            @{ Key = 'Source'; Title = 'Came from'; Star = 1.2 }
+            @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was added, newest first' }
+            @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 110; Down = $true })
+        $Grid = @{ Noun = 'extensions'; New = 'Added'; Columns = $Columns; Sort = @{ Key = 'State'; Down = $true }
+            Rows = @(foreach ($E in $List) {
+                @{ Name = $E.Name; Profile = $E.Profile; State = $(if ($E.On) { 'On' } else { 'Off' }); Source = $E.Source; Added = $(if ($E.Added) { $E.Added.ToString('yyyy-MM-dd') } else { '' }); Version = $E.Version
+                   _Dim = -not $E.On; _Tip = "ID: $($E.Id)"
+                   _Badge = $(if ($E.On -and $E.Flag) { @{ Text = 'Not from the store'; Level = 'Warning'; Tip = $(switch ($E.Flag) { 'Folder' { 'Loaded from a folder (developer mode)' } 'Unsigned' { 'Not signed by Mozilla' } default { 'Added by another program, not from the browser''s store' } }) } }) }
+            }) }
         $Odd = @($On | Where-Object Flag)
         $Name = "$($G.Name) extensions"
         if ($Odd) {
-            Add-Item $Name "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields
+            Add-Item $Name "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields -Grid $Grid
         } elseif ($On.Count -ge 15) {
-            Add-Item $Name $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields
+            Add-Item $Name $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields -Grid $Grid
         } else {
-            Add-Item $Name $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know.' $Fields
+            Add-Item $Name $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know.' $Fields -Grid $Grid
         }
     }
     if (-not $Found.Count) { Add-Item 'Browser extensions' 'None' 'OK' }
@@ -9086,8 +9161,24 @@ Invoke-Check 'User profiles' {
     if ($Orphans) { $Value += ", $($Orphans.Count) orphaned folder$(if ($Orphans.Count -ne 1) { 's' })" }
     $Level = if ($Stale -or $Orphans) { 'Note' } else { 'Info' }
     $Table = (@("User`tAccount type`tEmail`tLast used`tHow it is known`tFolder`tNotes`tSID") + @($Sorted | ForEach-Object { "$($_.UserName)`t$($_.Type)`t$(if ($_.Email) { $_.Email.Email })`t$(if ($_.LastUsed) { $_.LastUsed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Source)`t$($_.Folder)`t$(@($_.Notes) -join '; ')`t$($_.Sid)" })) -join "`n"
+    $Grid = @{ Noun = 'profiles'; Sort = @{ Key = 'Used'; Down = $false }
+        Columns = @(
+            @{ Key = 'User'; Title = 'User'; Star = 2.0 }
+            @{ Key = 'Type'; Title = 'Account type'; Width = 140 }
+            @{ Key = 'Email'; Title = 'Email'; Star = 1.3 }
+            @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110; Tip = 'Sort by when it was last used (from Windows'' sign-in records), oldest first' }
+            @{ Key = 'Notes'; Title = 'Notes'; Star = 1.1 })
+        Rows = @(foreach ($P in $Sorted) {
+            $Bad = @($P.Notes | Where-Object { $_ -match 'temporary|corrupt|folder missing|deleted|not found' })
+            @{ User = $P.UserName; Type = $P.Type; Email = $(if ($P.Email) { $P.Email.Email }); Used = $(if ($P.LastUsed) { $P.LastUsed.ToString('yyyy-MM-dd') } else { '' }); Notes = (@($P.Notes) -join ', ')
+               _Folder = $P.Folder; _Tip = "Folder: $($P.Folder)`nHow it is known: $($P.Source)$(if ($P.Sid) { "`nSID: $($P.Sid)" })"
+               _Badge = @(
+                   if ($P.Orphan) { @{ Text = 'Orphaned'; Level = 'Warning'; Tip = 'A folder no profile uses' } }
+                   elseif ($Bad) { @{ Text = 'Needs a look'; Level = 'Warning'; Tip = ($Bad -join ', ') } }
+                   elseif ($P.LastUsed -and ($Now - $P.LastUsed).TotalDays -ge $Old) { @{ Text = "Not used in $Old days"; Level = 'Info' } }) }
+        }) }
     $Detail = 'Every profile stored on this computer, also of people who signed in only once (cached profiles); oldest first. "Last used" comes from Windows'' sign-in records, not the date Windows shows, which backups and updates move. Hover a line for its folder. Old profiles take up space: Windows Profile Cleanup (in Additional on the Windows Fix-Up GitHub page) shows their sizes and removes the ones you choose.'
-    Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table
+    Add-Item 'User profiles' $Value $Level $Detail $Fields -Table $Table -Grid $Grid
 }
 Invoke-Check 'Local groups' {
     $Computer = [ADSI]"WinNT://$env:COMPUTERNAME,computer"
@@ -10297,7 +10388,16 @@ function Show-SystemDetails([string]$View = 'Details') {
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
     foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
-    $DetailsScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
+    # The wheel scrolls the page, or a table under the pointer (New-DetailGrid) while it can still scroll that way. The
+    # page sees the wheel first (a preview event comes down from the window), so it passes it on to the table itself.
+    $DetailsScroll.Add_PreviewMouseWheel({
+        param($Source, $WheelArgs)
+        $Inner = Get-WheelTable $WheelArgs.OriginalSource $this
+        if ($Inner -and (($WheelArgs.Delta -gt 0 -and $Inner.VerticalOffset -gt 0) -or ($WheelArgs.Delta -lt 0 -and $Inner.VerticalOffset -lt $Inner.ScrollableHeight))) {
+            $Inner.ScrollToVerticalOffset($Inner.VerticalOffset - $WheelArgs.Delta * 0.5)
+        } else { $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5) }
+        $WheelArgs.Handled = $true
+    })
     $DetailsScroll.Add_ScrollChanged({ Update-SectionNav })
     # Details or Timeline.
     $script:Det.View = 'Details'
@@ -10912,13 +11012,13 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
 # Puts a new item's text into its row as it is: making a row's text boxes again is what makes the window stall, so
 # this is what live updates do most of the time. Only when the row is of the same kind: the same name and mark, a value,
 # fields (labeled or not) and an explanation where it had them, the same links, no bar, map, key or button and no Worth
-# a look line. Field lines are reused in order, with lines added or taken away to match. The row is checked against the
+# a look line, no table. Field lines are reused in order, with lines added or taken away to match. The row is checked against the
 # old item before anything changes; $false when it has to be made again.
 function Set-DetailRowText($Row, $New) {
     $Old = $Row.Tag
     if ($Old.Name -cne $New.Name -or $Old.Level -ne $New.Level -or $New.Level -in 'Problem', 'Warning') { return $false }
     if ([bool]$Old.Value -ne [bool]$New.Value -or [bool]$Old.Detail -ne [bool]$New.Detail) { return $false }
-    foreach ($Part in 'Usage', 'Map', 'Probe', 'Action', 'RecoveryKey') { if ($Old.$Part -or $New.$Part) { return $false } }
+    foreach ($Part in 'Usage', 'Map', 'Probe', 'Action', 'RecoveryKey', 'Grid') { if ($Old.$Part -or $New.$Part) { return $false } }
     $OldFields = @($Old.Fields); $NewFields = @($New.Fields)
     if ([bool]$OldFields.Count -ne [bool]$NewFields.Count) { return $false }
     $Labeled = @($NewFields | Where-Object { $_.Label }).Count -gt 0
@@ -14243,6 +14343,366 @@ function Update-RowMenu($Row, $OpenArgs) {
     }
     if ($Item.Table) { Add-MenuCopy $Menu 'Copy as a table (for Excel)' $Item.Table }
 }
+# Lists as tables (a row's -Grid: see Add-Item): a summary, a filter for longer lists, and columns that sort when their
+# heading is clicked, and the other way when it is clicked again. Each table's sort is kept while the window is open,
+# so Refresh keeps it. A Date column can mark the rows of the last 30 days New; a Size column has a bar against the
+# biggest; badges count in the summary, where a click shows only those rows; double-click a row with a folder to open
+# it (on this computer). The row's fields still hold every line, for Find, Copy and the report.
+$GridBadgeLook = @{
+    Ok = @{ Back = '#E7F4E7'; Color = '#107C10' }
+    Info = @{ Back = '#E8F1FB'; Color = '#0067C0' }
+    Warning = @{ Back = '#FEF0C7'; Color = '#B54708' }
+    Problem = @{ Back = '#FECDCA'; Color = '#B42318' }
+}
+# The columns of a heading or a row. -Badges: a column for the badges after the first one, as wide as the widest (the
+# same in every row: a shared size), so that they line up and do not take the name's room.
+function Add-GridColumns($Grid, $Columns, [switch]$Badges) {
+    $k = 0
+    foreach ($C in $Columns) {
+        $D = New-Object System.Windows.Controls.ColumnDefinition
+        if ($C.Width) { $D.Width = New-Object System.Windows.GridLength ([double]$C.Width) }
+        else { $D.Width = New-Object System.Windows.GridLength $(if ($C.Star) { [double]$C.Star } else { 1.0 }), ([System.Windows.GridUnitType]::Star); $D.MinWidth = $(if ($k -eq 0) { 150 } else { 70 }) }
+        [void]$Grid.ColumnDefinitions.Add($D)
+        if ($k -eq 0 -and $Badges) {
+            $B = New-Object System.Windows.Controls.ColumnDefinition
+            $B.Width = [System.Windows.GridLength]::Auto
+            $B.SharedSizeGroup = 'Badges'
+            [void]$Grid.ColumnDefinitions.Add($B)
+        }
+        $k++
+    }
+}
+function New-GridCell([string]$Text, [string]$Color = '#4B5563', [string]$Weight = 'Normal') {
+    $T = New-DetailText $Text $Color $Weight 13
+    $T.TextWrapping = 'NoWrap'; $T.TextTrimming = 'CharacterEllipsis'
+    $T.VerticalAlignment = 'Center'
+    $T.Margin = New-Object System.Windows.Thickness 0, 0, 12, 0
+    return $T
+}
+function New-GridPill([string]$Text, [string]$Back = '#F1F2F4', [string]$Color = '#4B5563') {
+    $P = New-Object System.Windows.Controls.Border
+    $P.CornerRadius = New-Object System.Windows.CornerRadius 11
+    $P.Background = New-Brush $Back
+    $P.Padding = New-Object System.Windows.Thickness 10, 3, 10, 4
+    $P.Margin = New-Object System.Windows.Thickness 0, 0, 6, 6
+    $P.Child = New-DetailText $Text $Color 'Normal' 12
+    return $P
+}
+# A small badge in a row, as tall as the words beside it so that rows stay even.
+function New-GridBadge([string]$Text, [string]$Level, [string]$Tip = '') {
+    $Look = $GridBadgeLook[$Level]; if (-not $Look) { $Look = $GridBadgeLook.Info }
+    $B = New-Object System.Windows.Controls.Border
+    $B.CornerRadius = New-Object System.Windows.CornerRadius 8
+    $B.Background = New-Brush $Look.Back
+    $B.Padding = New-Object System.Windows.Thickness 7, 1, 7, 2
+    $B.Margin = New-Object System.Windows.Thickness 0, -3, 8, -3
+    $B.VerticalAlignment = 'Center'
+    $B.Child = New-DetailText $Text $Look.Color 'SemiBold' 11
+    if ($Tip) { $B.ToolTip = $Tip }
+    return $B
+}
+# A date from the collector: yyyy-MM-dd, or with the time (yyyy-MM-dd HH:mm).
+function ConvertFrom-GridDate([string]$Text) {
+    if ($Text -notmatch '^\d{4}-\d{2}-\d{2}') { return $null }
+    try { return [datetime]::ParseExact($Text, [string[]]@('yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd HH:mm', 'yyyy-MM-dd'), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None) } catch { return $null }
+}
+# "3 days ago", "today", "2 months ago": for a date's tip.
+function Format-GridAgo($When) {
+    if (-not $When) { return '' }
+    $Days = [int]((Get-Date).Date - $When.Date).TotalDays
+    if ($Days -le 0) { return 'today' }
+    if ($Days -eq 1) { return 'yesterday' }
+    if ($Days -lt 60) { return "$Days days ago" }
+    if ($Days -lt 730) { return "$([int][Math]::Round($Days / 30.4)) months ago" }
+    return "$([int][Math]::Floor($Days / 365.25)) years ago"
+}
+
+function New-DetailGrid($Item) {
+    $G = $Item.Grid
+    $Columns = @($G.Columns)
+    $First = $Columns[0].Key
+    $Today = (Get-Date).Date
+    $SizeKey = @($Columns | Where-Object { $_.Kind -eq 'Size' } | ForEach-Object { $_.Key })[0]
+    $Noun = if ($G.Noun) { "$($G.Noun)" } else { 'items' }
+    if (-not $script:Det.GridSort) { $script:Det.GridSort = @{} }
+    if (-not $script:Det.GridSort.ContainsKey($Item.Name)) {
+        $script:Det.GridSort[$Item.Name] = if ($G.Sort) { @{ Key = "$($G.Sort.Key)"; Down = [bool]$G.Sort.Down } } else { @{ Key = $First; Down = $false } }
+    }
+    $T = @{ Name = $Item.Name; Columns = $Columns; First = $First; Rows = New-Object System.Collections.ArrayList; Heads = @{}; Query = ''; Only = ''; Pills = @(); Count = $null; Body = $null; Empty = $null; Noun = $Noun }
+
+    # Each row's values as they sort (a value a row does not have is $null, and goes last), and the words the filter looks in.
+    $Records = @(foreach ($R in @($G.Rows)) {
+        $Sort = @{}; $Words = @()
+        foreach ($C in $Columns) {
+            $V = $R[$C.Key]
+            $Sort[$C.Key] = switch ("$($C.Kind)") {
+                'Date' { ConvertFrom-GridDate "$V" }
+                'Size' { if ([double]$V -gt 0) { [double]$V } else { $null } }
+                'Number' { if ("$V" -ne '') { [double]$V } else { $null } }
+                'Version' {
+                    if ("$V" -match '^\d+(\.\d+){0,3}') { $P = @($Matches[0] -split '\.' | ForEach-Object { '{0:D10}' -f [int64][Math]::Min(9999999999, [double]$_) }); ($P + @('0000000000') * (4 - $P.Count)) -join '.' }
+                    elseif ("$V") { "~$V" } else { $null }
+                }
+                default { if ("$V") { "$V".ToLowerInvariant() } else { $null } }
+            }
+            if ($C.Kind -notin 'Date', 'Size', 'Number' -and "$V") { $Words += "$V" }
+        }
+        $New = [bool]($G.New -and $Sort[$G.New] -and $Sort[$G.New] -ge $Today.AddDays(-30))
+        $Badges = @(@($R._Badge) | Where-Object { $_ })
+        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges }
+    })
+    $Biggest = 1.0; $Total = 0.0
+    if ($SizeKey) { foreach ($Rec in $Records) { $S = [double]$Rec.Sort[$SizeKey]; $Total += $S; if ($S -gt $Biggest) { $Biggest = $S } } }
+
+    $HasBadges = [bool]@($Records | Where-Object { $_.New -or $_.Badges }).Count
+    $Box = New-Object System.Windows.Controls.StackPanel
+    $Box.Margin = New-Object System.Windows.Thickness 0, 8, 0, 4
+    [System.Windows.Controls.Grid]::SetIsSharedSizeScope($Box, $true)
+
+    # The summary: how many, the space they take and the biggest (with sizes), and how many are new or have each
+    # badge: a click on one of those shows only those rows (again for all).
+    $Sum = New-Object System.Windows.Controls.WrapPanel
+    [void]$Sum.Children.Add((New-GridPill "$($Records.Count) $Noun" '#E8F1FB' '#0067C0'))
+    if ($SizeKey -and $Total -ge 1MB) { $P = New-GridPill "$(Format-SizeText $Total) in all"; $P.ToolTip = 'The space they say they take. Some do not say, so it can be more.'; [void]$Sum.Children.Add($P) }
+    $Filters = @()
+    $NewCount = @($Records | Where-Object { $_.New }).Count
+    if ($NewCount) { $Filters += @{ Key = 'New'; Text = "$NewCount new in the last 30 days"; Level = 'Ok'; Tip = 'Show only the ones from the last 30 days (click again for all)' } }
+    foreach ($Group in @($Records | ForEach-Object { $_.Badges } | Group-Object { "$($_.Text)" } | Sort-Object Count -Descending)) {
+        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $($Group.Name.ToLowerInvariant())"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
+    }
+    foreach ($F in $Filters) {
+        $Look = $GridBadgeLook[$F.Level]; if (-not $Look) { $Look = $GridBadgeLook.Info }
+        $P = New-GridPill $F.Text $Look.Back $Look.Color
+        $P.Cursor = [System.Windows.Input.Cursors]::Hand
+        $P.ToolTip = $F.Tip
+        # A border that shows while it filters; always there, so the pill does not change size.
+        $P.BorderThickness = New-Object System.Windows.Thickness 1.5
+        $P.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+        $P.Padding = New-Object System.Windows.Thickness 8.5, 1.5, 8.5, 2.5
+        $P.Tag = @{ Table = $T; Key = $F.Key; Color = $Look.Color }
+        $P.Add_MouseLeftButtonUp({
+            $S = $this.Tag.Table
+            $S.Only = if ($S.Only -eq $this.Tag.Key) { '' } else { $this.Tag.Key }
+            foreach ($Pill in $S.Pills) { $Pill.BorderBrush = if ($S.Only -eq $Pill.Tag.Key) { New-Brush $Pill.Tag.Color } else { [System.Windows.Media.Brushes]::Transparent } }
+            Update-DetailGrid $S
+        })
+        [void]$Sum.Children.Add($P)
+        $T.Pills += $P
+    }
+    if ($SizeKey) {
+        $Big = @($Records | Where-Object { $_.Sort[$SizeKey] -ge 1MB } | Sort-Object { $_.Sort[$SizeKey] } -Descending | Select-Object -First 1)
+        if ($Big) { [void]$Sum.Children.Add((New-GridPill "Biggest: $($Big[0].Data[$First]), $(Format-SizeText $Big[0].Sort[$SizeKey])")) }
+    }
+    if ($Sum.Children.Count -gt 1 -or $Records.Count -gt 8) { [void]$Box.Children.Add($Sum) }
+
+    # The filter (for longer lists), and how many it shows.
+    $Bar = New-Object System.Windows.Controls.DockPanel
+    $Bar.Margin = New-Object System.Windows.Thickness 0, 4, 0, 8
+    if ($Records.Count -gt 8) {
+        $Words = @($Columns | Where-Object { $_.Kind -notin 'Date', 'Size', 'Number' } | ForEach-Object { "$($_.Title)".ToLowerInvariant() })
+        $Hint = if ($Words.Count -gt 1) { "Filter by $(($Words[0..($Words.Count - 2)]) -join ', ') or $($Words[-1])" } else { "Filter by $($Words[0])" }
+        $Filter = New-EndpointInput 0xE71C $Hint
+        $Filter.Frame.Width = 340
+        $Filter.Frame.Padding = New-Object System.Windows.Thickness 10, 5, 6, 5
+        $Filter.Box.Tag.Table = $T
+        $Filter.Box.Add_TextChanged({ $this.Tag.Table.Query = "$($this.Text)".Trim(); Update-DetailGrid $this.Tag.Table })
+        $Filter.Box.Add_PreviewKeyDown({ param($S, $E) if ($E.Key -eq 'Escape' -and $S.Text) { $S.Text = ''; $E.Handled = $true } })
+        [System.Windows.Controls.DockPanel]::SetDock($Filter.Frame, 'Left')
+        [void]$Bar.Children.Add($Filter.Frame)
+        $T.Count = New-DetailText '' '#6B7280' 'Normal' 12
+        $T.Count.VerticalAlignment = 'Center'; $T.Count.HorizontalAlignment = 'Right'
+        [void]$Bar.Children.Add($T.Count)
+        [void]$Box.Children.Add($Bar)
+    }
+
+    # The headings: click to sort.
+    $Frame = New-Object System.Windows.Controls.Border
+    $Frame.CornerRadius = New-Object System.Windows.CornerRadius 8
+    $Frame.BorderThickness = New-Object System.Windows.Thickness 1
+    $Frame.BorderBrush = New-Brush '#E1E5EB'
+    $Frame.ClipToBounds = $true
+    $Inner = New-Object System.Windows.Controls.DockPanel
+    $Frame.Child = $Inner
+    $Head = New-Object System.Windows.Controls.Border
+    $Head.Background = New-Brush '#F3F6FA'
+    $Head.BorderBrush = New-Brush '#E1E5EB'
+    $Head.BorderThickness = New-Object System.Windows.Thickness 0, 0, 0, 1
+    $Head.CornerRadius = New-Object System.Windows.CornerRadius 8, 8, 0, 0
+    $Head.Padding = New-Object System.Windows.Thickness 12, 0, 12, 0
+    $HeadGrid = New-Object System.Windows.Controls.Grid
+    Add-GridColumns $HeadGrid $Columns -Badges:$HasBadges
+    for ($k = 0; $k -lt $Columns.Count; $k++) {
+        $C = $Columns[$k]
+        $Cell = New-Object System.Windows.Controls.Border
+        $Cell.Background = [System.Windows.Media.Brushes]::Transparent
+        $Cell.Padding = New-Object System.Windows.Thickness 0, 8, 0, 8
+        $Cell.Cursor = [System.Windows.Input.Cursors]::Hand
+        $Cell.ToolTip = if ($C.Tip) { "$($C.Tip)" } else { "Sort by $("$($C.Title)".ToLowerInvariant())" }
+        $Line = New-Object System.Windows.Controls.StackPanel
+        $Line.Orientation = 'Horizontal'
+        $Title = New-DetailText "$($C.Title)" '#4B5563' 'SemiBold' 12
+        $Title.VerticalAlignment = 'Center'
+        $Arrow = New-DetailText '' '#0067C0' 'Normal' 10
+        $Arrow.FontFamily = New-Object System.Windows.Media.FontFamily $GlyphFont
+        $Arrow.VerticalAlignment = 'Center'
+        $Arrow.Margin = New-Object System.Windows.Thickness 6, 0, 0, 0
+        [void]$Line.Children.Add($Title); [void]$Line.Children.Add($Arrow)
+        $Cell.Child = $Line
+        $Cell.Tag = @{ Table = $T; Column = $C }
+        $Cell.Add_MouseEnter({ $this.Child.Children[0].Foreground = New-Brush '#0067C0' })
+        $Cell.Add_MouseLeave({ if ($script:Det.GridSort[$this.Tag.Table.Name].Key -ne $this.Tag.Column.Key) { $this.Child.Children[0].Foreground = New-Brush '#4B5563' } })
+        $Cell.Add_MouseLeftButtonUp({
+            $Sort = $script:Det.GridSort[$this.Tag.Table.Name]; $C = $this.Tag.Column
+            if ($Sort.Key -eq $C.Key) { $Sort.Down = -not $Sort.Down } else { $Sort.Key = "$($C.Key)"; $Sort.Down = [bool]$C.Down }
+            Update-DetailGrid $this.Tag.Table -Sort
+        })
+        [System.Windows.Controls.Grid]::SetColumn($Cell, $(if ($HasBadges -and $k -gt 0) { $k + 1 } else { $k }))
+        [void]$HeadGrid.Children.Add($Cell)
+        $T.Heads[$C.Key] = @{ Title = $Title; Arrow = $Arrow }
+    }
+    $Head.Child = $HeadGrid
+    [System.Windows.Controls.DockPanel]::SetDock($Head, 'Top')
+    [void]$Inner.Children.Add($Head)
+
+    # The rows, in a box of their own that scrolls; the wheel goes on to the page at either end (see the page's handler).
+    $Scroll = New-Object System.Windows.Controls.ScrollViewer
+    $Scroll.MaxHeight = 460
+    $Scroll.VerticalScrollBarVisibility = 'Auto'
+    $Scroll.HorizontalScrollBarVisibility = 'Disabled'
+    $Scroll.Tag = 'DetailGrid' # (the page's wheel handler scrolls it: see Get-WheelTable)
+    $Body = New-Object System.Windows.Controls.StackPanel
+    $Body.Margin = New-Object System.Windows.Thickness 4, 4, 4, 4
+    $Scroll.Content = $Body
+    [void]$Inner.Children.Add($Scroll)
+    $T.Body = $Body
+    [void]$Box.Children.Add($Frame)
+
+    $Local = -not $script:Det.Target
+    foreach ($Rec in $Records) {
+        $R = $Rec.Data
+        $Dim = [bool]$R._Dim
+        $Row = New-Object System.Windows.Controls.Border
+        $Row.CornerRadius = New-Object System.Windows.CornerRadius 4
+        $Row.Padding = New-Object System.Windows.Thickness 8, 6, 8, 6
+        $Row.Background = [System.Windows.Media.Brushes]::Transparent
+        $Row.Tag = $Rec
+        $Grid = New-Object System.Windows.Controls.Grid
+        Add-GridColumns $Grid $Columns -Badges:$HasBadges
+        for ($k = 0; $k -lt $Columns.Count; $k++) {
+            $C = $Columns[$k]; $V = $R[$C.Key]
+            $Color = if ($Dim) { '#8A9099' } elseif ($k -eq 0) { '#1F2328' } else { '#4B5563' }
+            $Cell = switch ("$($C.Kind)") {
+                'Date' {
+                    $When = $Rec.Sort[$C.Key]
+                    $Text = if (-not $When) { '' } elseif ("$V".Length -gt 10) { $When.ToString('g') } else { $When.ToString('d') }
+                    $D = New-GridCell $Text $Color; if ($When) { $D.ToolTip = Format-GridAgo $When }; $D
+                }
+                'Number' { New-GridCell $(if ($null -ne $Rec.Sort[$C.Key]) { '{0:N0}' -f $Rec.Sort[$C.Key] } else { '' }) $Color }
+                'Size' {
+                    $S = New-Object System.Windows.Controls.StackPanel
+                    $S.Orientation = 'Horizontal'
+                    $Bytes = [double]$Rec.Sort[$C.Key]
+                    if ($Bytes -gt 0) {
+                        $W = New-GridCell $(if ($Bytes -lt 1MB) { 'under 1 MB' } else { Format-SizeText $Bytes }) $Color
+                        $W.MinWidth = 62; $W.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
+                        [void]$S.Children.Add($W)
+                        $Track = New-Object System.Windows.Controls.Border
+                        $Track.Width = 48; $Track.Height = 4
+                        $Track.CornerRadius = New-Object System.Windows.CornerRadius 2
+                        $Track.Background = New-Brush '#E1E5EB'
+                        $Track.VerticalAlignment = 'Center'
+                        $Fill = New-Object System.Windows.Controls.Border
+                        $Fill.Width = [Math]::Max(2.0, 48 * $Bytes / $Biggest)
+                        $Fill.CornerRadius = New-Object System.Windows.CornerRadius 2
+                        $Fill.Background = New-Brush $(if ($Dim) { '#8A9099' } else { '#0067C0' })
+                        $Fill.HorizontalAlignment = 'Left'
+                        $Track.Child = $Fill
+                        [void]$S.Children.Add($Track)
+                    }
+                    $S
+                }
+                default {
+                    $Words = New-GridCell "$V" $Color $(if ($k -eq 0) { 'SemiBold' } else { 'Normal' })
+                    if ("$V".Length -gt 24) { $Words.ToolTip = "$V" }
+                    $Words
+                }
+            }
+            [System.Windows.Controls.Grid]::SetColumn($Cell, $(if ($HasBadges -and $k -gt 0) { $k + 1 } else { $k }))
+            [void]$Grid.Children.Add($Cell)
+            if ($k -eq 0 -and ($Rec.New -or $Rec.Badges)) {
+                # Its badges (and New), in their column after the first.
+                $Marks = New-Object System.Windows.Controls.StackPanel
+                $Marks.Orientation = 'Horizontal'
+                $Marks.Margin = New-Object System.Windows.Thickness 0, 0, 4, 0
+                foreach ($B in $Rec.Badges) { [void]$Marks.Children.Add((New-GridBadge "$($B.Text)" "$($B.Level)" "$($B.Tip)")) }
+                if ($Rec.New) { [void]$Marks.Children.Add((New-GridBadge 'New' 'Ok' "From $(Format-GridAgo $Rec.Sort[$G.New])")) }
+                [System.Windows.Controls.Grid]::SetColumn($Marks, 1)
+                [void]$Grid.Children.Add($Marks)
+            }
+        }
+        $Row.Child = $Grid
+        $Tip = @(if ($R._Tip) { "$($R._Tip)" })
+        if ($R._Folder -and $Local) { $Tip += 'Double-click to open its folder.' }
+        if ($Tip) { $Row.ToolTip = $Tip -join "`n" }
+        $Row.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA' })
+        $Row.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
+        if ($Local -and $R._Folder) {
+            $Row.Add_MouseLeftButtonDown({
+                param($S, $E)
+                $Folder = "$($S.Tag.Data._Folder)"
+                if ($E.ClickCount -eq 2 -and (Test-Path -LiteralPath $Folder -PathType Container)) { $E.Handled = $true; Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$Folder`"" }
+            })
+        }
+        [void]$T.Rows.Add($Row)
+    }
+    $T.Empty = New-DetailText "Nothing matches." '#6B7280' 'Normal' 12
+    $T.Empty.Margin = New-Object System.Windows.Thickness 8, 8, 8, 8
+    Update-DetailGrid $T -Sort
+    return $Box
+}
+
+# The table (its scrolling box) that an element under the pointer is in, inside the page $Page; $null when it is in none.
+function Get-WheelTable($Element, $Page) {
+    $Node = $Element
+    while ($Node -and $Node -ne $Page) {
+        if ($Node -is [System.Windows.Controls.ScrollViewer] -and "$($Node.Tag)" -eq 'DetailGrid') { return $Node }
+        $Node = if ($Node -is [System.Windows.Media.Visual] -or $Node -is [System.Windows.Media.Media3D.Visual3D]) { [System.Windows.Media.VisualTreeHelper]::GetParent($Node) } else { [System.Windows.LogicalTreeHelper]::GetParent($Node) }
+    }
+    return $null
+}
+
+# Puts the rows in the chosen order (-Sort) and shows the ones the filter and the summary's choice let through.
+function Update-DetailGrid($T, [switch]$Sort) {
+    $State = $script:Det.GridSort[$T.Name]
+    $Key = $State.Key; $Down = [bool]$State.Down
+    if (-not ($T.Columns | Where-Object { $_.Key -eq $Key })) { $Key = $T.First; $State.Key = $Key }
+    if ($Sort) {
+        # Rows without a value in the column go last, whichever way; then by the first column.
+        $First = $T.First
+        $Sorted = @($T.Rows | Sort-Object @{ Expression = { $null -eq $_.Tag.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Tag.Sort[$Key] }; Descending = $Down }, @{ Expression = { $_.Tag.Sort[$First] }; Descending = $false })
+        $T.Rows.Clear(); foreach ($R in $Sorted) { [void]$T.Rows.Add($R) }
+        $T.Body.Children.Clear()
+        foreach ($R in $T.Rows) { [void]$T.Body.Children.Add($R) }
+        [void]$T.Body.Children.Add($T.Empty)
+        foreach ($C in $T.Columns) {
+            $H = $T.Heads[$C.Key]
+            $On = $C.Key -eq $Key
+            $H.Arrow.Text = if ($On) { [string][char]$(if ($Down) { 0xE70D } else { 0xE70E }) } else { '' }
+            $H.Title.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#4B5563' })
+        }
+    }
+    $Shown = 0
+    foreach ($R in $T.Rows) {
+        $Rec = $R.Tag
+        $Pass = switch -Wildcard ($T.Only) { '' { $true } 'New' { $Rec.New } 'Badge:*' { [bool]@($Rec.Badges | Where-Object { "Badge:$($_.Text)" -eq $T.Only }).Count } default { $true } }
+        $Match = $Pass -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
+        $R.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
+        if ($Match) { $Shown++ }
+    }
+    $T.Empty.Visibility = if ($Shown) { 'Collapsed' } else { 'Visible' }
+    if ($T.Count) { $T.Count.Text = if ($Shown -eq $T.Rows.Count) { "$($T.Rows.Count) $($T.Noun)" } else { "Showing $Shown of $($T.Rows.Count)" } }
+}
+
 function Add-DetailRow($Item) {
     $Stack = Get-DetailSection $Item.Section
     $Row = New-Object System.Windows.Controls.Grid
@@ -14263,7 +14723,8 @@ function Add-DetailRow($Item) {
     if ($Item.RecoveryKey) { [void]$Right.Children.Add((New-RecoveryKeyPanel $Item.RecoveryKey)) }
     if ($Item.Usage) { [void]$Right.Children.Add((New-UsageBar $Item.Usage $Item.Level)) }
     if ($Item.Map) { [void]$Right.Children.Add((New-DiskMap $Item.Map)) }
-    if (@($Item.Fields).Count) { [void]$Right.Children.Add((New-FieldList $Item.Fields -Section)) }
+    $AppTable = if ($Item.Grid) { New-DetailGrid $Item } else { $null }
+    if (-not $AppTable -and @($Item.Fields).Count) { [void]$Right.Children.Add((New-FieldList $Item.Fields -Section)) }
     if ($Item.Probe) { [void]$Right.Children.Add((New-SwitchProbePanel $Item $Row)) }
     if ($Item.Detail) {
         $DetailText = New-SelectableText $Item.Detail '#6B7280' 12
@@ -14297,6 +14758,13 @@ function Add-DetailRow($Item) {
     [System.Windows.Controls.Grid]::SetColumn($NameBox, 1)
     [System.Windows.Controls.Grid]::SetColumn($Right, 2)
     foreach ($Element in $Icon, $NameBox, $Right) { [void]$Row.Children.Add($Element) }
+    if ($AppTable) {
+        # A table: under the name and the value, as wide as both, so that its columns have room.
+        [void]$Row.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition -Property @{ Height = [System.Windows.GridLength]::Auto }))
+        [void]$Row.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition -Property @{ Height = [System.Windows.GridLength]::Auto }))
+        [System.Windows.Controls.Grid]::SetRow($AppTable, 1); [System.Windows.Controls.Grid]::SetColumn($AppTable, 1); [System.Windows.Controls.Grid]::SetColumnSpan($AppTable, 2)
+        [void]$Row.Children.Add($AppTable)
+    }
     [void]$Stack.Children.Add($Row)
     if ("$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter }
 

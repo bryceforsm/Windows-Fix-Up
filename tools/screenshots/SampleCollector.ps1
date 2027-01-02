@@ -4,8 +4,8 @@ $Queue = $args[0]
 $script:Section = ''
 function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(@{ Kind = 'Section'; Section = $Name }) }
 function New-Field([string]$Label, [string]$Value, [string]$Tip = '', [double]$Share = -1) { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip) { $F.Tip = $Tip }; if ($Share -ge 0) { $F.Share = $Share }; $F } }
-function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, $Usage = $null) {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $Name; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail; Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = ''; Probe = $null; Usage = $Usage; Tip = ''; Action = $null })
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, $Usage = $null, $Grid = $null) {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $Name; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail; Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = ''; Probe = $null; Usage = $Usage; Tip = ''; Action = $null; Grid = $Grid })
 }
 Start-Section 'Computer and Windows'
 Add-Item 'Computer' 'Dell Inc. Latitude 7440' 'Info' '' @((New-Field 'Computer name' 'DESKTOP-7Q2M4KD'), (New-Field 'Workgroup' 'WORKGROUP'), (New-Field 'BIOS' '1.14.1 from 2025-06-10 (1.5 years ago)'))
@@ -55,9 +55,27 @@ Add-Item 'Antivirus' 'Microsoft Defender Antivirus' 'OK' '' @((New-Field 'Defini
 Add-Item 'Firewall' 'On for all networks' 'OK'
 Add-Item 'Microsoft Defender' 'Real-time protection on, quick scan today' 'OK' '' @((New-Field 'Last quick scan' 'Today'), (New-Field 'Last full scan' '2026-11-02 (2 months ago)'), (New-Field 'Tamper protection' 'On'))
 Add-Item 'Windows Hello' 'Set up by MariaGarcia' 'Info' '' @((New-Field 'Face recognition' 'Available (a Windows Hello camera)'), (New-Field 'Fingerprint' 'Available'))
+$ExtRows = @(
+    @{ Name = 'Microsoft Editor'; State = 'On'; Source = 'Microsoft Edge Add-ons'; Added = (Get-Date).Date.AddDays(-140).ToString('yyyy-MM-dd'); Version = '1.0.52'; _Tip = 'ID: sample1' }
+    @{ Name = 'Contoso Password Manager'; State = 'On'; Source = 'added by an organization policy'; Added = (Get-Date).Date.AddDays(-300).ToString('yyyy-MM-dd'); Version = '4.12.0'; _Tip = 'ID: sample2' }
+    @{ Name = 'Coupon Helper'; State = 'On'; Source = 'added by another program'; Added = (Get-Date).Date.AddDays(-6).ToString('yyyy-MM-dd'); Version = '2.3.1'; _Tip = 'ID: sample3'; _Badge = @{ Text = 'Not from the store'; Level = 'Warning' } }
+    @{ Name = 'Grammar Check'; State = 'Off'; Source = 'Microsoft Edge Add-ons'; Added = (Get-Date).Date.AddDays(-420).ToString('yyyy-MM-dd'); Version = '14.1'; _Dim = $true; _Tip = 'ID: sample4' })
+Add-Item 'Microsoft Edge extensions' '3 on, 1 off; not from the store: Coupon Helper' 'Note' 'These did not come from the browser''s store.' @($ExtRows | ForEach-Object { New-Field $_.Name "$($_.State), $($_.Source)" }) -Grid @{ Noun = 'extensions'; New = 'Added'; Sort = @{ Key = 'State'; Down = $true }
+    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.2 }, @{ Key = 'State'; Title = 'State'; Width = 76 }, @{ Key = 'Source'; Title = 'Came from'; Star = 1.2 }, @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 104; Down = $true }, @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 110; Down = $true }); Rows = $ExtRows }
+$FailRows = @(
+    @{ Account = 'AzureAD\MariaGarcia'; Attempts = 3; Last = (Get-Date).Date.AddDays(-1).AddHours(8.5).ToString('yyyy-MM-dd HH:mm'); Reason = 'wrong password'; How = 'unlocking'; From = '' }
+    @{ Account = 'CONTOSO\it-admin'; Attempts = 1; Last = (Get-Date).Date.AddDays(-4).AddHours(14.2).ToString('yyyy-MM-dd HH:mm'); Reason = 'wrong password'; How = 'over the network'; From = '192.0.2.44 x1' })
+Add-Item 'Failed sign-ins (7 days)' '4 failed sign-ins' 'Note' 'A few failed sign-ins are normal: a mistyped password or PIN. Right-click for every attempt as a table.' @($FailRows | ForEach-Object { New-Field $_.Account "$($_.Attempts) times" }) -Grid @{ Noun = 'accounts'; Sort = @{ Key = 'Attempts'; Down = $true }
+    Columns = @(@{ Key = 'Account'; Title = 'Account'; Star = 1.7 }, @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 96; Down = $true }, @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 150; Down = $true }, @{ Key = 'Reason'; Title = 'Why'; Star = 1.2 }, @{ Key = 'How'; Title = 'How'; Star = 1.2 }, @{ Key = 'From'; Title = 'From'; Star = 1.0 }); Rows = $FailRows }
 Start-Section 'Accounts and groups'
 Add-Item 'Signed in' 'AzureAD\MariaGarcia' 'Info'
 Add-Item 'Administrators' 'AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info'
+$ProfRows = @(
+    @{ User = 'AzureAD\MariaGarcia'; Type = 'Microsoft Entra'; Email = 'MariaGarcia@contoso.com'; Used = (Get-Date).Date.ToString('yyyy-MM-dd'); Notes = 'in use now'; _Folder = 'C:\Users\MariaGarcia'; _Tip = 'Folder: C:\Users\MariaGarcia' }
+    @{ User = 'CONTOSO\it-admin'; Type = 'Domain'; Email = ''; Used = (Get-Date).Date.AddDays(-12).ToString('yyyy-MM-dd'); Notes = ''; _Folder = 'C:\Users\it-admin'; _Tip = 'Folder: C:\Users\it-admin' }
+    @{ User = 'DESKTOP-7Q2M4KD\Setup'; Type = 'Local'; Email = ''; Used = (Get-Date).Date.AddDays(-410).ToString('yyyy-MM-dd'); Notes = ''; _Folder = 'C:\Users\Setup'; _Tip = 'Folder: C:\Users\Setup'; _Badge = @{ Text = 'Not used in 90 days'; Level = 'Info' } })
+Add-Item 'User profiles' '3 profiles, 1 not used in 90 days' 'Note' 'Every profile stored on this computer; oldest first.' @($ProfRows | ForEach-Object { New-Field $_.User "last used $($_.Used)" }) -Grid @{ Noun = 'profiles'; Sort = @{ Key = 'Used'; Down = $false }
+    Columns = @(@{ Key = 'User'; Title = 'User'; Star = 2.0 }, @{ Key = 'Type'; Title = 'Account type'; Width = 140 }, @{ Key = 'Email'; Title = 'Email'; Star = 1.3 }, @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110 }, @{ Key = 'Notes'; Title = 'Notes'; Star = 1.1 }); Rows = $ProfRows }
 Start-Section 'BitLocker drive encryption'
 Add-Item 'Drive C:' 'Encrypted, protection on' 'OK' 'A copy of the recovery key is saved to the work or school account.'
 Start-Section 'Network'
@@ -68,10 +86,34 @@ Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' 
 Add-Item 'Connections now' '18 open' 'Info'
 Add-Item 'Network ports in use' '214 of 16,384 TCP ports (1%), 38 of 16,384 UDP (0%)' 'OK' '' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'))
 Start-Section 'Startup and running programs'
+$StartRows = @(
+    @{ Name = 'OneDrive'; State = 'On'; Command = '"C:\Program Files\Microsoft OneDrive\OneDrive.exe" /background'; Where = 'Registry, AzureAD\MariaGarcia' }
+    @{ Name = 'Teams'; State = 'On'; Command = '"C:\Users\MariaGarcia\AppData\Local\Microsoft\WindowsApps\ms-teams.exe" msteams:system-initiated'; Where = 'Registry, AzureAD\MariaGarcia' }
+    @{ Name = 'SecurityHealth'; State = 'On'; Command = '%windir%\system32\SecurityHealthSystray.exe'; Where = 'Registry, everyone' }
+    @{ Name = 'RtkAudUService'; State = 'On'; Command = '"C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe" -background'; Where = 'Registry, everyone' }
+    @{ Name = 'SupportAssist'; State = 'Off'; Command = '"C:\Program Files\Dell\SupportAssistAgent\bin\SupportAssistAgent.exe"'; Where = 'Registry, everyone'; _Dim = $true }
+    @{ Name = 'Zoom'; State = 'Off'; Command = '"C:\Users\MariaGarcia\AppData\Roaming\Zoom\bin\Zoom.exe" --autostart'; Where = 'Registry, AzureAD\MariaGarcia'; _Dim = $true }
+    @{ Name = 'Send to OneNote'; State = 'On'; Command = 'Send to OneNote.lnk'; Where = 'Startup folder, AzureAD\MariaGarcia' })
+Add-Item 'Startup programs' '7, 5 on' 'Info' 'OneDrive, Teams, SecurityHealth, RtkAudUService, SupportAssist, Zoom, Send to OneNote' @($StartRows | ForEach-Object { New-Field $_.Name $_.Command }) -Grid @{ Noun = 'startup programs'; Sort = @{ Key = 'State'; Down = $true }
+    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 1.2 }, @{ Key = 'State'; Title = 'State'; Width = 76; Down = $true }, @{ Key = 'Command'; Title = 'Runs'; Star = 2.4 }, @{ Key = 'Where'; Title = 'Set in'; Star = 1.2 }); Rows = $StartRows }
 Add-Item 'Startup time' 'Starts in 24.6 s, ready 71.4 s after signing in' 'Note' 'ms-teams, SupportAssist are among the slowest startup programs at most sign-ins; turning off the ones you do not need (Task Manager > Startup apps) makes the computer ready sooner.' @((New-Field 'Last start' "$((Get-Date).Date.AddHours(8).AddMinutes(39).ToString('yyyy-MM-dd HH:mm')), a full start"), (New-Field 'Firmware (BIOS/UEFI)' '9.8 s'), (New-Field 'Windows loading' '14.8 s'), (New-Field 'Computer Group Policy' '3 s'), (New-Field 'Last sign-in' "$((Get-Date).Date.AddHours(8).AddMinutes(41).ToString('yyyy-MM-dd HH:mm'))"), (New-Field 'Desktop ready' '4.2 s after signing in'), (New-Field 'Startup programs' '11, all started 71.4 s after signing in'), (New-Field 'Slowest to start' 'ms-teams 18.3 s, SupportAssist 12.6 s, OneDrive 6.1 s, Zoom 4.8 s, msedge 2.2 s'), (New-Field 'Group Policy at sign-in' '6 s'), (New-Field 'Slow again and again' 'ms-teams (9 of 11 sign-ins), SupportAssist (7 of 11 sign-ins)'), (New-Field 'Average start (30 days)' '26.3 s, 12 starts'), (New-Field 'Average ready after signing in' '68.9 s, 11 sign-ins'), (New-Field 'Fast Startup' 'On'))
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
+# Installed programs: a generic sample (dates relative to today, so some are always new).
+$AppSample = @(
+    @('7-Zip 24.09 (x64)', '24.09', 'Igor Pavlov', 210, 5.6MB), @('Adobe Acrobat (64-bit)', '25.001.20432', 'Adobe', 8, 1.9GB),
+    @('Cisco Secure Client', '5.1.6.103', 'Cisco Systems, Inc.', 96, 188MB), @('Dell Command | Update', '5.4.0', 'Dell Inc.', 41, 112MB),
+    @('Git', '2.47.1', 'The Git Development Community', 63, 336MB), @('Google Chrome', '131.0.6778.205', 'Google LLC', 2, 612MB),
+    @('Microsoft 365 Apps for business - en-us', '16.0.18227.20162', 'Microsoft Corporation', 5, 3.1GB), @('Microsoft Edge', '131.0.2903.112', 'Microsoft Corporation', 3, 724MB),
+    @('Microsoft Teams Meeting Add-in for Microsoft Office', '1.24.33403', 'Microsoft', 19, 41MB), @('Notepad++ (64-bit x64)', '8.7.4', 'Notepad++ Team', 27, 14MB),
+    @('Realtek Audio Driver', '6.0.9655.1', 'Realtek Semiconductor Corp.', 388, 0), @('Visual Studio Code', '1.96.2', 'Microsoft Corporation', 12, 398MB),
+    @('VLC media player', '3.0.21', 'VideoLAN', 502, 163MB), @('Zoom Workplace', '6.3.0', 'Zoom Video Communications, Inc.', 1, 298MB))
+$AppGrid = @{ Noun = 'programs'; New = 'Date'
+    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.2 }, @{ Key = 'Publisher'; Title = 'Publisher'; Star = 1.4 }, @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 124; Down = $true },
+        @{ Key = 'Date'; Title = 'Installed'; Kind = 'Date'; Width = 104; Down = $true }, @{ Key = 'Size'; Title = 'Size'; Kind = 'Size'; Width = 132; Down = $true })
+    Rows = @(foreach ($A in $AppSample) { @{ Name = $A[0]; Version = $A[1]; Publisher = $A[2]; Date = (Get-Date).Date.AddDays(-$A[3]).ToString('yyyy-MM-dd'); Size = [double]$A[4]; _Folder = "C:\Program Files\$($A[0] -replace '[^\w ]', '')"; _Tip = $A[0] } }) }
+Add-Item 'Installed programs' "$($AppSample.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Click a heading to sort by it; right-click to copy them as a table for Excel.' @($AppSample | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $AppGrid
 # The timeline: the last 14 days, newest first (times relative to now, so it always looks current).
 $Day = (Get-Date).Date
 function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [string[]]$At = @(), [string[]]$Items = @(), [string]$ItemsName = 'items', [string]$ItemsLabel = '') {
