@@ -18,7 +18,8 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
   - each graphics card: whether it is built into the processor or a card of its own, its real video memory (Windows' usual figure stops at 4 GB), who made its driver and when it was installed, its DirectX level (for example "12_2, DirectX 12 Ultimate"), and the monitors plugged into it;
   - a warning when a desktop's monitor is plugged into the motherboard's port, so it runs on the slower built-in graphics instead of the graphics card;
   - for each monitor, its resolution and refresh rate, the highest rate it can run at, and HDR, with a note when a monitor that can do 144 Hz is left at 60 Hz;
-  - a **Graphics card** tile at the top that updates live, and a **Using the graphics card now** row with the programs using it most and their video memory;
+  - its temperature and fans, read from the card's own sensor the way Task Manager reads it, for NVIDIA, AMD and Intel cards alike, with no extra software. The card's own warning level decides when it is too hot, and the highest temperature since System details opened shows how hot it got during a game;
+  - a **Graphics card** tile at the top that updates live with its use, video memory and temperature, and a **Using the graphics card now** row with the programs using it most and their video memory;
   - for each graphics driver reset, the programs that crashed or froze at the same time, and how soon it came after a driver update, with a suggestion to roll the driver back when the resets began right after one;
   - graphics settings changed from Windows' own, such as hardware-accelerated GPU scheduling, or driver restarts turned off.
 
