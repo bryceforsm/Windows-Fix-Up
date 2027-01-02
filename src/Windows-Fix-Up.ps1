@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.34'
+$ScriptVersion = '2027.01.01.35'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -2408,6 +2408,7 @@ Add-Type -Namespace FixUpGui -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
 [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+[DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int SHLoadIndirectString(string source, System.Text.StringBuilder outBuf, int outBufSize, IntPtr reserved);
 '@
 # Our own app ID, so the taskbar shows this window's icon instead of PowerShell's.
 try { [void][FixUpGui.Native]::SetCurrentProcessExplicitAppUserModelID('WindowsFixUp.Gui') } catch { }
@@ -4210,9 +4211,11 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # table that sorts by each column (New-DetailGrid): @{ Noun = 'programs'; Columns = @(@{ Key; Title; Kind = Text (the
 # default), Date (yyyy-MM-dd, or yyyy-MM-dd HH:mm), Size (bytes), Number or Version; Width (pixels) or Star (a share
 # of the rest, with Min its least width); Down = the first click sorts biggest or newest first; Tip }); Rows = @(@{ <Key> = value; _Tip = shown on
-# hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip }, or several;
+# hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip; Pill = its words in the
+# summary's count, when not its text }, or several;
 # _Dim = $true for one that is off; _Key = what makes it the same row in a live update, when not all its values; _Text =
-# @{ <Key> = the words a cell shows instead of its value, which it still sorts by ("3.2%") } }); Sort =
+# @{ <Key> = the words a cell shows instead of its value, which it still sorts by ("3.2%") }; _NotNew = $true for one
+# whose date is not when it came (a Store app's last update) }); Sort =
 # @{ Key; Down } to start with; New = a Date column's key: its last 30 days are marked New; Filter = $true for a filter
 # however few rows (else from 9); a Number column's Plain = $true for no thousands separator (ports); SizeTip = the tip of a Size column's total }. The fields still go with it, for Find, Copy and the report.
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '', $Grid = $null) {
@@ -7127,13 +7130,45 @@ Invoke-Check 'Installed programs' {
                                Size = $(if ($I.EstimatedSize -gt 0) { [double]$I.EstimatedSize * 1KB } else { 0 }); Folder = "$($I.InstallLocation)".Trim('"', ' ') }
         }
     })
+    # Store apps (packaged apps) of the signed-in account, as Settings > Apps lists them: not Windows' own parts (signed
+    # by the system), the frameworks and language packs apps use, Windows App Runtime or winget's catalog, and not the
+    # package a desktop program adds to itself (AllowExternalContent: that program is listed above, from its uninstall
+    # entry). Their names are in their manifests, often as a resource that Windows reads in the account's language
+    # (FixUpGui.Native, in the window's process: this computer only); otherwise from the package's name.
+    $Resolve = 'FixUpGui.Native' -as [type]
+    if ($Resolve -and -not $Resolve.GetMethod('SHLoadIndirectString')) { $Resolve = $null }
+    function Get-PackageText([string]$Text, $P) {
+        if ($Text -notmatch '^ms-resource:') { return $Text }
+        if (-not $Resolve) { return '' }
+        $Rest = $Text.Substring(12)
+        $Tries = if ($Rest.StartsWith('//')) { @("ms-resource:$Rest") } elseif ($Rest.StartsWith('/')) { @("ms-resource://$($P.Name)$Rest") } else { @("ms-resource://$($P.Name)/Resources/$Rest", "ms-resource://$($P.Name)/$Rest") }
+        foreach ($Try in $Tries) {
+            $Buffer = New-Object System.Text.StringBuilder 512
+            if ($Resolve::SHLoadIndirectString("@{$($P.PackageFullName)?$Try}", $Buffer, 512, [IntPtr]::Zero) -eq 0 -and $Buffer.Length) { return $Buffer.ToString() }
+        }
+        return ''
+    }
+    $Packages = @(try { if ($UserSid) { Get-AppxPackage -User $UserSid -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop } } catch { })
+    $Apps += @(foreach ($P in $Packages) {
+        if ($P.IsFramework -or $P.IsResourcePackage -or "$($P.SignatureKind)" -eq 'System' -or -not $P.InstallLocation -or $P.Name -match 'WinAppRuntime|^Microsoft\.Winget\.Source$') { continue }
+        $Manifest = try { [IO.File]::ReadAllText((Join-Path $P.InstallLocation 'AppxManifest.xml')) } catch { '' }
+        if ($Manifest -match '<(\w+:)?AllowExternalContent>\s*true') { continue }
+        $Name = if ($Manifest -match '<Properties>[\s\S]*?<DisplayName>([^<]+)</DisplayName>') { Get-PackageText $Matches[1].Trim() $P } else { '' }
+        if (-not $Name) { $Name = (($P.Name -replace '^[^.]+\.', '') -creplace '(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ').Replace('.', ' ') }
+        if (-not $Seen.Add("$Name|$($P.Version)")) { continue }
+        $Publisher = if ($Manifest -match '<PublisherDisplayName>([^<]+)</PublisherDisplayName>') { Get-PackageText $Matches[1].Trim() $P } else { '' }
+        # (its folder is made when it is installed or updated, as Store apps are every few weeks)
+        $Date = try { (Get-Item -LiteralPath $P.InstallLocation -ErrorAction Stop).CreationTime } catch { $null }
+        [PSCustomObject]@{ Name = $Name; Version = "$($P.Version)"; Publisher = $Publisher; Date = $Date; Size = 0; Folder = ''; Store = $(if ("$($P.SignatureKind)" -eq 'Store') { 'Store' } else { 'Packaged' }); Package = "$($P.Name)" }
+    })
     if (-not $Apps) { return }
     $Apps = @($Apps | Sort-Object Name)
+    $StoreCount = @($Apps | Where-Object { $_.Store }).Count
     $Fields = @(foreach ($A in $Apps) {
-        $Parts = @($A.Version, $A.Publisher, $(if ($A.Date) { "installed $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
+        $Parts = @($(if ($A.Store -eq 'Store') { 'Store app' } elseif ($A.Store) { 'packaged app' }), $A.Version, $A.Publisher, $(if ($A.Date) { "$(if ($A.Store) { 'updated' } else { 'installed' }) $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
         New-Field $A.Name ($Parts -join ', ') $(if ($A.Folder) { "Folder: $($A.Folder)" } else { '' })
     })
-    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)" })) -join "`n"
+    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder`tKind") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)`t$(if ($_.Store -eq 'Store') { 'Store app' } elseif ($_.Store) { 'Packaged app' } else { 'Desktop program' })" })) -join "`r`n"
     $Grid = @{ Noun = 'programs'; New = 'Date'
         Columns = @(
             @{ Key = 'Name'; Title = 'Name'; Star = 2.2 }
@@ -7142,10 +7177,16 @@ Invoke-Check 'Installed programs' {
             @{ Key = 'Date'; Title = 'Installed'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was installed or last updated, newest first' }
             @{ Key = 'Size'; Title = 'Size'; Kind = 'Size'; Width = 132; Down = $true; Tip = 'Sort by size, biggest first' })
         Rows = @(foreach ($A in $Apps) {
-            @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
-               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), $(if ($A.Folder) { "Folder: $($A.Folder)" })) | Where-Object { $_ }) -join "`n" }
+            $Row = @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
+               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), $(if ($A.Folder) { "Folder: $($A.Folder)" }), $(if ($A.Package) { "Package: $($A.Package)" })) | Where-Object { $_ }) -join "`n" }
+            if ($A.Store) {
+                # (Store apps update themselves every few weeks: the date is the last update, not when it came)
+                $Row._NotNew = $true
+                $Row._Badge = if ($A.Store -eq 'Store') { @{ Text = 'Store'; Pill = 'from the Store'; Level = 'Info'; Tip = 'A Store app: remove it in Settings > Apps. The date is when it last updated.' } } else { @{ Text = 'Packaged'; Pill = 'packaged apps'; Level = 'Info'; Tip = 'A packaged app, like a Store app, that did not come from the Store: remove it in Settings > Apps. The date is when it last updated.' } }
+            }
+            $Row
         }) }
-    Add-Item 'Installed programs' "$($Apps.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Click a heading to sort by it; right-click to copy them as a table for Excel.' $Fields -Table $Table -Grid $Grid
+    Add-Item 'Installed programs' "$($Apps.Count) programs$(if ($StoreCount) { ", $StoreCount of them Store apps" })" 'Info' 'The desktop programs installed for everyone and for the signed-in account, and the signed-in account''s Store apps, as Settings > Apps lists them. Click a heading to sort by it; right-click to copy them as a table for Excel.' $Fields -Table $Table -Grid $Grid
 }
 # ---------------------------------------------------------------------------
 # The processor, the memory and the graphics card: each a section of its own, with what it is, what is using it now
@@ -14528,7 +14569,7 @@ function ConvertTo-GridRecords($G, $Columns) {
             }
             if ($C.Kind -notin 'Date', 'Size', 'Number' -and "$V") { $Words += "$V" }
         }
-        $New = [bool]($G.New -and $Sort[$G.New] -and $Sort[$G.New] -ge $Today.AddDays(-30))
+        $New = [bool]($G.New -and -not $R._NotNew -and $Sort[$G.New] -and $Sort[$G.New] -ge $Today.AddDays(-30))
         $Badges = @(@($R._Badge) | Where-Object { $_ })
         $Look = ($Values + @($Badges | ForEach-Object { "$($_.Text)" }) + @("$($R._Tip)", "$([bool]$R._Dim)") + @(if ($R._Text) { foreach ($C in $Columns) { "$($R._Text[$C.Key])" } })) -join "`t"
         $Key = if ($R._Key) { "$($R._Key)" } else { $Look }
@@ -14552,7 +14593,7 @@ function Update-GridSummary($T) {
     $NewCount = @($Records | Where-Object { $_.New }).Count
     if ($NewCount) { $Filters += @{ Key = 'New'; Text = "$NewCount new in the last 30 days"; Level = 'Ok'; Tip = 'Show only the ones from the last 30 days (click again for all)' } }
     foreach ($Group in @($Records | ForEach-Object { $_.Badges } | Group-Object { "$($_.Text)" } | Sort-Object Count -Descending)) {
-        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $($Group.Name.ToLowerInvariant())"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
+        $Filters += @{ Key = "Badge:$($Group.Name)"; Text = "$($Group.Count) $(if ($Group.Group[0].Pill) { "$($Group.Group[0].Pill)" } else { $Group.Name.ToLowerInvariant() })"; Level = "$($Group.Group[0].Level)"; Tip = "Show only these (click again for all)" }
     }
     if ($T.Only -and -not @($Filters | Where-Object { $_.Key -eq $T.Only }).Count) { $T.Only = '' }
     foreach ($F in $Filters) {

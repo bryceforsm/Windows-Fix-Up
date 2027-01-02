@@ -151,11 +151,15 @@ $AppSample = @(
     @('Microsoft Teams Meeting Add-in for Microsoft Office', '1.24.33403', 'Microsoft', 19, 41MB), @('Notepad++ (64-bit x64)', '8.7.4', 'Notepad++ Team', 27, 14MB),
     @('Realtek Audio Driver', '6.0.9655.1', 'Realtek Semiconductor Corp.', 388, 0), @('Visual Studio Code', '1.96.2', 'Microsoft Corporation', 12, 398MB),
     @('VLC media player', '3.0.21', 'VideoLAN', 502, 163MB), @('Zoom Workplace', '6.3.0', 'Zoom Video Communications, Inc.', 1, 298MB))
+$StoreSample = @(@('PowerShell', '7.5.4.0', 'Microsoft Corporation', 6, 'Microsoft.PowerShell'), @('Windows Terminal', '1.21.3231.0', 'Microsoft Corporation', 9, 'Microsoft.WindowsTerminal'),
+    @('Windows Calculator', '11.2411.1.0', 'Microsoft Corporation', 14, 'Microsoft.WindowsCalculator'), @('WhatsApp', '2.2450.6.0', 'WhatsApp Inc.', 3, '5319275A.WhatsAppDesktop'))
 $AppGrid = @{ Noun = 'programs'; New = 'Date'
     Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.2 }, @{ Key = 'Publisher'; Title = 'Publisher'; Star = 1.4 }, @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 124; Down = $true },
         @{ Key = 'Date'; Title = 'Installed'; Kind = 'Date'; Width = 104; Down = $true }, @{ Key = 'Size'; Title = 'Size'; Kind = 'Size'; Width = 132; Down = $true })
-    Rows = @(foreach ($A in $AppSample) { @{ Name = $A[0]; Version = $A[1]; Publisher = $A[2]; Date = (Get-Date).Date.AddDays(-$A[3]).ToString('yyyy-MM-dd'); Size = [double]$A[4]; _Folder = "C:\Program Files\$($A[0] -replace '[^\w ]', '')"; _Tip = $A[0] } }) }
-Add-Item 'Installed programs' "$($AppSample.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Click a heading to sort by it; right-click to copy them as a table for Excel.' @($AppSample | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $AppGrid
+    Rows = @(foreach ($A in $AppSample) { @{ Name = $A[0]; Version = $A[1]; Publisher = $A[2]; Date = (Get-Date).Date.AddDays(-$A[3]).ToString('yyyy-MM-dd'); Size = [double]$A[4]; _Folder = "C:\Program Files\$($A[0] -replace '[^\w ]', '')"; _Tip = $A[0] } }) +
+        @(foreach ($A in $StoreSample) { @{ Name = $A[0]; Version = $A[1]; Publisher = $A[2]; Date = (Get-Date).Date.AddDays(-$A[3]).ToString('yyyy-MM-dd'); Size = 0.0; _NotNew = $true; _Tip = "$($A[0])`nPackage: $($A[4])"
+            _Badge = @{ Text = 'Store'; Pill = 'from the Store'; Level = 'Info'; Tip = 'A Store app: remove it in Settings > Apps. The date is when it last updated.' } } }) }
+Add-Item 'Installed programs' "$($AppSample.Count + $StoreSample.Count) programs, $($StoreSample.Count) of them Store apps" 'Info' 'The desktop programs installed for everyone and for the signed-in account, and the signed-in account''s Store apps, as Settings > Apps lists them. Click a heading to sort by it; right-click to copy them as a table for Excel.' @($AppSample | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $AppGrid
 # The timeline: the last 14 days, newest first (times relative to now, so it always looks current).
 $Day = (Get-Date).Date
 function New-Event([int]$Ago, [string]$Time, [string]$Kind, [string]$What, [string]$Level = 'Info', [string]$Row = '', [string]$Detail = '', [switch]$DayOnly, [string[]]$At = @(), [string[]]$Items = @(), [string]$ItemsName = 'items', [string]$ItemsLabel = '') {
