@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.5'
+$ScriptVersion = '2027.01.02.6'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -11195,7 +11195,9 @@ function Show-SystemDetails([string]$View = 'Details') {
           </ScrollViewer>
         </DockPanel>
       </Border>
-      <ScrollViewer x:Name="DetailsScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <!-- The scroll bar is always there: with Auto, WPF lays every row out twice (with and without it) each time the
+           height changes, which made folding the tiles or Worth a look take most of a second. -->
+      <ScrollViewer x:Name="DetailsScroll" Grid.Column="1" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,6,0">
           <TextBlock x:Name="DetailsNoMatch" Foreground="#6B7280" Margin="4,8,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
           <StackPanel x:Name="SectionsPanel"/>
@@ -11216,7 +11218,7 @@ function Show-SystemDetails([string]$View = 'Details') {
             <WrapPanel x:Name="TimelineUsers" Margin="0,0,0,4"/>
         </StackPanel>
         <Rectangle DockPanel.Dock="Top" Height="1" Fill="#E1E5EB" Margin="0,8,0,0"/>
-        <ScrollViewer x:Name="TimelineScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="TimelineScroll" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
           <StackPanel x:Name="TimelineList" Margin="20,4,20,16"/>
         </ScrollViewer>
       </DockPanel>
@@ -12016,6 +12018,7 @@ function Start-DetailCollection {
     $script:Det.Items.Clear()
     $script:Det.Sections = @{}
     $script:Det.SectionCounts = @{}
+    $script:Det.FilterApplied = ''
     $script:Det.NavLinks = @{}
     $Target = $script:Det.Target
     $script:Det.Computer = if ($Target) { $Target.Name } else { $env:COMPUTERNAME }
@@ -12166,6 +12169,15 @@ function Receive-DetailItem {
         elseif ($Msg.Kind -eq 'Timeline') {
             $script:Det.Timeline = @{ Events = @($Msg.Events | Where-Object { $_ }); Total = [int]$Msg.Total; Users = @($Msg.Users | Where-Object { $_ }) }
             Update-Timeline
+            # Drawn ahead, when the window has nothing else to do (a few days at a time), so the Timeline tab opens at once.
+            if ($script:Det.View -ne 'Timeline') {
+                [void]$script:Det.Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{
+                    $D = $script:Det
+                    if (-not $D -or -not $D.Timeline -or $D.View -eq 'Timeline') { return }
+                    Update-Timeline -Prepare
+                    if ($D.View -ne 'Timeline' -and $D.TimelinePanel.Visibility -eq 'Collapsed') { $D.TimelinePanel.Visibility = 'Hidden' }
+                })
+            }
         }
         elseif ($Msg.Kind -eq 'Failed') { Complete-RemoteFailure $Msg; return }
         elseif ($Msg.Kind -eq 'Done') {
@@ -16178,12 +16190,14 @@ function Show-DetailView([string]$View) {
     $Timeline = $View -eq 'Timeline'
     $Connection = $View -eq 'Connection'
     foreach ($Tab in @(@($D.ViewDetails, 'Details'), @($D.ViewTimeline, 'Timeline'), @($D.ViewConnection, 'Connection'))) { if ($Tab[0].IsChecked -ne ($Tab[1] -eq $View)) { $Tab[0].IsChecked = $Tab[1] -eq $View } }
-    $D.DetailsBody.Visibility = if ($View -eq 'Details') { 'Visible' } else { 'Collapsed' }
-    $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } else { 'Collapsed' }
+    # Hidden, not collapsed: the sections and the timeline keep their layout while another tab is shown, so coming back
+    # to them is immediate instead of laying out thousands of rows again.
+    $D.DetailsBody.Visibility = if ($View -eq 'Details') { 'Visible' } else { 'Hidden' }
+    $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } elseif ($D.TimelineList.Children.Count) { 'Hidden' } else { 'Collapsed' }
     $D.ConnectionScroll.Visibility = if ($Connection) { 'Visible' } else { 'Collapsed' }
     $D.DetailsSearch.Visibility = if ($Connection) { 'Collapsed' } else { 'Visible' } # (nothing to find in it)
     $D.DetailsSearch.Tag = if ($Timeline) { 'Find in timeline' } else { 'Find in details' }
-    if ($Timeline) { Update-Timeline } elseif (-not $Connection) { Update-DetailFilter }
+    if ($Timeline) { Update-Timeline -IfChanged } elseif (-not $Connection) { Update-DetailFilter }
     $D.Window.UpdateLayout()
     if ($Connection) { $Box = $D.ConnectionHost.Children[0].Tag; if ($Box) { [void]$Box.Focus() } }
 }
@@ -16192,10 +16206,15 @@ function Show-DetailView([string]$View) {
 # Draws the timeline: a summary, a bar for each day (problems red, warnings amber, the rest blue; a click shows only
 # that day), the kinds to choose from with their counts, and the events by day on a line, newest first. Drawn when
 # shown, and again when the kind, the day or the words in Find change.
-function Update-Timeline {
+# -IfChanged (a switch of tabs): left as it is when nothing it shows has changed since it was drawn in full. -Prepare:
+# drawn while another tab is shown (ahead of time).
+function Update-Timeline([switch]$IfChanged, [switch]$Prepare) {
     $D = $script:Det
+    $Key = if ($D -and $D.Timeline) { '{0}|{1}|{2}|{3}|{4}|{5}' -f [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($D.Timeline), "$($D.DetailsSearch.Text)".Trim(), $D.TimelineFilter, $D.TimelineUser, $D.TimelineLimit, (Get-Date).Date.Ticks }
+    if ($IfChanged -and $Key -and $D.View -eq 'Timeline' -and -not $D.TimelineWork -and $D.TimelineDrawn -eq $Key -and $D.TimelineList.Children.Count) { return }
     if ($D) { $D.TimelineWork = $null; if ($D.TimelineTimer) { $D.TimelineTimer.Stop() } } # (days still to draw from before)
-    if (-not $D -or $D.View -ne 'Timeline') { return }
+    if (-not $D -or ($D.View -ne 'Timeline' -and -not $Prepare)) { return }
+    $D.TimelineDrawn = $Key # (what is drawn now; a part drawn later counts only when TimelineWork is done)
     $D.TimelineStrip.Children.Clear(); $D.TimelineStrip.ColumnDefinitions.Clear()
     $D.TimelineFilters.Children.Clear(); $D.TimelineList.Children.Clear()
     $Data = $D.Timeline
@@ -16588,6 +16607,9 @@ function Update-AttentionList {
 function Update-DetailFilter {
     if ($script:Det.View -eq 'Timeline') { Update-Timeline; return }
     $Query = "$($script:Det.DetailsSearch.Text)".Trim()
+    # (Rows arrive shown, so with no search before and none now, every row is already as it should be.)
+    if (-not $Query -and -not $script:Det.FilterApplied) { return }
+    $script:Det.FilterApplied = $Query
     $Shown = 0
     foreach ($Card in @($script:Det.SectionsPanel.Children)) {
         $Any = $false

@@ -31,6 +31,21 @@ While it runs, the window shows the current step, a checklist of the steps done 
   <img src="docs/screenshots/running.png" alt="Windows Fix-Up during a run: the current step and its progress at the top, a checklist of finished and remaining steps on the left, and the live log on the right" width="760">
 </p>
 
+### What it needs
+
+Nothing to install: everything it uses comes with Windows.
+
+- **Windows 10 or Windows 11.**
+- **Windows PowerShell 5.1**, which is part of Windows. If **PowerShell 7** is installed, Windows Fix-Up runs in it instead (`-UseWindowsPowerShell` keeps it in 5.1).
+- **.NET Framework 4**, also part of Windows: the window is drawn with its WPF.
+- **Administrator rights.** It asks for them when it starts.
+
+Only for some parts:
+
+- **An internet connection** for Windows updates, for repairing the system image from Windows Update, for the internet tests in System details, and for the update notice, which asks GitHub for the latest release (nothing is downloaded).
+- **winget** (App Installer, from the Microsoft Store) for **App updates with winget** and **Check for program updates**. Without it, both say so and the rest works.
+- **PowerShell remoting** on the other computer, to repair or look over another computer (see [Another computer on the network](#another-computer-on-the-network)).
+
 Windows Fix-Up runs in **PowerShell 7** if it is installed and otherwise in **Windows PowerShell 5.1**, which comes with Windows. The window follows Windows' light or dark mode (the round button at the top right changes it), can be resized, and fits small laptop screens.
 
 ## What it fixes
@@ -304,7 +319,7 @@ The download link above always gets the newest release. The [Releases page](http
 
 `Windows-Fix-Up.bat` is the whole tool in one plain-text file, so anyone can read exactly what it runs. Its first line is both a batch label and the start of a PowerShell comment, so the file is a batch file and a PowerShell script at once. The batch lines copy it to `%LOCALAPPDATA%\Windows-Fix-Up\Windows-Fix-Up.ps1` and start it in PowerShell, which skips them as a comment. You can also save it as a `.ps1` and run that with the same switches.
 
-**To change it, edit [`src/Windows-Fix-Up.ps1`](src/Windows-Fix-Up.ps1)**, not the `.bat`:
+**To change it, edit [`src/Windows-Fix-Up.ps1`](src/Windows-Fix-Up.ps1)**, not the `.bat`. You need git, **PowerShell 7** to run the tools, and **Windows PowerShell 5.1** (part of Windows), because the checks parse every script in both:
 
 - Run `git config core.hooksPath .githooks` once per clone. Each commit then stamps the version and rebuilds the `.bat` from the `.ps1`.
 - [`tools/Build-WindowsFixUp.ps1`](tools/Build-WindowsFixUp.ps1) builds it by hand (`-Check` only says whether it is out of date). It refuses to build a script with syntax errors or non-ASCII characters, which Windows PowerShell 5.1 would misread.
