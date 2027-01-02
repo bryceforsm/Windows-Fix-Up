@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.46'
+$ScriptVersion = '2027.01.01.47'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -9145,7 +9145,7 @@ Invoke-Check 'Failed sign-ins (7 days)' {
         [PSCustomObject]@{
             Account = if ($Domain -and $Domain -ne '-') { "$Domain\$User" } else { $User }; Time = $E.TimeCreated; From = $From
             Reason = $(if ($Reasons.ContainsKey($Code)) { $Reasons[$Code] } else { "error 0x$Code" })
-            Type = $(if ($Browsers.ContainsKey(("$($P[18].Value)" -replace '^.*\\', '').ToLower())) { "$($Browsers[("$($P[18].Value)" -replace '^.*\\', '').ToLower()]) asking for the Windows password (to show a saved password)" } else { $Types[[int]$P[10].Value] })
+            Type = $(if ($Browsers.ContainsKey(("$($P[18].Value)" -replace '^.*\\', '').ToLower())) { "$($Browsers[("$($P[18].Value)" -replace '^.*\\', '').ToLower()]) asking for the Windows password" } else { $Types[[int]$P[10].Value] })
         }
     })
     $Locked = @($Ev | Where-Object Id -eq 4740 | ForEach-Object { "$($_.Properties[0].Value)" } | Select-Object -Unique)
@@ -9164,26 +9164,42 @@ Invoke-Check 'Failed sign-ins (7 days)' {
     $Most = if ($Groups) { $Groups[0].Count } else { 0 }
     $Remote = @($Fails | Where-Object { $_.From -or $_.Type -eq 'Remote Desktop' }).Count
     $Table = (@("Time`tAccount`tReason`tHow`tFrom") + @($Fails | Sort-Object Time -Descending | ForEach-Object { "$($_.Time.ToString('yyyy-MM-dd HH:mm:ss'))`t$($_.Account)`t$($_.Reason)`t$($_.Type)`t$($_.From)" })) -join "`n"
-    # As a table: each account, how many times, the last time, why, how and from where; locked-out accounts marked.
+    # As a table: each account, how many times, the last time, why, how and from where, with a mark for each thing to
+    # know: locked out, a name that does not exist, tried from another computer, many attempts, a browser asking.
     $LockedBy = { param($Account) $Short = "$Account" -replace '^.*\\', ''; @($Locked | Where-Object { $_ -ieq $Short -or $_ -ieq "$Account" }).Count -gt 0 }
+    $LockedMark = @{ Text = 'Locked out'; Pill = 'locked out'; Level = 'Warning'; Tip = 'Windows blocked this account for a while after too many wrong passwords in a row.' }
     $Rows = @(foreach ($G in $Groups) {
-        $Last = ($G.Group | Sort-Object Time -Descending)[0].Time
+        $Sorted = @($G.Group | Sort-Object Time -Descending)
+        $Last = $Sorted[0].Time; $First = $Sorted[-1].Time
         $Account = if ($G.Name) { $G.Name } else { '(no name)' }
+        $Elsewhere = @($G.Group | Where-Object { $_.From -or $_.Type -eq 'Remote Desktop' })
+        $Places = @($G.Group | Where-Object From | Group-Object From | Sort-Object Count -Descending); $Places = @($Places | ForEach-Object { if ($Places.Count -gt 1) { "$($_.Name) x$($_.Count)" } else { $_.Name } })
+        $Asked = @($G.Group | Where-Object { "$($_.Type)" -like '*asking for the Windows password*' })
+        $Nobody = @($G.Group | Where-Object Reason -eq 'no such account')
+        $How = @($G.Group | Where-Object Type | Group-Object Type | Sort-Object Count -Descending | ForEach-Object { if ($G.Count -gt 1) { "$($_.Name) x$($_.Count)" } else { $_.Name } }) -join ', '
         @{ Account = $Account; Attempts = $G.Count; Last = $Last.ToString('yyyy-MM-dd HH:mm')
            Reason = (@($G.Group | Group-Object Reason | Sort-Object Count -Descending | ForEach-Object Name) -join ', ')
-           How = (@($G.Group | Where-Object Type | Group-Object Type | Sort-Object Count -Descending | ForEach-Object Name) -join ', ')
-           From = (@($G.Group | Where-Object From | Group-Object From | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
-           _Badge = $(if (& $LockedBy $G.Name) { @{ Text = 'Locked out'; Level = 'Warning'; Tip = 'Locked out after too many wrong passwords' } }) }
+           How = $How; From = ($Places -join ', ')
+           _Tip = (@($(if ($G.Count -gt 1) { "First: $($First.ToString('g')), last: $($Last.ToString('g'))" } else { "At $($Last.ToString('g'))" }),
+                     $(if ($How) { "How: $How" }),
+                     $(if ($Elsewhere) { "$($Elsewhere.Count) from another computer or Remote Desktop$(if ($Places) { ": $($Places -join ', ')" })" }),
+                     $(if ($Asked) { "$($Asked.Count) by a browser asking for the Windows password, not a sign-in to Windows" })) | Where-Object { $_ }) -join "`n"
+           _Badge = @(
+               $(if (& $LockedBy $G.Name) { $LockedMark })
+               $(if ($Nobody) { @{ Text = 'Unknown name'; Pill = 'name that does not exist|names that do not exist'; Level = 'Warning'; Tip = 'No account has this name here. Tries with made-up names (admin, test, user) are what password-guessing tools do.' } })
+               $(if ($G.Count -ge 20) { @{ Text = 'Many'; Pill = 'with many attempts'; Level = 'Warning'; Tip = "$($G.Count) times in 7 days: someone or something guessing, or an old password saved in a mapped drive, an app or a phone that keeps trying." } })
+               $(if ($Elsewhere) { @{ Text = 'Remote'; Pill = 'from another computer|from other computers'; Level = 'Info'; Tip = "Tried over the network or Remote Desktop$(if ($Places) { ", from $($Places -join ', ')" }). If that was not you or your IT, make sure Remote Desktop and shared folders are not open to the internet." } })
+               $(if ($Asked) { @{ Text = 'Browser'; Pill = 'asked by a browser'; Level = 'Info'; Tip = 'A browser asked for the Windows password before showing or filling a saved password or card. Not someone signing in to Windows.' } })
+           ) | Where-Object { $_ } }
     })
-    foreach ($L in $Locked) { if (-not @($Groups | Where-Object { ("$($_.Name)" -replace '^.*\\', '') -ieq $L -or "$($_.Name)" -ieq $L }).Count) { $Rows += @{ Account = $L; Reason = 'too many wrong passwords'; _Badge = @{ Text = 'Locked out'; Level = 'Warning' } } } }
-    $Grid = @{ Noun = 'accounts'; Sort = @{ Key = 'Attempts'; Down = $true }
+    foreach ($L in $Locked) { if (-not @($Groups | Where-Object { ("$($_.Name)" -replace '^.*\\', '') -ieq $L -or "$($_.Name)" -ieq $L }).Count) { $Rows += @{ Account = $L; Reason = 'too many wrong passwords'; _Tip = 'Locked out in the last 7 days; its failed sign-ins are older or were not logged.'; _Badge = $LockedMark } } }
+    $Grid = @{ Noun = 'accounts'; Filter = $true; Sort = @{ Key = 'Attempts'; Down = $true }
         Columns = @(
-            @{ Key = 'Account'; Title = 'Account'; Star = 1.7 }
-            @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 96; Down = $true; Tip = 'Sort by how many times, most first' }
-            @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 150; Down = $true; Tip = 'Sort by the last attempt, newest first' }
-            @{ Key = 'Reason'; Title = 'Why'; Star = 1.2 }
-            @{ Key = 'How'; Title = 'How'; Star = 1.2 }
-            @{ Key = 'From'; Title = 'From'; Star = 1.0 })
+            @{ Key = 'Account'; Title = 'Account'; Star = 1.5; Min = 110 }
+            @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 82; Down = $true; Tip = 'Sort by how many times, most first' }
+            @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 128; Down = $true; Tip = 'Sort by the last attempt, newest first' }
+            @{ Key = 'Reason'; Title = 'Why'; Star = 1.0; Min = 110 }
+            @{ Key = 'From'; Title = 'From'; Star = 1.0; Min = 96 })
         Rows = $Rows }
     $Value = "$($Fails.Count) failed sign-in$(if ($Fails.Count -ne 1) { 's' })$(if ($Locked) { ", $($Locked.Count) account(s) locked out" })"
     if ($Most -ge 20 -or $Unknown -ge 5 -or $Locked) {

@@ -140,11 +140,22 @@ $ExtRows = @(
 Add-Item 'Browser extensions' '5 on, 1 off for 2 accounts; not from the store: Coupon Helper' 'Warning' 'These did not come from the browser''s store.' @($ExtRows | ForEach-Object { New-Field "$($_.Name) ($($_.Browser), $($_.For))" $_.Source }) -Grid @{ Noun = 'extensions'; New = 'Added'; Filter = $true; Sort = @{ Key = 'Name' }
     Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.0; Min = 150 }, @{ Key = 'Browser'; Title = 'Browser'; Width = 74 }, @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 }, @{ Key = 'Source'; Title = 'Came from'; Star = 1.2; Min = 100 },
         @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 96; Down = $true }); Rows = $ExtRows }
+$FailAgo = { param($Days, $Hours) (Get-Date).Date.AddDays(-$Days).AddHours($Hours).ToString('yyyy-MM-dd HH:mm') }
 $FailRows = @(
-    @{ Account = 'AzureAD\MariaGarcia'; Attempts = 3; Last = (Get-Date).Date.AddDays(-1).AddHours(8.5).ToString('yyyy-MM-dd HH:mm'); Reason = 'wrong password'; How = 'unlocking'; From = '' }
-    @{ Account = 'CONTOSO\it-admin'; Attempts = 1; Last = (Get-Date).Date.AddDays(-4).AddHours(14.2).ToString('yyyy-MM-dd HH:mm'); Reason = 'wrong password'; How = 'over the network'; From = '192.0.2.44 x1' })
-Add-Item 'Failed sign-ins (7 days)' '4 failed sign-ins' 'Note' 'A few failed sign-ins are normal: a mistyped password or PIN. Right-click for every attempt as a table.' @($FailRows | ForEach-Object { New-Field $_.Account "$($_.Attempts) times" }) -Grid @{ Noun = 'accounts'; Sort = @{ Key = 'Attempts'; Down = $true }
-    Columns = @(@{ Key = 'Account'; Title = 'Account'; Star = 1.7 }, @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 96; Down = $true }, @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 150; Down = $true }, @{ Key = 'Reason'; Title = 'Why'; Star = 1.2 }, @{ Key = 'How'; Title = 'How'; Star = 1.2 }, @{ Key = 'From'; Title = 'From'; Star = 1.0 }); Rows = $FailRows }
+    @{ Account = 'AzureAD\MariaGarcia'; Attempts = 3; Last = (& $FailAgo 1 8.5); Reason = 'wrong password'; How = 'unlocking, Edge asking for the Windows password'; From = ''; _Tip = "How: unlocking x1, Edge asking for the Windows password x2`n2 by a browser asking for the Windows password, not a sign-in to Windows"
+       _Badge = @{ Text = 'Browser'; Pill = 'asked by a browser'; Level = 'Info'; Tip = 'A browser asked for the Windows password before showing or filling a saved password or card. Not someone signing in to Windows.' } }
+    @{ Account = 'CONTOSO\it-admin'; Attempts = 24; Last = (& $FailAgo 0 7.2); Reason = 'wrong password'; How = 'over the network'; From = '192.0.2.44'; _Tip = "How: over the network x24`n24 from another computer or Remote Desktop: 192.0.2.44 x24"
+       _Badge = @(@{ Text = 'Locked out'; Pill = 'locked out'; Level = 'Warning'; Tip = 'Windows blocked this account for a while after too many wrong passwords in a row.' },
+                  @{ Text = 'Many'; Pill = 'with many attempts'; Level = 'Warning'; Tip = '24 times in 7 days.' },
+                  @{ Text = 'Remote'; Pill = 'from another computer|from other computers'; Level = 'Info'; Tip = 'Tried over the network, from 192.0.2.44.' }) }
+    @{ Account = 'admin'; Attempts = 6; Last = (& $FailAgo 3 3.1); Reason = 'no such account'; How = 'Remote Desktop'; From = '203.0.113.9'
+       _Badge = @(@{ Text = 'Unknown name'; Pill = 'name that does not exist|names that do not exist'; Level = 'Warning'; Tip = 'No account has this name here.' },
+                  @{ Text = 'Remote'; Pill = 'from another computer|from other computers'; Level = 'Info'; Tip = 'Tried over Remote Desktop, from 203.0.113.9.' }) }
+    @{ Account = 'test'; Attempts = 2; Last = (& $FailAgo 3 3.2); Reason = 'no such account'; How = 'Remote Desktop'; From = '203.0.113.9'
+       _Badge = @(@{ Text = 'Unknown name'; Pill = 'name that does not exist|names that do not exist'; Level = 'Warning'; Tip = 'No account has this name here.' },
+                  @{ Text = 'Remote'; Pill = 'from another computer|from other computers'; Level = 'Info'; Tip = 'Tried over Remote Desktop, from 203.0.113.9.' }) })
+Add-Item 'Failed sign-ins (7 days)' '35 failed sign-ins, 1 account(s) locked out' 'Warning' 'Sign-ins were tried with account names that do not exist.' @($FailRows | ForEach-Object { New-Field $_.Account "$($_.Attempts) times" }) -Grid @{ Noun = 'accounts'; Filter = $true; Sort = @{ Key = 'Attempts'; Down = $true }
+    Columns = @(@{ Key = 'Account'; Title = 'Account'; Star = 1.5; Min = 110 }, @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 82; Down = $true }, @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 128; Down = $true }, @{ Key = 'Reason'; Title = 'Why'; Star = 1.0; Min = 110 }, @{ Key = 'From'; Title = 'From'; Star = 1.0; Min = 96 }); Rows = $FailRows }
 Start-Section 'Accounts and groups'
 Add-Item 'Signed in' 'AzureAD\MariaGarcia' 'Info'
 Add-Item 'Administrators' 'AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info'
