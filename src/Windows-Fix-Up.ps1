@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.25'
+$ScriptVersion = '2027.01.01.26'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -14392,7 +14392,7 @@ function Update-Timeline {
     $D.TimelineFilters.Children.Clear(); $D.TimelineList.Children.Clear()
     $Data = $D.Timeline
     if (-not $Data) { $D.TimelineSummary.Text = 'Collecting... The timeline appears when the details have been read.'; $D.TimelineRange.Text = ''; return }
-    if ($Data.Failed) { $D.TimelineSummary.Text = 'The timeline could not be read on this computer.'; $D.TimelineRange.Text = ''; return }
+    if ($Data.Failed) { $D.TimelineSummary.Text = "The timeline could not be read on $(if ($D.Target) { $D.Computer } else { 'this computer' })."; $D.TimelineRange.Text = ''; return }
     $All = @($Data.Events)
     $Today = (Get-Date).Date
     $First = $Today.AddDays(-13)
