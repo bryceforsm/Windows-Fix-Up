@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.37'
+$ScriptVersion = '2027.01.01.38'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -7889,18 +7889,74 @@ Invoke-Check 'Disk errors (30 days)' {
 
 # ---------------------------------------------------------------------------
 Start-Section 'Devices and drivers'
+# Every device connected now, as a table (see New-DetailGrid): what it is, its kind, its maker, how it is connected
+# (USB, Bluetooth, inside the computer, built in) and whether it works, marked when it does not work or is turned off
+# in Device Manager. Windows' internal parts (processor threads, system devices, volumes, network miniports, USB hubs,
+# generic input devices) are kept out of sight until asked for, unless one of them does not work.
 Invoke-Check 'Devices' {
     $Meaning = @{ 1 = 'not configured correctly'; 3 = 'driver may be damaged'; 10 = 'cannot start'; 12 = 'not enough resources'; 14 = 'needs a restart'
                   18 = 'drivers need reinstalling'; 19 = 'settings damaged'; 24 = 'not present or not working'; 28 = 'no driver installed'; 31 = 'not working properly'
                   32 = 'driver disabled'; 37 = 'driver failed to start'; 39 = 'driver missing or damaged'; 41 = 'hardware not found'; 43 = 'stopped after reporting a problem'
                   48 = 'driver blocked'; 52 = 'driver signature could not be verified' }
-    $Bad = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 22, 45 })
-    if (-not $Bad) { Add-Item 'Devices' 'All working' 'OK'; return }
-    foreach ($Device in ($Bad | Select-Object -First 15)) {
-        $Code = [int]$Device.ConfigManagerErrorCode
-        $What = if ($Meaning[$Code]) { $Meaning[$Code] } else { 'problem' }
-        $Name = if ($Device.Name) { $Device.Name } else { $Device.PNPDeviceID }
-        Add-Item $Name "Code $Code`: $What" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager.'
+    $Kinds = @{ DISPLAY = 'Display'; NET = 'Network'; MEDIA = 'Sound'; AUDIOENDPOINT = 'Sound'; AUDIOPROCESSINGOBJECT = 'Sound'; BLUETOOTH = 'Bluetooth'; CAMERA = 'Camera'; IMAGE = 'Camera'
+                HIDCLASS = 'Input'; KEYBOARD = 'Keyboard'; MOUSE = 'Mouse'; USB = 'USB'; USBDEVICE = 'USB'; SYSTEM = 'System'; SOFTWARECOMPONENT = 'Software'; SOFTWAREDEVICE = 'Software'
+                FIRMWARE = 'Firmware'; SCSIADAPTER = 'Storage'; HDC = 'Storage'; DISKDRIVE = 'Drive'; VOLUME = 'Volume'; VOLUMESNAPSHOT = 'Volume'; BIOMETRIC = 'Sign-in'
+                SECURITYDEVICES = 'Security'; PRINTER = 'Printer'; PRINTQUEUE = 'Printer'; MONITOR = 'Monitor'; SENSOR = 'Sensor'; BATTERY = 'Battery'; PROCESSOR = 'Processor'
+                SMARTCARDREADER = 'Card reader'; SDHOST = 'Card reader'; WPD = 'Portable device'; PORTS = 'Port'; COMPUTER = 'Computer'; XBOXCOMPOSITE = 'Game controller'; XNACOMPOSITE = 'Game controller' }
+    $Inner = 'SYSTEM', 'PROCESSOR', 'VOLUMESNAPSHOT', 'VOLUME', 'SOFTWARECOMPONENT', 'SOFTWAREDEVICE', 'COMPUTER', 'AUDIOPROCESSINGOBJECT', 'FIRMWARE', 'LEGACYDRIVER', 'PRINTQUEUE'
+    $InnerName = '^(HID-compliant|USB Input Device|WAN Miniport|Microsoft Kernel Debug|Microsoft Wi-Fi Direct Virtual|Teredo|6to4|IP-HTTPS|Generic USB Hub|USB Root Hub|USB Composite Device|Generic SuperSpeed USB Hub|Remote Desktop|Microsoft Streaming Service Proxy|Microsoft Device Association Root Enumerator|Bluetooth Device \(RFCOMM|Bluetooth LE Generic Attribute|Generic Attribute Profile|Device Identification Service|Microsoft Bluetooth (LE )?Enumerator)'
+    $All = @(Get-CimInstance Win32_PnPEntity -Property Name, PNPDeviceID, PNPClass, Manufacturer, ConfigManagerErrorCode, Present -ErrorAction SilentlyContinue)
+    if (-not $All) { return }
+    $List = @(foreach ($D in $All) {
+        $Id = "$($D.PNPDeviceID)"; $Bus = ($Id -split '\\')[0].ToUpperInvariant(); $Class = "$($D.PNPClass)".ToUpperInvariant()
+        $Code = [int]$D.ConfigManagerErrorCode
+        $Name = if ("$($D.Name)".Trim()) { "$($D.Name)".Trim() } else { $Id }
+        $Via = switch -Regex ($Bus) {
+            '^(USB|USBSTOR|USBPRINT)$' { 'USB'; break }
+            '^(BTHENUM|BTH|BTHLE|BTHLEDEVICE|BTHHFENUM)$' { 'Bluetooth'; break }
+            '^HID$' { if ($Id -match '\{0000(1124|1812)-') { 'Bluetooth' } elseif ($Id -match 'VID_') { 'USB' } else { 'Built in' }; break }
+            '^(PCI|HDAUDIO|STORAGE|SCSI|NVME|INTELAUDIO)$' { 'Inside'; break }
+            '^(ACPI|ACPI_HAL|UEFI|INTELPEP)$' { 'Built in'; break }
+            '^DISPLAY$' { 'Display cable'; break }
+            '^SWD$' { ''; break } # (speakers, microphones, printers: made by software for a device connected some other way)
+            '^(ROOT|SW|HTREE|UMB)$' { 'Software'; break }
+            '^TS_' { 'Remote desktop'; break }
+            default { '' } }
+        $Maker = "$($D.Manufacturer)".Trim()
+        if ($Maker -match '^\(Standard') { $Maker = 'Standard' }
+        $Status = if (-not $Code) { 'Working' } elseif ($Code -eq 22) { 'Turned off' } elseif ($Code -eq 45) { 'Not connected' } else { "Code $Code`: $(if ($Meaning[$Code]) { $Meaning[$Code] } else { 'a problem' })" }
+        [PSCustomObject]@{ Name = $Name; Kind = $(if ($Kinds[$Class]) { $Kinds[$Class] } elseif ($Class) { (Get-Culture).TextInfo.ToTitleCase($Class.ToLowerInvariant()) } else { '' })
+            Maker = $Maker; Via = $Via; Status = $Status; Code = $Code; Id = $Id; Class = "$($D.PNPClass)"
+            Bad = $Code -and $Code -notin 22, 45
+            Inner = ($Class -in $Inner -or -not $Class -or $Name -match $InnerName -or $Bus -in 'ROOT', 'ACPI_HAL', 'HTREE', 'UMB') -and (-not $Code -or $Code -eq 45) }
+    })
+    $Bad = @($List | Where-Object { $_.Bad })
+    $Off = @($List | Where-Object { $_.Code -eq 22 })
+    $Grid = @{ Noun = 'devices'; Filter = $true
+        Extra = @{ Text = "Windows' internal parts"; Tip = 'The parts Windows makes for itself and the computer''s own plumbing: processor threads, system devices, volumes, network miniports, USB hubs and generic input devices.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Device'; Star = 2.4; Min = 180 }
+            @{ Key = 'Kind'; Title = 'Kind'; Width = 110 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 110 }
+            @{ Key = 'Status'; Title = 'Status'; Star = 1.0; Min = 90 })
+        Sort = @{ Key = 'Kind' }
+        Rows = @(foreach ($D in $List) {
+            $Row = @{ Name = $D.Name; Kind = $D.Kind; Maker = $D.Maker; Via = $D.Via; Status = $D.Status; _Extra = $D.Inner
+                _Tip = (@($D.Name, $(if ($D.Maker) { "Maker: $($D.Maker)" }), $(if ($D.Class) { "Class: $($D.Class)" }), "Device: $($D.Id)") | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($D.Bad) { @{ Text = 'Not working'; Level = 'Problem'; Tip = "$($D.Status). Install its driver from the computer maker's website, or look in Device Manager." } }
+                if ($D.Code -eq 22) { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Device Manager: right-click it there and pick Enable device to use it again.' } }
+            )
+            $Row
+        }) }
+    $Fields = @($Bad + $Off | ForEach-Object { New-Field $_.Name $_.Status })
+    $Table = (@("Device`tKind`tMaker`tConnection`tStatus`tDevice ID") + @($List | Sort-Object Kind, Name | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Maker)`t$($_.Via)`t$($_.Status)`t$($_.Id)" })) -join "`r`n"
+    $Tail = "$(if ($Off) { ", $($Off.Count) turned off" })"
+    if ($Bad) {
+        Add-Item 'Devices' "$($Bad.Count) not working: $(@($Bad | Select-Object -First 3 | ForEach-Object { "$($_.Name) (code $($_.Code))" }) -join ', ')$(if ($Bad.Count -gt 3) { ', ...' })$Tail" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager. Click a heading to sort by it; right-click to copy them all as a table.' $Fields -Table $Table -Grid $Grid
+    } else {
+        Add-Item 'Devices' "All $($List.Count - $Off.Count) working$Tail" 'OK' 'Every device connected now. Click a heading to sort by it, such as Connection to see what is plugged in by USB or Bluetooth; right-click to copy them all as a table.' $Fields -Table $Table -Grid $Grid
     }
 }
 # Every driver, as a table (see New-DetailGrid): what each device runs, who made it, its version, how old it is and

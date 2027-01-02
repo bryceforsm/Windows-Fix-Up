@@ -47,7 +47,25 @@ Start-Section 'Updates and recent changes'
 Add-Item 'Last update installed' '2026-12-09 (22 days ago)' 'OK' '' @((New-Field '2026-12-09' '2026-12 Cumulative Update for Windows 11 Version 25H2'))
 Add-Item 'Failed updates (30 days)' 'None' 'OK'
 Start-Section 'Devices and drivers'
-Add-Item 'Devices with a problem' 'None' 'OK'
+# Devices: a generic sample, with one turned off and some of Windows' internal parts.
+$DeviceSample = @(
+    @('Intel(R) Iris(R) Xe Graphics', 'Display', 'Intel Corporation', 'Inside'), @('Intel(R) Wi-Fi 6E AX211 160MHz', 'Network', 'Intel Corporation', 'Inside'),
+    @('Realtek(R) Audio', 'Sound', 'Realtek', 'Inside'), @('Speakers (Realtek(R) Audio)', 'Sound', 'Microsoft', ''), @('Headset (Jabra Evolve2 65)', 'Sound', 'Microsoft', ''),
+    @('Jabra Evolve2 65', 'Bluetooth', 'Microsoft', 'Bluetooth'), @('Logitech USB Receiver', 'Input', 'Logitech', 'USB'), @('HP LaserJet Pro M404', 'Printer', 'HP', 'USB'),
+    @('Integrated Webcam', 'Camera', 'Microsoft', 'USB'), @('Goodix fingerprint', 'Sign-in', 'Goodix', 'USB'), @('Dell P2422H', 'Monitor', 'Dell', 'Display cable'),
+    @('Samsung SSD 980 PRO 1TB', 'Drive', 'Standard', 'Inside'), @('Standard NVM Express Controller', 'Storage', 'Standard', 'Inside'),
+    @('Synaptics HID Touchpad', 'Input', 'Synaptics', 'Built in'), @('Trusted Platform Module 2.0', 'Security', 'Microsoft', 'Built in'), @('DisplayLink USB Device', 'Display', 'DisplayLink', 'USB'),
+    @('Intel(R) Wireless Bluetooth(R)', 'Bluetooth', 'Intel Corporation', 'USB'), @('Microsoft Bluetooth LE Enumerator', 'Bluetooth', 'Microsoft', 'Built in', 1), @('Realtek PCIE CardReader', 'Card reader', 'Realtek', 'Inside', 0, 22),
+    @('Intel(R) Core(TM) Ultra 7 165U', 'Processor', 'Intel', 'Built in', 1), @('PCI Express Root Port', 'System', 'Standard', 'Inside', 1), @('WAN Miniport (IKEv2)', 'Network', 'Microsoft', 'Software', 1),
+    @('Generic volume', 'Volume', 'Microsoft', 'Software', 1), @('HID-compliant mouse', 'Mouse', 'Microsoft', 'USB', 1), @('USB Root Hub (USB 3.0)', 'USB', 'Standard', 'Inside', 1))
+$DeviceGrid = @{ Noun = 'devices'; Filter = $true; Sort = @{ Key = 'Kind' }
+    Extra = @{ Text = "Windows' internal parts"; Tip = 'The parts Windows makes for itself and the computer''s own plumbing.' }
+    Columns = @(@{ Key = 'Name'; Title = 'Device'; Star = 2.4; Min = 180 }, @{ Key = 'Kind'; Title = 'Kind'; Width = 110 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 },
+        @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 110 }, @{ Key = 'Status'; Title = 'Status'; Star = 1.0; Min = 90 })
+    Rows = @(foreach ($D in $DeviceSample) { $R = @{ Name = $D[0]; Kind = $D[1]; Maker = $D[2]; Via = $D[3]; Status = $(if ($D[5] -eq 22) { 'Turned off' } else { 'Working' }); _Extra = [bool]$D[4]; _Tip = $D[0] }
+        if ($D[5] -eq 22) { $R._Badge = @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Device Manager.' } }
+        $R }) }
+Add-Item 'Devices' "All $($DeviceSample.Count - 1) working, 1 turned off" 'OK' 'Every device connected now. Click a heading to sort by it.' @((New-Field 'Realtek PCIE CardReader' 'Turned off')) -Grid $DeviceGrid
 # Drivers: a generic sample (installed dates relative to today, so some are always new).
 $DriverSample = @(
     @('Intel(R) Iris(R) Xe Graphics', 'Display', 'Intel Corporation', '32.0.101.6078', '2024-10-18', 4), @('Intel(R) Wi-Fi 6E AX211 160MHz', 'Network', 'Intel', '23.90.0.9', '2024-09-05', 41),
