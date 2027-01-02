@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.24'
+$ScriptVersion = '2027.01.01.25'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3167,7 +3167,6 @@ $Ui.RepoLink.Add_RequestNavigate({ param($LinkSender, $E) Start-Process -FilePat
 function Set-ComputerLine([string]$Name, [string]$Os, $Free = $null, $Size = $null, [string]$Drive = '', [switch]$Remote) {
     $Ui.SystemInfo.Text = $Name
     $Ui.RemoteBadge.Visibility = if ($Remote) { 'Visible' } else { 'Collapsed' }
-    $Ui.ConnectionButton.Visibility = if ($Remote) { 'Collapsed' } else { 'Visible' }
     $Ui.OsText.Text = $Os
     if ($null -eq $Free) { $Ui.DrivePanel.Visibility = 'Collapsed'; return }
     $Ui.DrivePanel.Visibility = 'Visible'
@@ -10051,7 +10050,7 @@ function Show-RunDetail {
 function Show-SystemDetails([string]$View = 'Details') {
     if ($script:Det -and $script:Det.Window.IsVisible) {
         [void]$script:Det.Window.Activate()
-        if ($View -eq 'Connection' -and $script:Det.ViewConnection.Visibility -eq 'Visible') { Show-DetailView 'Connection' }
+        if ($View -eq 'Connection') { Show-DetailView 'Connection' }
         return
     }
     [xml]$DetailsXaml = @'
@@ -10224,6 +10223,7 @@ function Show-SystemDetails([string]$View = 'Details') {
     $script:Det.ViewConnection.Add_Checked({ Show-DetailView 'Connection' })
     $script:Det.ConnectionScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     [void]$script:Det.ConnectionHost.Children.Add((New-EndpointPanel @{ Name = 'Check a connection'; Fields = @() } $null))
+    Update-EndpointFrom
     $script:Det.TimelineScroll.Add_PreviewMouseWheel({ param($Source, $WheelArgs) $this.ScrollToVerticalOffset($this.VerticalOffset - $WheelArgs.Delta * 0.5); $WheelArgs.Handled = $true })
     # The list of sections is wider by its scroll bar while it has one, so the names keep the room they have without it
     # (a name that fits on one line does not wrap because the scroll bar took some of its width). It only widens until
@@ -10290,14 +10290,14 @@ function Show-SystemDetails([string]$View = 'Details') {
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
     $Details.Add_Closed({ Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
     # The collection starts once the window has drawn itself: starting it takes a moment, and the window would stay blank.
-    # Opened for Check a connection (on this computer), it waits for Details or Timeline instead.
-    $script:Det.Waiting = $View -eq 'Connection' -and -not $script:Det.Target
+    # Opened for Check a connection, it waits for Details or Timeline instead.
+    $script:Det.Waiting = $View -eq 'Connection'
     if ($script:Det.Waiting) {
         Show-DetailView 'Connection'
         $script:Det.GlanceTiles.Visibility = 'Collapsed'
         $script:Det.GlanceFold.Visibility = 'Collapsed'
         $script:Det.DetailsProgress.Visibility = 'Collapsed'
-        $script:Det.DetailsStatus.Text = 'Nothing is read yet. Pick Details or Timeline to read the details of this computer.'
+        $script:Det.DetailsStatus.Text = if ($script:Det.Target) { "Nothing is read yet. Pick Details or Timeline to read the details of $($script:Det.Target.Name)." } else { 'Nothing is read yet. Pick Details or Timeline to read the details of this computer.' }
     }
     $Details.Add_ContentRendered({ if (-not $script:Det.Waiting) { Start-DetailCollection } })
     if ($DetailsOnly -and -not $Window.IsVisible) {
@@ -10974,9 +10974,8 @@ function Start-DetailCollection {
     for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $script:Det.Order.ContainsKey($Names[$i])) { $script:Det.Order[$Names[$i]] = $i } }
     $script:Det.SectionRank = @{}
     $script:Det.Seq = 0
-    # Check a connection checks from this computer, so it is not offered for another one.
-    $script:Det.ViewConnection.Visibility = if ($Target) { 'Collapsed' } else { 'Visible' }
-    if ($Target -and $script:Det.View -eq 'Connection') { Show-DetailView 'Details' }
+    # Check a connection checks from the computer System details reads (see Start-EndpointCheck): its badge says which.
+    Update-EndpointFrom
     if ($Target) {
         # One runspace here, which reads the other computer (see $RemoteDetailScript); it says Done or Failed.
         $script:Det.DetailsStatus.Text = "Connecting to $($Target.Name)..."
@@ -12648,6 +12647,73 @@ else {
 return @{ Done = $true }
 '@
 
+# Check a connection on another computer: $EndpointRemoteWrapper runs there, over PowerShell remoting. It runs the
+# engine above in a runspace of its own and sends what it finds as it goes (each step, what it is doing now, and at
+# the end the verdict), each message as text (PSSerializer), so the steps appear one by one as they do here.
+$EndpointRemoteWrapper = @'
+param($Engine, $Target, $PortText)
+$ErrorActionPreference = 'SilentlyContinue'
+$Send = { param($Msg) [System.Management.Automation.PSSerializer]::Serialize($Msg, 8) }
+$Shared = [hashtable]::Synchronized(@{ Steps = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)); Now = 'Starting...'; Verdict = $null; Summary = $null })
+$Shell = [powershell]::Create()
+[void]$Shell.AddScript($Engine).AddArgument($Target).AddArgument($PortText).AddArgument($Shared)
+$Handle = $Shell.BeginInvoke()
+try {
+    $Sent = 0; $Now = ''
+    while ($true) {
+        $Finished = $Handle.IsCompleted # (before the steps are sent, so none that came just before the end is missed)
+        while ($Sent -lt $Shared.Steps.Count) { & $Send @{ Kind = 'Step'; Step = $Shared.Steps[$Sent] }; $Sent++ }
+        if ("$($Shared.Now)" -ne $Now) { $Now = "$($Shared.Now)"; & $Send @{ Kind = 'Now'; Text = $Now } }
+        if ($Finished) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $Result = try { @($Shell.EndInvoke($Handle)) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 1 } catch { @{ Error = $_.Exception.Message } }
+    & $Send @{ Kind = 'Finished'; Result = $Result; Verdict = $Shared.Verdict; Summary = $Shared.Summary }
+} finally {
+    # Also when this computer stops the check (the window closed): the engine there stops with it.
+    try { [void]$Shell.BeginStop($null, $null) } catch { }
+}
+'@
+
+# Runs on this computer, in the check's runspace: opens a session to the other computer (Open-FixUpSession, from
+# $OpenFunction), runs the wrapper there, and puts what comes back where the panel looks for it ($Shared), as the
+# engine does when it runs here. The engine says "this computer"; from there that is the other one, so it says its
+# name instead. Ends with the engine's answer, or with Error and Reason (see Get-RemoteFailureText).
+$EndpointRemoteScript = @'
+param($Target, $PortText, $Shared, $Engine, $Wrapper, $Open, $OpenFunction)
+. ([scriptblock]::Create($OpenFunction))
+$Name = "$($Open.ComputerName)"
+$Here = { param($Text) if ($null -eq $Text) { return $Text }; "$Text" -creplace '\bThis computer\b', $Name -replace '\bthis computer\b', $Name }
+$Shared.Now = "Connecting to $Name..."
+$Try = Open-FixUpSession $Open
+if (-not $Try.Session) { return @{ Error = "$($Try.Message)"; Reason = $Try.Reason; Message = "$($Try.Message)" } }
+$Session = $Try.Session
+try {
+    $Result = $null
+    Invoke-Command -Session $Session -ScriptBlock ([scriptblock]::Create($Wrapper)) -ArgumentList $Engine, "$Target", "$PortText" -ErrorAction SilentlyContinue -ErrorVariable Errors | ForEach-Object {
+        $Msg = [System.Management.Automation.PSSerializer]::Deserialize($_)
+        if ($Msg.Kind -eq 'Step') {
+            $S = $Msg.Step
+            $S.Text = & $Here $S.Text
+            $S.Lines = @(foreach ($L in @($S.Lines)) { if ($L) { $L.Value = & $Here $L.Value; $L } })
+            [void]$Shared.Steps.Add($S)
+        } elseif ($Msg.Kind -eq 'Now') {
+            $Shared.Now = & $Here $Msg.Text
+        } elseif ($Msg.Kind -eq 'Finished') {
+            $Shared.Summary = $Msg.Summary
+            if ($Msg.Verdict) { $Msg.Verdict.Title = & $Here $Msg.Verdict.Title; $Msg.Verdict.Text = & $Here $Msg.Verdict.Text }
+            $Shared.Verdict = $Msg.Verdict
+            $Result = if ($Msg.Result) { $Msg.Result } else { @{ Error = 'The check stopped without an answer.' } }
+        }
+    }
+    if ($Result) { return $Result }
+    return @{ Error = 'Lost'; Reason = 'Lost'; Message = "$(@($Errors | ForEach-Object { $_.Exception.Message } | Select-Object -Last 1))" }
+} finally {
+    # (A method, not Remove-PSSession: when the window stops this, the pipeline is stopping and runs no more commands.)
+    try { $Session.Runspace.Dispose() } catch { }
+}
+'@
+
 # The look of a step and of the verdict: its color, a light tint behind it, its border, and its icon.
 $EndpointLook = @{
     Ok   = @{ Color = '#107C10'; Tint = '#F3FAF3'; Edge = '#E7F4E7'; Glyph = 0xE73E; Word = 'OK' }
@@ -12742,6 +12808,25 @@ function New-EndpointPanel($Item, $Row) {
     $HeadText = New-DetailText 'Check a connection' '#1F2328' 'SemiBold' 17
     $HeadText.FontFamily = $Window.FindResource('HeadingFont')
     [void]$Heading.Children.Add($HeadIcon); [void]$Heading.Children.Add($HeadText)
+    # When System details reads another computer, the check runs there: this says which (see Update-EndpointFrom).
+    $FromPill = New-Object System.Windows.Controls.Border
+    $FromPill.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $FromPill.Background = New-Brush '#E8F1FB'
+    $FromPill.Padding = New-Object System.Windows.Thickness 9, 2, 10, 3
+    $FromPill.Margin = New-Object System.Windows.Thickness 12, 0, 0, 0
+    $FromPill.VerticalAlignment = 'Center'
+    $FromPill.Visibility = 'Collapsed'
+    $FromRow = New-Object System.Windows.Controls.StackPanel
+    $FromRow.Orientation = 'Horizontal'
+    $FromGlyph = New-DetailText ([string][char]0xE968) '#0067C0' 'Normal' 12
+    $FromGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $FromGlyph.VerticalAlignment = 'Center'
+    $FromGlyph.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0
+    $FromText = New-DetailText '' '#0067C0' 'SemiBold' 12
+    $FromText.VerticalAlignment = 'Center'
+    [void]$FromRow.Children.Add($FromGlyph); [void]$FromRow.Children.Add($FromText)
+    $FromPill.Child = $FromRow
+    [void]$Heading.Children.Add($FromPill)
     [void]$Stack.Children.Add($Heading)
 
     $Inputs = New-Object System.Windows.Controls.Grid
@@ -12819,7 +12904,8 @@ function New-EndpointPanel($Item, $Row) {
     )
     $State = @{ Item = $Item; Row = $Row; Card = $Card; TargetBox = $TargetIn.Box; PortBox = $PortIn.Box; Go = $Go; GoLabel = $GoLabel
                 Results = $null; Pipeline = $null; Running = $null; Shell = $null; Handle = $null; Timer = $null; Start = $null; Shared = $null
-                Shown = 0; Steps = $null; Base = @($Item.Fields) }
+                Shown = 0; Steps = $null; Base = @($Item.Fields); FromPill = $FromPill; FromText = $FromText }
+    $script:EndpointPanel = $State
     foreach ($S in $Samples) {
         $Chip = New-Object System.Windows.Controls.Border
         $Chip.CornerRadius = New-Object System.Windows.CornerRadius 12
@@ -13097,7 +13183,13 @@ function Start-EndpointCheck($State) {
     $State.Running.Row.Tag.Visibility = 'Collapsed'
     [void]$State.Pipeline.Children.Add($State.Running.Row)
     $Shell = [powershell]::Create()
-    [void]$Shell.AddScript($EndpointScript).AddArgument($Target).AddArgument("$($State.PortBox.Text)").AddArgument($State.Shared)
+    $From = if ($script:Det) { $script:Det.Target }
+    $State.From = if ($From) { "$($From.Name)" } else { '' }
+    if ($From) {
+        [void]$Shell.AddScript($EndpointRemoteScript).AddArgument($Target).AddArgument("$($State.PortBox.Text)").AddArgument($State.Shared).AddArgument($EndpointScript).AddArgument($EndpointRemoteWrapper).AddArgument((Get-RemoteConnection $From)).AddArgument($RemoteOpenFunction)
+    } else {
+        [void]$Shell.AddScript($EndpointScript).AddArgument($Target).AddArgument("$($State.PortBox.Text)").AddArgument($State.Shared)
+    }
     $State.Shell = $Shell
     $State.Handle = $Shell.BeginInvoke()
     $State.Start = Get-Date
@@ -13128,9 +13220,10 @@ function Update-EndpointCheck($State) {
     while ($State.Shown -lt $Steps.Count) { Add-EndpointStepRow $State $Steps[$State.Shown]; $State.Shown++ }
     if ($State.Running) { $State.Running.Title.Text = "$($State.Shared.Now)" }
     if (-not $State.Handle.IsCompleted) {
-        if (((Get-Date) - $State.Start).TotalSeconds -lt 90) { return }
+        $Limit = if ($State.From) { 130 } else { 90 }
+        if (((Get-Date) - $State.Start).TotalSeconds -lt $Limit) { return }
         Stop-EndpointCheck
-        Complete-EndpointCheck $State @{ Error = 'The check did not finish in 90 seconds. Try again.' }
+        Complete-EndpointCheck $State @{ Error = "The check did not finish in $Limit seconds. Try again." }
         return
     }
     $State.Timer.Stop()
@@ -13139,6 +13232,13 @@ function Update-EndpointCheck($State) {
     $State.Shell.Dispose()
     while ($State.Shown -lt $Steps.Count) { Add-EndpointStepRow $State $Steps[$State.Shown]; $State.Shown++ }
     if (-not $Result) { $Result = @{ Error = 'The check stopped without an answer.' } }
+    if ($Result.Reason) {
+        # Another computer that could not be reached, or stopped answering.
+        $Why = if ($Result.Reason -eq 'Lost') {
+            @{ Title = "Lost the connection to $($State.From)"; Text = "It ended during the check: $($State.From) may have restarted, gone to sleep or left the network.$(if ($Result.Message) { " Windows said: $($Result.Message)" })" }
+        } else { Get-RemoteFailureText $Result $State.From }
+        $Result = @{ Error = "$($Why.Title). $($Why.Text)" }
+    }
     Complete-EndpointCheck $State $Result
 }
 
@@ -13159,6 +13259,7 @@ function Complete-EndpointCheck($State, $Result) {
     $V = if ($Result.Error) { @{ State = 'Fail'; Title = 'Could not check'; Text = "$($Result.Error)" } } elseif ($State.Shared.Verdict) { $State.Shared.Verdict } else { @{ State = 'Info'; Title = 'Done'; Text = 'See the steps below.' } }
     $Sum = $State.Shared.Summary
     $Checked = if ($Sum) { "$($Sum.Name), port $($Sum.Port)" } else { $State.Checked }
+    if ($State.From) { $Checked += ", from $($State.From)" }
     $Banner = New-EndpointBanner $V $Checked
     $State.Results.Children.Insert(0, $Banner)
     Show-EndpointFade $Banner
@@ -13174,6 +13275,18 @@ function Complete-EndpointCheck($State, $Result) {
     )
     $State.Item.Fields = @($State.Base) + $Fields
     $State.Item.Value = "$($V.Title): $Checked"
+}
+
+# The panel's "From" badge: shown while System details reads another computer, where the check then runs.
+function Update-EndpointFrom {
+    $State = $script:EndpointPanel
+    if (-not $State -or -not $script:Det) { return }
+    $Target = $script:Det.Target
+    $State.FromPill.Visibility = if ($Target) { 'Visible' } else { 'Collapsed' }
+    if ($Target) {
+        $State.FromText.Text = "From $($Target.Name)"
+        $State.FromPill.ToolTip = "The check runs on $($Target.Name), over PowerShell remoting: its name lookup (DNS), network, Windows Firewall, proxy and curl. Nothing is changed there."
+    }
 }
 
 # Ends a check that is still running (the window closed, or Refresh).
