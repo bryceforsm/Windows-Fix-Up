@@ -37,6 +37,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Fixed
 
+- **"1 days" on the Since restart tile.** After a day of uptime the tile and the **Time since restart** row said "1 days"; they now say "1 day" and "1 hour", and under a day just the hours ("5 hours" instead of "0 days 5 hours").
 - **Junk file cleanup keeps recent crash dumps.** **Clean up junk files** deleted every crash dump, which is the only record of which driver caused a blue screen. It now keeps the ones from the last 30 days, and deletes older ones.
 - **The timeline no longer lists winget's app catalog as a Store app.** **Store app installed or updated: Winget.Source** showed up most days: it is winget's list of the apps it can install, which refreshes itself in the background, not an app anyone installed.
 
