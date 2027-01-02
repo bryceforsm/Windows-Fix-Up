@@ -14,6 +14,15 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **More about the graphics card.** System details now shows much more about the graphics card and the monitors:
+  - each graphics card: whether it is built into the processor or a card of its own, its real video memory (Windows' usual figure stops at 4 GB), who made its driver and when it was installed, its DirectX level (for example "12_2, DirectX 12 Ultimate"), and the monitors plugged into it;
+  - a warning when a desktop's monitor is plugged into the motherboard's port, so it runs on the slower built-in graphics instead of the graphics card;
+  - for each monitor, its resolution and refresh rate, the highest rate it can run at, and HDR, with a note when a monitor that can do 144 Hz is left at 60 Hz;
+  - a **Graphics card** tile at the top that updates live, and a **Using the graphics card now** row with the programs using it most and their video memory;
+  - for each graphics driver reset, the programs that crashed or froze at the same time, and how soon it came after a driver update, with a suggestion to roll the driver back when the resets began right after one;
+  - graphics settings changed from Windows' own, such as hardware-accelerated GPU scheduling, or driver restarts turned off.
+
+  The timeline shows each graphics driver update, and each reset says what crashed with it and how soon after a driver update it happened.
 - **Startup time, step by step.** The **Startup time** row in System details now shows how long the computer takes to start and to be ready after signing in. It used to rely on a log that newer versions of Windows no longer write, so it was often empty. It splits the start into the firmware (BIOS/UEFI) and loading Windows, says whether it was a full start or Fast Startup, and shows any wait for a BitLocker PIN and Group Policy. After signing in, it shows when the desktop was ready and when every startup program had started, with the slowest ones, the ones that are slow at most sign-ins, and the averages of the last 30 days. It says what would help when a step is slow. In the timeline, each start says how long it took and each sign-in says when the computer was ready, with the slowest startup programs.
 - **Who set the proxy.** The **Proxy** row in System details now says who set the proxy:
   - a policy of the organization that manages the computer;

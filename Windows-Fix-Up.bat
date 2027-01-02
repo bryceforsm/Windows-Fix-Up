@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.15'
+$ScriptVersion = '2027.01.01.16'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -2208,6 +2208,164 @@ public static bool KeepFullSpeed() { // ProcessPowerThrottling, execution speed:
     try { return SetProcessInformation(System.Diagnostics.Process.GetCurrentProcess().Handle, 4, ref p, (uint)Marshal.SizeOf(typeof(PowerThrottling))); } catch { return false; }
 }
 '@
+# For the graphics card tile and "Using the graphics card now" (FixUpGui.GpuMeter), and for Displays (FixUpGui.Screens)
+# in System details: see the classes. Without them (they did not compile), those are left out.
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+namespace FixUpGui {
+// The graphics card right now, from Windows' performance counters (the English names, which work in every Windows
+// language): how busy it is (as Task Manager counts it: each engine's use added up per kind of engine, 3D, video,
+// copy..., and the busiest kind is the card's use), its video memory in use, and each process's share of both. A
+// reading covers the time since the one before, so the first one is empty. One shared reading, at most every 1.5 s:
+// the tile and the collector's "Using the graphics card now" both use it.
+public class GpuReading { public double Busy; public double Memory; public Dictionary<int, double> ProcessBusy = new Dictionary<int, double>(); public Dictionary<int, double> ProcessMemory = new Dictionary<int, double>(); public bool Ready; }
+public static class GpuMeter {
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhOpenQuery(string source, IntPtr user, out IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhAddEnglishCounter(IntPtr query, string path, IntPtr user, out IntPtr counter);
+    [DllImport("pdh.dll")] static extern int PdhCollectQueryData(IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhGetFormattedCounterArray(IntPtr counter, uint format, ref uint size, out uint count, IntPtr buffer);
+    [DllImport("pdh.dll")] static extern int PdhCloseQuery(IntPtr query);
+    static readonly object Gate = new object();
+    static IntPtr Query = IntPtr.Zero, Engines, Adapters, Processes;
+    static DateTime Opened, Taken;
+    static GpuReading Last = new GpuReading();
+    static readonly Regex EngineName = new Regex(@"^pid_(\d+)_luid_(\w+?_\w+?)_phys_\d+_eng_\d+_engtype_(.*)$");
+    static readonly Regex ProcessName = new Regex(@"^pid_(\d+)_");
+    public static bool Available = true;
+    static Dictionary<string, double> Read(IntPtr counter) {
+        var Result = new Dictionary<string, double>();
+        uint Size = 0, Count;
+        PdhGetFormattedCounterArray(counter, 0x8200, ref Size, out Count, IntPtr.Zero); // double, not capped at 100
+        if (Size == 0) return Result;
+        IntPtr Buffer = Marshal.AllocHGlobal((int)Size);
+        try {
+            if (PdhGetFormattedCounterArray(counter, 0x8200, ref Size, out Count, Buffer) != 0) return Result;
+            for (int i = 0; i < Count; i++) {
+                IntPtr Item = Buffer + i * 24;
+                if (Marshal.ReadInt32(Item, IntPtr.Size) != 0) continue; // (the value's status: not valid yet)
+                string Name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(Item));
+                Result[Name] = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(Item, 16));
+            }
+        } finally { Marshal.FreeHGlobal(Buffer); }
+        return Result;
+    }
+    public static GpuReading Take() {
+        lock (Gate) {
+            if (!Available) return Last;
+            if ((DateTime.UtcNow - Taken).TotalSeconds < 1.5) return Last;
+            // The query is opened again every minute, for the processes started since (their counters are new).
+            if (Query != IntPtr.Zero && (DateTime.UtcNow - Opened).TotalSeconds > 60) { PdhCloseQuery(Query); Query = IntPtr.Zero; }
+            if (Query == IntPtr.Zero) {
+                if (PdhOpenQuery(null, IntPtr.Zero, out Query) != 0 ||
+                    PdhAddEnglishCounter(Query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out Engines) != 0) {
+                    Available = false; if (Query != IntPtr.Zero) { PdhCloseQuery(Query); Query = IntPtr.Zero; } return Last;
+                }
+                PdhAddEnglishCounter(Query, @"\GPU Adapter Memory(*)\Dedicated Usage", IntPtr.Zero, out Adapters);
+                PdhAddEnglishCounter(Query, @"\GPU Process Memory(*)\Dedicated Usage", IntPtr.Zero, out Processes);
+                PdhCollectQueryData(Query);
+                Opened = DateTime.UtcNow; Taken = DateTime.UtcNow;
+                return Last; // (a rate needs two readings: the next one)
+            }
+            PdhCollectQueryData(Query);
+            Taken = DateTime.UtcNow;
+            var Reading = new GpuReading();
+            var ByKind = new Dictionary<string, double>(); // luid|kind: the adapter's engines of one kind
+            var ProcessKind = new Dictionary<string, double>(); // pid|kind
+            foreach (var Pair in Read(Engines)) {
+                Match M = EngineName.Match(Pair.Key);
+                if (!M.Success) continue;
+                string Kind = M.Groups[3].Value, Key = M.Groups[2].Value + "|" + Kind, PKey = M.Groups[1].Value + "|" + Kind;
+                double V; ByKind.TryGetValue(Key, out V); ByKind[Key] = V + Pair.Value;
+                ProcessKind.TryGetValue(PKey, out V); ProcessKind[PKey] = V + Pair.Value;
+            }
+            foreach (var Pair in ByKind) Reading.Busy = Math.Max(Reading.Busy, Math.Min(100.0, Pair.Value));
+            foreach (var Pair in ProcessKind) {
+                int Id = int.Parse(Pair.Key.Substring(0, Pair.Key.IndexOf('|')));
+                double V; Reading.ProcessBusy.TryGetValue(Id, out V); Reading.ProcessBusy[Id] = Math.Max(V, Math.Min(100.0, Pair.Value));
+            }
+            foreach (var Pair in Read(Adapters)) Reading.Memory += Pair.Value;
+            foreach (var Pair in Read(Processes)) {
+                Match M = ProcessName.Match(Pair.Key);
+                if (!M.Success) continue;
+                int Id = int.Parse(M.Groups[1].Value);
+                double V; Reading.ProcessMemory.TryGetValue(Id, out V); Reading.ProcessMemory[Id] = V + Pair.Value;
+            }
+            Reading.Ready = true;
+            Last = Reading;
+            return Last;
+        }
+    }
+}
+// The desktop's displays, for Displays in System details (the collector's runspaces are in this process and find
+// this type). List: each display's graphics card, monitor, resolution, refresh rate and the highest refresh rate the
+// card offers at that resolution. Color: each monitor's HDR (the Windows 11 24H2 query, which tells HDR apart from
+// color management; before it, the older one).
+public static class Screens {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DisplayDevice { public int Size; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Text; public int Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Id; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Key; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DevMode { [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName; public short SpecVersion, DriverVersion, Size, DriverExtra; public int Fields, PosX, PosY, Orientation, FixedOutput; public short Color, Duplex, YRes, TTOption, Collate; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName; public short LogPixels; public int BitsPerPel, Width, Height, DisplayFlags, Frequency, ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string device, int index, ref DisplayDevice info, int flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DevMode info);
+    [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+    [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint paths, IntPtr pathInfo, ref uint modes, IntPtr modeInfo, IntPtr topology);
+    [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(IntPtr packet);
+    // name|card|monitor device|width|height|Hz|highest Hz at this size|bits|main display
+    public static string[] List() {
+        var Result = new List<string>();
+        for (int i = 0; i < 32; i++) {
+            var D = new DisplayDevice(); D.Size = Marshal.SizeOf(typeof(DisplayDevice));
+            if (!EnumDisplayDevices(null, i, ref D, 0)) break;
+            if ((D.Flags & 1) == 0) continue; // (not part of the desktop)
+            var M = new DevMode(); M.Size = (short)Marshal.SizeOf(typeof(DevMode));
+            if (!EnumDisplaySettings(D.Name, -1, ref M)) continue;
+            int Max = 0;
+            for (int j = 0; j < 5000; j++) { var X = new DevMode(); X.Size = M.Size; if (!EnumDisplaySettings(D.Name, j, ref X)) break; if (X.Width == M.Width && X.Height == M.Height && X.Frequency > Max) Max = X.Frequency; }
+            var Monitor = new DisplayDevice(); Monitor.Size = D.Size;
+            string Device = EnumDisplayDevices(D.Name, 0, ref Monitor, 1) ? Monitor.Id : "";
+            Result.Add(string.Join("|", new string[] { D.Name, D.Text, Device, M.Width.ToString(), M.Height.ToString(), M.Frequency.ToString(), Max.ToString(), M.BitsPerPel.ToString(), ((D.Flags & 4) != 0).ToString() }));
+        }
+        return Result.ToArray();
+    }
+    static IntPtr Packet(int type, int size, long adapter, int target) {
+        IntPtr P = Marshal.AllocHGlobal(size);
+        for (int b = 0; b < size; b++) Marshal.WriteByte(P, b, 0);
+        Marshal.WriteInt32(P, 0, type); Marshal.WriteInt32(P, 4, size); Marshal.WriteInt64(P, 8, adapter); Marshal.WriteInt32(P, 16, target);
+        return P;
+    }
+    // monitor device|HDR supported|HDR on|bits per color
+    public static string[] Color() {
+        var Result = new List<string>();
+        uint P, M;
+        if (GetDisplayConfigBufferSizes(2, out P, out M) != 0) return Result.ToArray(); // (active displays only)
+        IntPtr Paths = Marshal.AllocHGlobal((int)P * 72), Modes = Marshal.AllocHGlobal((int)M * 64);
+        try {
+            if (QueryDisplayConfig(2, ref P, Paths, ref M, Modes, IntPtr.Zero) != 0) return Result.ToArray();
+            for (int i = 0; i < P; i++) {
+                IntPtr Path = Paths + i * 72;
+                long Adapter = Marshal.ReadInt64(Path, 20); int Target = Marshal.ReadInt32(Path, 28);
+                string Device = ""; bool Supported = false, On = false; int Bits = 0;
+                IntPtr Name = Packet(2, 420, Adapter, Target); // the target's name and device
+                try { if (DisplayConfigGetDeviceInfo(Name) == 0) Device = Marshal.PtrToStringUni(Name + 164); } finally { Marshal.FreeHGlobal(Name); }
+                IntPtr Info = Packet(15, 36, Adapter, Target); // advanced color 2: HDR supported (bit 4), HDR on (bit 5)
+                try {
+                    if (DisplayConfigGetDeviceInfo(Info) == 0) { int V = Marshal.ReadInt32(Info, 20); Supported = (V & 16) != 0; On = (V & 32) != 0; Bits = Marshal.ReadInt32(Info, 28); }
+                    else {
+                        Marshal.FreeHGlobal(Info); Info = Packet(9, 32, Adapter, Target); // advanced color: supported (bit 0), on (bit 1)
+                        if (DisplayConfigGetDeviceInfo(Info) == 0) { int V = Marshal.ReadInt32(Info, 20); Supported = (V & 1) != 0; On = (V & 2) != 0; Bits = Marshal.ReadInt32(Info, 28); }
+                    }
+                } finally { Marshal.FreeHGlobal(Info); }
+                if (Device.Length > 0) Result.Add(string.Join("|", new string[] { Device, Supported.ToString(), On.ToString(), Bits.ToString() }));
+            }
+        } finally { Marshal.FreeHGlobal(Paths); Marshal.FreeHGlobal(Modes); }
+        return Result.ToArray();
+    }
+}
+}
+'@
+} catch { }
 # For "Using the network now" in System details: each program's network traffic, from Windows' own network events
 # (see the class). Without it (it did not compile), that row is left out.
 try {
@@ -3851,6 +4009,72 @@ function Format-SignInTiming($I) {
     ) | Where-Object { $_ }
     return ($Parts -join ' ')
 }
+# Each graphics card (Win32_VideoController), with what Windows' usual list leaves out or gets wrong: its video
+# memory (the list stops at 4 GB; the driver's own figure is in its registry key), who made its driver and when it
+# was installed (the device's install date, which changes with each driver update), its DirectX level, and whether
+# it is built into the processor or a card of its own. Kind: Separate, Builtin, Virtual (remote desktop, screen
+# sharing: not a device in the computer) or Basic (Windows' stand-in driver, so the kind is unknown). All of it is
+# readable without administrator rights.
+function Get-GraphicsCards {
+    $DirectX = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\DirectX' -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | Where-Object { $_.Description })
+    foreach ($G in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) {
+        $Id = "$($G.PNPDeviceID)"
+        $Props = @{}
+        try { foreach ($P in @(Get-PnpDeviceProperty -InstanceId $Id -KeyName DEVPKEY_Device_Driver, DEVPKEY_Device_InstallDate, DEVPKEY_Device_FirstInstallDate -ErrorAction Stop)) { $Props[$P.KeyName] = $P.Data } } catch { }
+        $Class = if ($Props['DEVPKEY_Device_Driver']) { Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$($Props['DEVPKEY_Device_Driver'])" -ErrorAction SilentlyContinue } else { $null }
+        $Dx = @($DirectX | Where-Object { $_.Description -eq $G.Name -and -not ([int64]"0$($_.AdapterType)" -band 4) } | Sort-Object { [int64]"0$($_.LastSeen)" } -Descending | Select-Object -First 1)
+        $Memory = [double]"0$(if ($Class) { $Class.'HardwareInformation.qwMemorySize' })"
+        if (-not $Memory -and $Dx) { $Memory = [double]"0$($Dx[0].DedicatedVideoMemory)" }
+        if (-not $Memory) { $Memory = [double]"0$($G.AdapterRAM)" }
+        $Level = if ($Dx) { [int64]"0$($Dx[0].MaxD3D12FeatureLevel)" } else { 0 }
+        if (-not $Level -and $Dx) { $Level = [int64]"0$($Dx[0].MaxD3D11FeatureLevel)" }
+        $Kind = if ($Id -notlike 'PCI\*') { 'Virtual' }
+            elseif ($G.Name -match 'Basic Display|Basic Render') { 'Basic' }
+            elseif (($Dx -and ([int64]"0$($Dx[0].AdapterType)" -band 0x20)) -or ($Memory -gt 0 -and $Memory -lt 1GB) -or $G.Name -match '^(Intel\(R\) (UHD|HD|Iris)|AMD Radeon\(TM\) (Graphics|\d{3}M)|AMD Radeon Vega|Radeon\(TM\) (Vega|\d{3}M|Graphics)|Qualcomm)') { 'Builtin' }
+            else { 'Separate' }
+        [pscustomobject]@{
+            Name = "$($G.Name)".Trim(); Id = $Id; Kind = $Kind; Memory = $Memory
+            Version = "$($G.DriverVersion)"; Date = $G.DriverDate; Inf = "$($G.InfFilename)"
+            Maker = $(if ($Class -and $Class.ProviderName) { "$($Class.ProviderName)" } else { '' })
+            Installed = $(if ($Props['DEVPKEY_Device_InstallDate'] -is [datetime]) { $Props['DEVPKEY_Device_InstallDate'] } else { $null })
+            First = $(if ($Props['DEVPKEY_Device_FirstInstallDate'] -is [datetime]) { $Props['DEVPKEY_Device_FirstInstallDate'] } else { $null })
+            DirectX = $(if ($Level -ge 0x9000) { '{0}_{1}' -f ($Level -shr 12), (($Level -shr 8) -band 0xF) } else { '' })
+            Error = [int]"0$($G.ConfigManagerErrorCode)"
+        }
+    }
+}
+# Each monitor that is connected: its name (from the monitor itself), size, connection, serial number, and the
+# graphics card it is plugged into (its parent device). Mode: its resolution and refresh rate, the highest rate it
+# can run at that resolution, and HDR, from the window's own process (FixUpGui.Screens: the desktop's displays,
+# so on this computer only).
+function Get-MonitorList {
+    $Makers = @{ ACR = 'Acer'; AOC = 'AOC'; APP = 'Apple'; AUS = 'ASUS'; BNQ = 'BenQ'; DEL = 'Dell'; GSM = 'LG'; HWP = 'HP'; LEN = 'Lenovo'; MSI = 'MSI'; PHL = 'Philips'; SAM = 'Samsung'; SNY = 'Sony'; VSC = 'ViewSonic'; GBT = 'Gigabyte'; HPN = 'HP'; IVM = 'iiyama'; NEC = 'NEC'; MEI = 'Panasonic'; SHP = 'Sharp'; TCL = 'TCL'; HSD = 'HannStar' }
+    $Links = @{}; foreach ($Pair in @{ 0 = 'VGA'; 4 = 'DVI'; 5 = 'HDMI'; 6 = 'built in'; 10 = 'DisplayPort'; 11 = 'built in'; 13 = 'built in'; 15 = 'wireless'; 16 = 'wireless'; 2147483648 = 'built in' }.GetEnumerator()) { $Links[[long]$Pair.Key] = $Pair.Value }
+    $Sizes = @{}; foreach ($B in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)) { if ($B.MaxHorizontalImageSize) { $Sizes[$B.InstanceName] = [Math]::Round([Math]::Sqrt([Math]::Pow($B.MaxHorizontalImageSize, 2) + [Math]::Pow($B.MaxVerticalImageSize, 2)) / 2.54) } }
+    $Kinds = @{}; foreach ($C in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue)) { $Kinds[$C.InstanceName] = $Links[[long]$C.VideoOutputTechnology] }
+    $Text = { param($Codes) (-join @($Codes | Where-Object { $_ } | ForEach-Object { [char]$_ })).Trim() }
+    # The desktop's displays, by the monitor's device (\\?\DISPLAY#ACR06D7#5&...#{...} is DISPLAY\ACR06D7\5&...).
+    $Modes = @{}; $Color = @{}
+    $Screens = 'FixUpGui.Screens' -as [type]
+    if ($Screens) {
+        $Key = { param([string]$Path) (($Path -replace '^\\\\\?\\', '') -split '#')[0..2] -join '\' }
+        try { foreach ($L in @($Screens::List())) { $F = $L -split '\|'; if ($F[2]) { $Modes[(& $Key $F[2]).ToUpper()] = [pscustomobject]@{ Width = [int]$F[3]; Height = [int]$F[4]; Hz = [int]$F[5]; MaxHz = [int]$F[6]; Primary = $F[8] -eq 'True' } } } } catch { }
+        try { foreach ($L in @($Screens::Color())) { $F = $L -split '\|'; if ($F[0]) { $Color[(& $Key $F[0]).ToUpper()] = [pscustomobject]@{ Hdr = $F[1] -eq 'True'; HdrOn = $F[2] -eq 'True'; Bits = [int]$F[3] } } } } catch { }
+    }
+    foreach ($M in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue | Where-Object { $_.Active })) {
+        $Device = $M.InstanceName -replace '_\d+$', ''
+        $Code = & $Text $M.ManufacturerName
+        $Maker = if ($Makers[$Code]) { $Makers[$Code] } else { $Code }
+        $Name = & $Text $M.UserFriendlyName
+        $Link = $Kinds[$M.InstanceName]
+        $Parent = try { "$((Get-PnpDeviceProperty -InstanceId $Device -KeyName DEVPKEY_Device_Parent -ErrorAction Stop).Data)" } catch { '' }
+        [pscustomobject]@{
+            Label = $(if ($Name) { if ($Name -like "$Maker*") { $Name } else { "$Maker $Name" } } elseif ($Link -eq 'built in') { 'Built-in screen' } else { "$Maker screen" })
+            Size = $Sizes[$M.InstanceName]; Link = $Link; Serial = (& $Text $M.SerialNumberID); Card = $Parent
+            Mode = $Modes[$Device.ToUpper()]; Color = $Color[$Device.ToUpper()]
+        }
+    }
+}
 function Get-TopList($Groups, [int]$First = 6) { return (($Groups | Sort-Object Count -Descending | Select-Object -First $First | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ') }
 # The program file named in an event (Application Error, Application Hang): its first value that is a full .exe path.
 function Get-EventExePath($Event) { "$(@($Event.Properties | ForEach-Object { "$($_.Value)" } | Where-Object { $_ -match '^[A-Za-z]:\\.+\.exe$' })[0])" }
@@ -4823,6 +5047,14 @@ Invoke-Check 'Timeline' {
     foreach ($A in @(Get-ItemProperty $Keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and "$($_.InstallDate)" -match '^\d{8}$' -and "$($_.InstallDate)" -ge $Cutoff -and -not $_.SystemComponent -and -not (& $IsLogged "$($_.DisplayName)") } | Sort-Object DisplayName -Unique)) {
         try { Add-Event ([datetime]::ParseExact("$($A.InstallDate)", 'yyyyMMdd', $null)) 'Program' "Installed or updated: $("$($A.DisplayName) $($A.DisplayVersion)".Trim())" -Row 'Installed programs' -Detail 'This installer records only the day.' -DayOnly } catch { }
     }
+    # Graphics drivers installed in the last 14 days, by the card's install date (see Get-GraphicsCards): Windows'
+    # driver log often has no entry for them, and where it has, that entry is left out below.
+    $GfxCards = @(Get-GraphicsCards | Where-Object { $_.Kind -ne 'Virtual' })
+    foreach ($C in @($GfxCards | Where-Object { $_.Installed -and $_.Installed -ge $Since14 })) {
+        $Updated = $C.First -and ($C.Installed - $C.First).TotalHours -gt 1
+        $Bits = @($(if ($C.Maker) { "from $($C.Maker)" }), $(if ($C.Date) { "dated $($C.Date.ToString('yyyy-MM-dd'))" })) | Where-Object { $_ }
+        Add-Event $C.Installed 'Driver' "Graphics driver $(if ($Updated) { 'updated' } else { 'installed' }): $($C.Name) ($($C.Version))" -Row 'Graphics' -Detail $(if ($Bits) { "The driver is $($Bits -join ', ')." } else { '' })
+    }
     # Drivers, by device name where Windows still has it.
     $Drivers = @((& $From 'Microsoft-Windows-UserPnp') | Where-Object { $_.Id -eq 20001 } | ForEach-Object { if ($_.Message -match '(\S+\.inf)') { [PSCustomObject]@{ When = $_.TimeCreated; Inf = $Matches[1] } } })
     if ($Drivers) {
@@ -4831,6 +5063,8 @@ Invoke-Check 'Timeline' {
         Get-CimInstance Win32_PnPSignedDriver -Filter (($Infs | ForEach-Object { "InfName='$($_ -replace "'", '')'" }) -join ' OR ') -Property InfName, DeviceName, DriverVersion | Where-Object { $_.DeviceName } | ForEach-Object { $Named[$_.InfName] = "$($_.DeviceName) ($($_.DriverVersion))" }
         foreach ($G in @($Drivers | Group-Object { "$($_.Inf) $($_.When.ToString('yyyyMMddHHmm'))" })) {
             $Inf = $G.Group[0].Inf
+            $When = $G.Group[0].When
+            if (@($GfxCards | Where-Object { $_.Inf -eq $Inf -and $_.Installed -and [Math]::Abs(($_.Installed - $When).TotalMinutes) -le 30 }).Count) { continue }
             Add-Event $G.Group[0].When 'Driver' "Driver installed: $(if ($Named[$Inf]) { $Named[$Inf] } else { $Inf })" -Row 'Devices'
         }
     }
@@ -4861,7 +5095,13 @@ Invoke-Check 'Timeline' {
     foreach ($E in (& $From 'Display')) {
         $Driver = if ("$($E.Properties[0].Value)") { "$($E.Properties[0].Value)" } elseif ($E.Message -match 'driver (\S+)') { $Matches[1] } else { '' }
         $Maker = switch -Regex ($Driver) { '^nvlddmkm' { 'NVIDIA' } '^(amdkmdag|atikmdag|amdwddmg)' { 'AMD' } '^igfx|^iigd' { 'Intel' } default { '' } }
-        Add-Event $E.TimeCreated 'Problem' "Display driver reset$(if ($Maker) { ": $Maker" })" 'Warning' 'Display driver resets (30 days)' "The graphics driver$(if ($Driver) { " ($Driver)" }) stopped responding and Windows restarted it. An updated driver from the computer or graphics card maker usually helps."
+        # The programs that crashed or froze with it (often the game or program using the card), and how soon after a
+        # graphics driver was installed.
+        $At = $E.TimeCreated
+        $Apps = @($Application | Where-Object { $_.ProviderName -in 'Application Error', 'Application Hang' -and [Math]::Abs(($_.TimeCreated - $At).TotalSeconds) -le 120 } | ForEach-Object { "$($_.Properties[0].Value)" -replace '(?i)\.exe$', '' } | Where-Object { $_ } | Select-Object -Unique -First 3)
+        $After = @($GfxCards | Where-Object { $_.Installed -and $_.Installed -le $At -and ($At - $_.Installed).TotalDays -le 7 } | Sort-Object Installed -Descending | Select-Object -First 1)
+        $Span = if ($After) { $H = ($At - $After[0].Installed).TotalHours; if ($H -lt 48) { "$([int][Math]::Max(1, [Math]::Round($H))) hours" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
+        Add-Event $At 'Problem' "Display driver reset$(if ($Maker) { ": $Maker" })" 'Warning' 'Display driver resets (30 days)' "The graphics driver$(if ($Driver) { " ($Driver)" }) stopped responding and Windows restarted it.$(if ($Apps) { " $($Apps -join ', ') crashed or froze at the same time." })$(if ($Span) { " It happened $Span after a graphics driver was installed." }) An updated driver from the computer or graphics card maker usually helps."
     }
     foreach ($Kind in @(@{ Provider = 'Application Error'; Text = 'Crashed' }, @{ Provider = 'Application Hang'; Text = 'Stopped responding' })) {
         $Ev = @($Application | Where-Object { $_.ProviderName -eq $Kind.Provider })
@@ -6236,6 +6476,31 @@ Invoke-Check 'Busiest programs' {
         $DriveFields = @($Drive | ForEach-Object { New-Field '' (Format-Program $_ (Format-ByteRate $_.IoBytes)) $_.Path ($_.IoBytes / $DriveScale) })
         Add-Item 'Reading and writing the most' "$(Format-ByteRate ([double]($Drive | Measure-Object IoBytes -Sum).Sum)) for these $($Drive.Count)" 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' $DriveFields
     }
+    # The graphics card (FixUpGui.GpuMeter, in the window's process: this computer only): how busy it is, its video
+    # memory in use, and the programs using it most. The desktop's window manager (dwm) draws every window on it.
+    $GpuMeter = 'FixUpGui.GpuMeter' -as [type]
+    if ($GpuMeter -and $GpuMeter::Available) {
+        $Gpu = $GpuMeter::Take()
+        if (-not $Gpu.Ready) { Start-Sleep -Milliseconds 1600; $Gpu = $GpuMeter::Take() }
+        if ($Gpu.Ready) {
+            $ByName = @{}
+            foreach ($Id in @(@($Gpu.ProcessBusy.Keys) + @($Gpu.ProcessMemory.Keys) | Select-Object -Unique)) {
+                if ($Id -eq $PID) { continue }
+                $P = $Running[[int]$Id]
+                if (-not $P) { continue } # (closed since)
+                if (-not $ByName[$P.ProcessName]) { $ByName[$P.ProcessName] = [pscustomobject]@{ Name = $P.ProcessName; Count = 0; Path = "$(Get-ProcessPath $P)"; Busy = 0.0; Memory = 0.0 } }
+                $G = $ByName[$P.ProcessName]
+                $G.Count++
+                $Value = 0.0; if ($Gpu.ProcessBusy.TryGetValue([int]$Id, [ref]$Value)) { $G.Busy = [Math]::Min(100.0, $G.Busy + $Value) }
+                $Value = 0.0; if ($Gpu.ProcessMemory.TryGetValue([int]$Id, [ref]$Value)) { $G.Memory += $Value }
+            }
+            $Top = @($ByName.Values | Where-Object { $_.Busy -ge 0.5 -or $_.Memory -ge 100MB } | Sort-Object { $_.Busy }, { $_.Memory } -Descending | Select-Object -First 5)
+            $GpuScale = 10.0; foreach ($T in $Top) { if ($T.Busy -gt $GpuScale) { $GpuScale = $T.Busy } }
+            $Pct = { param([double]$V) if ($V -lt 10) { "$([Math]::Round($V, 1))%" } else { "$([Math]::Round($V))%" } }
+            $GpuFields = @($Top | ForEach-Object { New-Field '' "$($_.Name) $(& $Pct $_.Busy), $(Format-Size $_.Memory)$(if ($_.Count -gt 1) { " ($($_.Count) processes)" })" $_.Path ($_.Busy / $GpuScale) })
+            Add-Item 'Using the graphics card now' "$(& $Pct $Gpu.Busy) busy, $(Format-Size $Gpu.Memory) video memory in use" 'Info' 'Each program''s share of the graphics card, and its video memory. The desktop''s window manager (dwm) draws every window on the card, so it always uses some.' $GpuFields
+        }
+    }
     $Trace = 'FixUpGui.NetTrace' -as [type]
     if ($Trace) {
         function Format-BitRate([double]$Bits) { if ($Bits -ge 1e9) { '{0:N2} Gbps' -f ($Bits / 1e9) } elseif ($Bits -ge 1e6) { '{0:N1} Mbps' -f ($Bits / 1e6) } else { '{0:N0} Kbps' -f ($Bits / 1e3) } }
@@ -6960,14 +7225,64 @@ Invoke-Check 'Devices that dropped (7 days)' {
     Add-Item 'Devices that dropped (7 days)' $Value $Level ('Disconnected without being ejected: unplugged by hand, or dropped by itself. One that drops by itself: try another USB port (on the back of a desktop, not a hub or front panel) and another cable, turn off "Allow the computer to turn off this device to save power" for the USB hubs in Device Manager, and update the chipset driver from the computer maker. "Did not answer" means a device or cable that is failing.') $Fields
 }
 Invoke-Check 'Graphics' {
-    foreach ($G in @(Get-CimInstance Win32_VideoController)) {
-        $Date = $G.DriverDate
-        $Detail = "Driver $($G.DriverVersion)$(if ($Date) { ', dated ' + $Date.ToString('yyyy-MM-dd') })."
-        $Level = 'Info'
-        if ($G.Name -match 'Basic Display|Basic Render') { $Level = 'Warning'; $Detail += ' No real graphics driver is installed: get it from the computer maker or the graphics maker (Intel, AMD or NVIDIA).' }
-        elseif ($Date -and $Date -lt (Get-Date).AddYears(-2)) { $Level = 'Note'; $Detail += ' An old graphics driver is a common cause of blue screens, flickering and crashes in games and browsers.' }
-        $Mode = if ($G.CurrentHorizontalResolution) { " ($($G.CurrentHorizontalResolution) x $($G.CurrentVerticalResolution))" } else { '' }
-        Add-Item 'Graphics' "$($G.Name)$Mode" $Level $Detail
+    # Each graphics card (see Get-GraphicsCards): what kind, its video memory, its driver, and the monitors plugged
+    # into it. Then a monitor plugged into the motherboard of a desktop that has a graphics card of its own (it runs on
+    # the slower built-in graphics: the classic "my new card does nothing"), and graphics settings changed from
+    # Windows' own.
+    $Cards = @(Get-GraphicsCards)
+    if (-not $Cards) { return }
+    $Monitors = @(Get-MonitorList)
+    foreach ($C in $Cards) {
+        $Mine = @($Monitors | Where-Object { $_.Card -and $_.Card -eq $C.Id })
+        $Level = 'Info'; $Advice = @()
+        switch ($C.Error) {
+            0 { }
+            43 { $Level = 'Problem'; $Advice += 'Windows stopped this card because it reported a problem (code 43). Reinstall the newest driver from the card or computer maker; if that does not help, the card may be failing, or on a desktop not getting enough power (check its power cables).' }
+            22 { $Level = 'Warning'; $Advice += 'It is turned off in Device Manager (code 22): right-click it there and choose Enable device.' }
+            28 { $Level = 'Warning'; $Advice += 'It has no driver (code 28): install the driver from the card or computer maker.' }
+            default { $Level = 'Warning'; $Advice += "It is not working (code $($C.Error)): reinstall its driver from the card or computer maker." }
+        }
+        if ($C.Kind -eq 'Basic') { $Level = 'Warning'; $Advice += 'No real graphics driver is installed: get it from the computer maker or the graphics maker (Intel, AMD or NVIDIA).' }
+        elseif ($C.Kind -ne 'Virtual' -and $C.Date -and $C.Date -lt (Get-Date).AddYears(-2) -and $Level -eq 'Info') { $Level = 'Note'; $Advice += 'An old graphics driver is a common cause of blue screens, flickering and crashes in games and browsers.' }
+        $KindText = switch ($C.Kind) { 'Separate' { 'Separate graphics card' } 'Builtin' { 'Built into the processor (it uses the computer''s memory)' } 'Virtual' { 'Virtual (remote desktop or screen sharing)' } default { '' } }
+        $Short = switch ($C.Kind) { 'Separate' { "separate card$(if ($C.Memory -ge 1GB) { ", $(Format-Size $C.Memory)" })" } 'Builtin' { 'built in' } 'Virtual' { 'virtual' } default { '' } }
+        $Fields = @(
+            (New-Field 'Kind' $KindText)
+            $(if ($C.Kind -eq 'Separate' -and $C.Memory -ge 256MB) { New-Field 'Video memory' (Format-Size $C.Memory) })
+            (New-Field 'Driver' "$($C.Version)$(if ($C.Maker) { " from $($C.Maker)" })$(if ($C.Date) { ", dated $($C.Date.ToString('yyyy-MM-dd'))" })")
+            $(if ($C.Installed) { New-Field 'Driver installed' "$($C.Installed.ToString('yyyy-MM-dd HH:mm')) ($(Format-Age $C.Installed))" })
+            $(if ($C.DirectX) { New-Field 'DirectX' "feature level $($C.DirectX)$(if ($C.DirectX -eq '12_2') { ' (DirectX 12 Ultimate)' })" 'The newest DirectX features the card and its driver support. Games list the level they need.' })
+            $(if ($C.Kind -ne 'Virtual') { New-Field 'Displays' $(if ($Mine) { ($Mine | ForEach-Object { $_.Label }) -join ', ' } else { 'None' }) })
+        )
+        Add-Item 'Graphics' "$($C.Name)$(if ($Short) { " ($Short)" })" $Level ($Advice -join ' ') $Fields
+    }
+    # A desktop (no battery) with a card of its own, and a monitor plugged into the motherboard's port. On a laptop the
+    # built-in graphics drives the screen by design.
+    $Separate = @($Cards | Where-Object { $_.Kind -eq 'Separate' -and $_.Error -eq 0 })
+    $Builtin = @($Cards | Where-Object { $_.Kind -eq 'Builtin' })
+    $Battery = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($Separate -and $Builtin -and -not $Battery) {
+        $Wrong = @($Monitors | Where-Object { $M = $_; $_.Link -ne 'built in' -and @($Builtin | Where-Object { $_.Id -eq $M.Card }).Count })
+        if ($Wrong) {
+            $Names = ($Wrong | ForEach-Object { $_.Label }) -join ', '
+            Add-Item 'Monitor on the built-in graphics' $Names 'Warning' "$(if ($Wrong.Count -eq 1) { 'This monitor is' } else { 'These monitors are' }) plugged into the computer's own video port, so $(if ($Wrong.Count -eq 1) { 'it runs' } else { 'they run' }) on the built-in graphics ($($Builtin[0].Name)) instead of the $($Separate[0].Name). Plug $(if ($Wrong.Count -eq 1) { 'it' } else { 'them' }) into the graphics card's ports instead: usually lower down on the back of the computer, in a row of their own. Games and 3D programs are much faster there."
+        }
+    }
+    # Graphics settings changed from Windows' own: hardware-accelerated GPU scheduling (only when set), and the time
+    # Windows waits for a graphics driver that stopped responding before restarting it (TdrDelay, 2 s) or whether it
+    # restarts it at all (TdrLevel 0: the screen freezes instead, a setting some guides suggest).
+    $Gd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue
+    if ($Gd) {
+        $Fields = @(
+            $(if ($null -ne $Gd.HwSchMode) { New-Field 'Hardware-accelerated GPU scheduling' $(if ($Gd.HwSchMode -eq 2) { 'On' } else { 'Off' }) 'Settings > System > Display > Graphics > Advanced graphics settings.' })
+            $(if ($null -ne $Gd.TdrLevel) { New-Field 'Restarting a driver that stops responding' $(if ($Gd.TdrLevel -eq 0) { 'Off (TdrLevel 0)' } else { "TdrLevel $($Gd.TdrLevel)" }) })
+            $(if ($null -ne $Gd.TdrDelay) { New-Field 'Waits before restarting it' "$($Gd.TdrDelay) s (Windows' own: 2 s)" })
+        )
+        $Off = $Gd.TdrLevel -eq 0
+        $Changed = ($null -ne $Gd.TdrLevel) -or ($null -ne $Gd.TdrDelay)
+        if (@($Fields | Where-Object { $_ }).Count) {
+            Add-Item 'Graphics settings' $(if ($Off) { 'Driver restarts turned off' } elseif ($Changed) { 'Driver timeout changed' } else { 'Set' }) $(if ($Off) { 'Warning' } else { 'Info' }) $(if ($Off) { 'Windows no longer restarts a graphics driver that stops responding, so the screen freezes instead of going black for a moment. Remove TdrLevel (and TdrDelay) under HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers unless a program''s maker asked for it.' } elseif ($Changed) { 'The time Windows waits before restarting a graphics driver that stopped responding was changed, so resets show up later or not at all. Some graphics and AI programs ask for it.' } else { '' }) $Fields
+        }
     }
 }
 
@@ -6982,7 +7297,23 @@ Invoke-Check 'Display driver resets (30 days)' {
     $Resets = @(); foreach ($T in $Times) { if (-not $Resets -or ($Resets[-1] - $T).TotalSeconds -gt 60) { $Resets += $T } }
     if (-not $Resets) { Add-Item 'Display driver resets (30 days)' 'None' 'OK'; return }
     $Days = @($Resets | ForEach-Object { $_.Date } | Select-Object -Unique).Count
-    Add-Item 'Display driver resets (30 days)' "$($Resets.Count) on $Days day(s), last on $($Resets[0].ToString('g'))" $(if ($Resets.Count -ge 3) { 'Warning' } else { 'Note' }) 'The graphics driver stopped responding and Windows restarted it: the screen goes black or freezes for a moment, and games or videos may crash. Install the newest graphics driver from Intel, AMD or NVIDIA (or the computer maker), check that the graphics card is not overheating (dust, fans), and on a desktop that the power supply is strong enough.'
+    # Each reset: the driver that stopped (Windows' event names it), the programs that crashed or froze within 2
+    # minutes (often the game or program that was using the card), and how soon after a graphics driver was installed.
+    $Crashes = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; Id = 1000, 1002; StartTime = $Since30 } 1000)
+    $Installed = @(Get-GraphicsCards | Where-Object { $_.Installed -and $_.Kind -ne 'Virtual' } | Sort-Object Installed -Descending)
+    $Fields = @(foreach ($T in @($Resets | Select-Object -First 10)) {
+        $E = @($Tdr | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 60 } | Select-Object -First 1)
+        $Driver = if ($E) { "$($E[0].Properties[0].Value)" } else { '' }
+        $Apps = @($Crashes | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 120 } | ForEach-Object { "$($_.Properties[0].Value)" -replace '(?i)\.exe$', '' } | Where-Object { $_ } | Select-Object -Unique -First 3)
+        $After = @($Installed | Where-Object { $_.Installed -le $T -and ($T - $_.Installed).TotalDays -le 7 } | Select-Object -First 1)
+        $Span = if ($After) { $H = ($T - $After[0].Installed).TotalHours; if ($H -lt 48) { "$([int][Math]::Max(1, [Math]::Round($H))) hours" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
+        $Text = (@($(if ($Driver) { "driver $Driver" }), $(if ($Apps) { "$($Apps -join ', ') crashed or froze at the same time" }), $(if ($Span) { "$Span after a graphics driver was installed" })) | Where-Object { $_ }) -join '; '
+        New-Field $T.ToString('g') $(if ($Text) { $Text } else { 'reset' })
+    })
+    # All of them since a driver was installed, the first within a week of it: that driver is the likely cause.
+    $Newest = if ($Installed) { $Installed[0].Installed } else { $null }
+    $Since = if ($Newest -and $Resets[-1] -ge $Newest -and ($Resets[-1] - $Newest).TotalDays -le 7) { " They began after the graphics driver was installed on $($Newest.ToString('yyyy-MM-dd')): going back to the previous one (Device Manager > the graphics card > Driver > Roll Back Driver) may help." } else { '' }
+    Add-Item 'Display driver resets (30 days)' "$($Resets.Count) on $Days day(s), last on $($Resets[0].ToString('g'))" $(if ($Resets.Count -ge 3) { 'Warning' } else { 'Note' }) "The graphics driver stopped responding and Windows restarted it: the screen goes black or freezes for a moment, and games or videos may crash. Install the newest graphics driver from Intel, AMD or NVIDIA (or the computer maker), check that the graphics card is not overheating (dust, fans), and on a desktop that the power supply is strong enough.$Since" $Fields
 }
 # Sound, microphone and camera. The default speaker and microphone, their volume and mute come from Windows' Core Audio
 # (a little C#, the same calls the volume icon uses). Turned-off devices come from the audio device list in the
@@ -7220,23 +7551,28 @@ namespace FixUpAudio {
     else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields }
 }
 Invoke-Check 'Displays' {
-    $Makers = @{ ACR = 'Acer'; AOC = 'AOC'; APP = 'Apple'; AUS = 'ASUS'; BNQ = 'BenQ'; DEL = 'Dell'; GSM = 'LG'; HWP = 'HP'; LEN = 'Lenovo'; MSI = 'MSI'; PHL = 'Philips'; SAM = 'Samsung'; SNY = 'Sony'; VSC = 'ViewSonic'; GBT = 'Gigabyte'; HPN = 'HP'; IVM = 'iiyama'; NEC = 'NEC'; MEI = 'Panasonic'; SHP = 'Sharp'; TCL = 'TCL'; HSD = 'HannStar' }
-    $Links = @{}; foreach ($Pair in @{ 0 = 'VGA'; 4 = 'DVI'; 5 = 'HDMI'; 6 = 'built in'; 10 = 'DisplayPort'; 11 = 'built in'; 13 = 'built in'; 15 = 'wireless'; 16 = 'wireless'; 2147483648 = 'built in' }.GetEnumerator()) { $Links[[long]$Pair.Key] = $Pair.Value }
-    $Sizes = @{}; foreach ($B in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue)) { if ($B.MaxHorizontalImageSize) { $Sizes[$B.InstanceName] = [Math]::Round([Math]::Sqrt([Math]::Pow($B.MaxHorizontalImageSize, 2) + [Math]::Pow($B.MaxVerticalImageSize, 2)) / 2.54) } }
-    $Kinds = @{}; foreach ($C in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue)) { $Kinds[$C.InstanceName] = $Links[[long]$C.VideoOutputTechnology] }
-    function Get-EdidText($Codes) { return (-join @($Codes | Where-Object { $_ } | ForEach-Object { [char]$_ })).Trim() }
-    $Monitors = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop | Where-Object { $_.Active })
+    # Each monitor (see Get-MonitorList): its size and connection, its resolution and refresh rate, HDR, and the card
+    # it is plugged into when there are several. A monitor set to refresh slower than it can at that resolution (a
+    # 144 Hz monitor left at 60 Hz, common after plugging it in) is worth a look.
+    $Monitors = @(Get-MonitorList)
     if (-not $Monitors) { return }
-    $Fields = @($Monitors | ForEach-Object {
-        $Code = Get-EdidText $_.ManufacturerName
-        $Maker = if ($Makers[$Code]) { $Makers[$Code] } else { $Code }
-        $Name = Get-EdidText $_.UserFriendlyName
-        $Serial = Get-EdidText $_.SerialNumberID
-        $Bits = @($(if ($Sizes[$_.InstanceName]) { "$($Sizes[$_.InstanceName]) inch" }), $Kinds[$_.InstanceName], $(if ($Serial -and $Serial -ne '0') { "serial $Serial" })) | Where-Object { $_ }
-        $Label = if ($Name) { if ($Name -like "$Maker*") { $Name } else { "$Maker $Name" } } elseif ($Kinds[$_.InstanceName] -eq 'built in') { 'Built-in screen' } else { "$Maker screen" }
-        New-Field $Label ($Bits -join ', ')
+    $Cards = @{}; foreach ($V in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { "$($_.PNPDeviceID)" -like 'PCI\*' })) { $Cards["$($V.PNPDeviceID)"] = "$($V.Name)".Trim() }
+    $Slow = New-Object System.Collections.Generic.List[string]
+    $Fields = @(foreach ($M in $Monitors) {
+        $Mode = $M.Mode
+        $Bits = @(
+            $(if ($M.Size) { "$($M.Size) inch" }), $M.Link
+            $(if ($Mode) { "$($Mode.Width) x $($Mode.Height) at $($Mode.Hz) Hz$(if ($Mode.MaxHz -gt $Mode.Hz + 2) { " (can do $($Mode.MaxHz) Hz)" })" })
+            $(if ($M.Color -and $M.Color.HdrOn) { 'HDR on' } elseif ($M.Color -and $M.Color.Hdr) { 'HDR available, off' })
+            $(if ($Mode -and $Mode.Primary -and $Monitors.Count -gt 1) { 'main display' })
+            $(if ($Cards.Count -gt 1 -and $Cards[$M.Card]) { "on $($Cards[$M.Card])" })
+            $(if ($M.Serial -and $M.Serial -ne '0') { "serial $($M.Serial)" })
+        ) | Where-Object { $_ }
+        if ($Mode -and $Mode.MaxHz -ge 75 -and $Mode.Hz -lt $Mode.MaxHz - 2) { $Slow.Add("$($M.Label) runs at $($Mode.Hz) Hz but can do $($Mode.MaxHz) Hz") }
+        New-Field $M.Label ($Bits -join ', ')
     })
-    Add-Item 'Displays' "$($Monitors.Count) connected" 'Info' '' -Fields $Fields
+    $Detail = if ($Slow.Count) { "$($Slow -join '; '). Choose the higher rate in Settings > System > Display > Advanced display > Choose a refresh rate: motion looks smoother. If it is not offered, the cable or port may be the limit (HDMI 1.4, or an older DisplayPort cable)." } else { '' }
+    Add-Item 'Displays' "$($Monitors.Count) connected" $(if ($Slow.Count) { 'Note' } else { 'Info' }) $Detail -Fields $Fields
 }
 Invoke-Check 'Printers' {
     $Spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
@@ -9177,7 +9513,7 @@ $RowTools = @(
     @{ Row = '^User profiles$'; Label = 'Open Advanced system settings'; Target = 'SystemPropertiesAdvanced.exe' }
     @{ Row = '^(Blue screens|Unexpected shutdowns|Reliability index|Program crashes|Programs not responding)'; Label = 'Open Reliability Monitor'; Target = 'perfmon.exe'; Arguments = '/rel' }
     @{ Row = '^(System errors|Hardware errors|Display driver resets)'; Label = 'Open Event Viewer'; Target = 'eventvwr.exe'; Arguments = '/c:System' }
-    @{ Row = '^(Using the processor now|Using the most memory|Processor slowdowns)'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
+    @{ Row = '^(Using the processor now|Using the graphics card now|Using the most memory|Processor slowdowns)'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
     @{ Row = '^(Reading and writing the most|Using the network now|Connections now|Listening|Network ports in use)'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
     @{ Row = '^(Installed programs|App installs|Program updates|Remote access programs|Built-in apps|Start menu and built-in apps)'; Label = 'Open Installed apps'; Target = 'ms-settings:appsfeatures' }
     @{ Row = '^Startup (programs|time)$'; Label = 'Open Startup apps'; Target = 'ms-settings:startupapps' }
@@ -9471,7 +9807,7 @@ function Show-SystemDetails {
         </DockPanel>
         <ProgressBar x:Name="DetailsProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,8,0,0"/>
         <!-- At a glance: processor, memory, drive activity, network, the Windows drive, the last restart, security and updates (see New-GlanceTile). -->
-        <UniformGrid x:Name="GlanceTiles" Columns="4" Margin="-4,6,-4,-4"/>
+        <WrapPanel x:Name="GlanceTiles" Margin="-4,6,-4,-4"/>
         <StackPanel x:Name="AttentionPanel" Margin="0,10,0,0" Visibility="Collapsed">
           <!-- One line per item (see Update-AttentionList). A click on the heading folds the list away to its count (kept in
                attention-folded.txt, see Switch-DetailFold). -->
@@ -10659,6 +10995,7 @@ function Initialize-GlanceTiles {
     $Drive = $env:SystemDrive
     foreach ($T in @(
         (New-GlanceTile 'cpu' 0xE950 'Processor' -Spark),
+        (New-GlanceTile 'gpu' 0xE7F4 'Graphics card' -Spark),
         (New-GlanceTile 'mem' 0xE964 'Memory' -Bar),
         (New-GlanceTile 'disk' 0xE9D9 "Drive $Drive activity" -Spark),
         (New-GlanceTile 'net' 0xE968 'Network' -Spark),
@@ -10676,8 +11013,19 @@ function Initialize-GlanceTiles {
     $script:Det.Glance.disk.AutoScale = 10
     $script:Det.Glance.net.AutoScale = 100e3
     Update-GlanceCompact
-    # One row of eight when each tile has room for 150 pixels, otherwise two rows of four: the live readings, then the rest.
-    $script:Det.GlanceTiles.Add_SizeChanged({ $Columns = if ($this.ActualWidth -ge 8 * 150) { 8 } else { 4 }; if ($this.Columns -ne $Columns) { $this.Columns = $Columns } })
+    # One row of nine when each tile has room for 150 pixels, otherwise two rows: the five live readings, then the
+    # other four, as wide together as the row above. (Each tile's margin is 4 on each side; a little less than the
+    # exact width, so rounding never wraps one.)
+    $script:Det.GlanceTiles.Add_SizeChanged({
+        $Width = $this.ActualWidth
+        $Cards = @($this.Children)
+        if ($Width -le 0 -or -not $Cards) { return }
+        $First = if ($Width -ge $Cards.Count * 150) { $Cards.Count } else { [Math]::Min(5, $Cards.Count) }
+        for ($i = 0; $i -lt $Cards.Count; $i++) {
+            $InRow = if ($i -lt $First) { $First } else { $Cards.Count - $First }
+            $Cards[$i].Width = [Math]::Max(40.0, [Math]::Floor($Width / $InRow - 8.5))
+        }
+    })
     $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
     $script:Det.GlanceTimer.Add_Tick({ if ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count) { Update-GlanceLive } })
@@ -10694,8 +11042,8 @@ function Reset-GlanceTiles {
     # The processor, memory and drive tiles too when the computer changes (another one's, or this one again).
     $Remote = [bool]$script:Det.Target
     if ($Remote -or $script:Det.GlanceRemote) {
-        foreach ($Key in 'cpu', 'mem', 'disk', 'net', 'drive') { Set-GlanceTile $Key '...' '' 'Info' }
-        foreach ($Key in 'cpu', 'disk', 'net') {
+        foreach ($Key in 'cpu', 'gpu', 'mem', 'disk', 'net', 'drive') { Set-GlanceTile $Key '...' '' 'Info' }
+        foreach ($Key in 'cpu', 'gpu', 'disk', 'net') {
             $Tile = $script:Det.Glance[$Key]
             $Tile.History.Clear(); Update-GlanceSpark $Tile
         }
@@ -10712,8 +11060,8 @@ function Update-GlanceRemote {
     $G = $script:Det.RemoteGlance
     if (-not $G) { return }
     $Tip = "Read on $($script:Det.Computer) when the details were collected."
-    # Drive activity and network traffic are rates, read every 2 seconds: only on this computer.
-    foreach ($Key in 'disk', 'net') { Set-GlanceTile $Key '-' 'This computer only' 'Info' -Tip 'Shown only when System details is open on this computer.' }
+    # Drive activity, network traffic and the graphics card are read every 2 seconds: only on this computer.
+    foreach ($Key in 'gpu', 'disk', 'net') { Set-GlanceTile $Key '-' 'This computer only' 'Info' -Tip 'Shown only when System details is open on this computer.' }
     if ($null -ne $G.Cpu) {
         $Level = if ($G.Cpu -ge 90) { 'Warning' } else { 'Info' }
         Set-GlanceTile 'cpu' "$($G.Cpu)%" "$($G.Threads) threads" $Level -Tip "How busy the processor was. $Tip"
@@ -10763,6 +11111,7 @@ function Update-GlanceLive {
         $Level = if ($Share -ge 0.9) { 'Warning' } else { 'Info' }
         Set-GlanceTile 'mem' "$([Math]::Round($Share * 100))%" "$(Format-SizeText $Used) of $(Format-SizeText $Mem.TotalPhys)" $Level $Share 'Memory in use. Over 90% for long, Windows slows down: close programs or add memory.'
     }
+    Update-GlanceGpu
     Update-GlanceDisk
     Update-GlanceNetwork
     try {
@@ -10780,6 +11129,25 @@ function Add-GlanceReading($Tile, [double]$Value) {
     $Tile.History.Add($Value)
     while ($Tile.History.Count -gt $GlanceSparkPoints) { $Tile.History.RemoveAt(0) }
     Update-GlanceSpark $Tile
+}
+
+# The graphics card right now (FixUpGui.GpuMeter): how busy it is, and its video memory in use out of all the video
+# memory of the computer's cards (their drivers' own figures, read once).
+function Update-GlanceGpu {
+    $Meter = 'FixUpGui.GpuMeter' -as [type]
+    if (-not $Meter -or -not $Meter::Available) { Set-GlanceTile 'gpu' '-' 'Not available' 'Info' -Tip 'Windows did not give the graphics card''s use: no graphics driver, or its performance counters are turned off.'; return }
+    $Reading = $Meter::Take()
+    if (-not $Meter::Available) { Set-GlanceTile 'gpu' '-' 'Not available' 'Info' -Tip 'Windows did not give the graphics card''s use: no graphics driver, or its performance counters are turned off.'; return }
+    if (-not $Reading.Ready) { Set-GlanceTile 'gpu' '...' ''; return }
+    if ($null -eq $script:Det.GpuMemoryTotal) {
+        $Total = 0.0
+        foreach ($K in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue)) { $Total += [double]"0$((Get-ItemProperty -LiteralPath $K.PSPath -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize')" }
+        $script:Det.GpuMemoryTotal = $Total
+    }
+    $Busy = [Math]::Round($Reading.Busy)
+    Add-GlanceReading $script:Det.Glance.gpu $Busy
+    $Sub = if ($script:Det.GpuMemoryTotal -ge $Reading.Memory -and $script:Det.GpuMemoryTotal -gt 0) { "$(Format-SizeText $Reading.Memory) of $(Format-SizeText $script:Det.GpuMemoryTotal)" } else { "$(Format-SizeText $Reading.Memory) video memory" }
+    Set-GlanceTile 'gpu' "$Busy%" $Sub 'Info' -Tip "How busy the graphics card is, and its video memory in use: $(Format-SizeText $Reading.Memory)$(if ($script:Det.GpuMemoryTotal -gt 0) { " of $(Format-SizeText $script:Det.GpuMemoryTotal)" }).`nRead every 2 seconds while live updates are on; the line shows the last 2 minutes. Using the graphics card now lists the programs using it."
 }
 
 # The Windows drive's activity since the last reading: reads and writes a second (IOPS), how much, and how busy it was.
@@ -10879,6 +11247,7 @@ function Update-GlanceFromItem($Item) {
 # that row is not there yet.
 $GlanceTargets = @{
     cpu      = @{ Rows = @('Using the processor now'); Section = 'Startup and running programs' }
+    gpu      = @{ Rows = @('Using the graphics card now'); Section = 'Startup and running programs' }
     mem      = @{ Rows = @('Using the most memory'); Section = 'Startup and running programs' }
     disk     = @{ Rows = @('Reading and writing the most'); Section = 'Startup and running programs' }
     net      = @{ Rows = @('Using the network now'); Section = 'Network connections' }
@@ -12355,7 +12724,7 @@ function Update-GlanceFold {
     $script:Det.GlanceTiles.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
     $script:Det.GlanceFoldGlyph.Text = if ($Folded) { [string][char]0xE70D } else { [string][char]0xE70E } # down, up
     $script:Det.GlanceFoldText.Text = if ($Folded) { 'Show tiles' } else { 'Hide tiles' }
-    $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, memory, drive activity, network, drive, restart, security and updates tiles' } else { 'Hide the processor, memory, drive activity, network, drive, restart, security and updates tiles' }
+    $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, graphics card, memory, drive activity, network, drive, restart, security and updates tiles' } else { 'Hide the processor, graphics card, memory, drive activity, network, drive, restart, security and updates tiles' }
 }
 
 # Worth a look: how many problems and warnings, then every one of them, a line each (problems first).
