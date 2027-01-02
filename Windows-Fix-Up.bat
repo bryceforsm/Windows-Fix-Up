@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.19'
+$ScriptVersion = '2027.01.01.20'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -7801,7 +7801,10 @@ Invoke-Check 'Wi-Fi' {
 }
 # The internet, step by step: the first step that fails says where the problem is: no network, the router, DNS
 # (turning names into addresses), the internet itself, or secure (HTTPS) connections. A router that does not answer a
-# ping is only noted (many never do), and a DNS failure is tried again with a public DNS server to tell the two apart.
+# ping is only noted (many never do). Many work networks use DNS servers of their own, block outside ones, and let web
+# pages out only through a proxy, which looks names up itself: when a name on the internet does not resolve, the
+# network's own servers are asked about one of its own names first, and outside DNS servers are only a last check
+# (often blocked there, so no answer from them means nothing).
 Invoke-Check 'Internet' {
     $Steps = New-Object System.Collections.Generic.List[object]
     function Add-Step([string]$Name, [bool]$Ok, [string]$Text) { $Steps.Add(@{ Name = $Name; Ok = $Ok; Text = $Text }) }
@@ -7819,13 +7822,39 @@ Invoke-Check 'Internet' {
         Add-Step "Router ($Gateway)" $true $(if ($Reply.Status -eq 'Success') { "answers in $($Reply.RoundtripTime) ms" } else { 'does not answer a ping (many routers never do)' })
         $Dns = $null
         try { $Dns = @(Resolve-DnsName -Name 'www.msftconnecttest.com' -Type A -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress }) } catch { }
+        # This computer's DNS servers, and whether they are the network's own: private addresses other than the
+        # router's (a work network or a VPN), not the router passing names on.
+        $Servers = @($Up | ForEach-Object { $_.DNSServer } | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
+        $Gateways = @($Up | ForEach-Object { $_.IPv4DefaultGateway.NextHop })
+        $Internal = [bool]@($Servers | Where-Object { $_ -notin $Gateways -and $_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)' }).Count
+        $ServerText = if ($Servers) { " ($($Servers -join ', '))" } else { '' }
+        $OwnOnly = $false
         if ($Dns) { Add-Step 'DNS (names to addresses)' $true "works ($($Dns[0].IPAddress))" }
         else {
+            # The network's own names: its DNS suffix, or the domain the computer is in. A made-up name there gets
+            # "no such name" from the network's own servers when they answer.
+            $Suffix = "$(@(Get-DnsClient -ErrorAction SilentlyContinue | Where-Object { $_.ConnectionSpecificSuffix -and @($Up.InterfaceIndex) -contains $_.InterfaceIndex } | ForEach-Object ConnectionSpecificSuffix)[0])"
+            if (-not $Suffix) { $Cs = Get-CimInstance Win32_ComputerSystem -Property Domain, PartOfDomain -ErrorAction SilentlyContinue; if ($Cs.PartOfDomain) { $Suffix = "$($Cs.Domain)" } }
+            $Own = $false
+            if ($Suffix) {
+                try { [void](Resolve-DnsName -Name "fixup-$([guid]::NewGuid().ToString('N').Substring(0, 12)).$Suffix" -Type A -DnsOnly -QuickTimeout -ErrorAction Stop); $Own = $true }
+                catch { $Own = [int]$_.Exception.NativeErrorCode -eq 9003 } # 9003: no such name, the answer expected
+            }
             $Public = $false
-            try { $Public = [bool](Resolve-DnsName -Name 'www.msftconnecttest.com' -Type A -DnsOnly -Server 1.1.1.1 -QuickTimeout -ErrorAction Stop) } catch { }
-            $Fail = 'DNS'
-            Add-Step 'DNS (names to addresses)' $false $(if ($Public) { 'the DNS servers this computer uses do not answer; a public one does' } else { 'no DNS server answers' })
-            $Hint = if ($Public) { 'Restart the router; if that does not help, set DNS to automatic (DHCP) in the adapter settings, or remove a DNS address set by hand or by a VPN.' } else { 'Restart the router. A VPN or security program that filters DNS can also cause this.' }
+            if (-not $Own) { try { $Public = [bool](Resolve-DnsName -Name 'www.msftconnecttest.com' -Type A -DnsOnly -Server 1.1.1.1 -QuickTimeout -ErrorAction Stop) } catch { } }
+            if ($Own) {
+                # Fine on such a network: the proxy looks names on the internet up (the Internet step below shows it).
+                $OwnOnly = $true
+                Add-Step 'DNS (names to addresses)' $true "this network's DNS servers$ServerText answer for its own names ($Suffix) but not for names on the internet, as on networks where a proxy fetches web pages"
+            } elseif ($Public) {
+                $Fail = 'DNS'
+                Add-Step 'DNS (names to addresses)' $false "the DNS servers this computer uses$ServerText do not answer; a public one does"
+                $Hint = if ($Internal) { 'This network''s own DNS servers do not answer. On a VPN, reconnect it; at work, tell IT. If a DNS address was set by hand, set DNS back to automatic (DHCP) in the adapter settings.' } else { 'Restart the router; if that does not help, set DNS to automatic (DHCP) in the adapter settings, or remove a DNS address set by hand or by a VPN.' }
+            } else {
+                $Fail = 'DNS'
+                Add-Step 'DNS (names to addresses)' $false "no DNS server answers$(if ($Servers) { " (this computer uses $($Servers -join ', '))" })"
+                $Hint = if ($Internal) { 'This computer uses the network''s own DNS servers, and none of them answers. On a VPN, reconnect it; at work, tell IT. Networks like this usually block outside DNS servers, so setting one by hand does not help.' } else { 'Restart the router. A VPN or security program that filters DNS can also cause this.' }
+            }
         }
         if (-not $Fail) {
             $ByAddress = Test-Tcp '1.1.1.1' 443
@@ -7836,7 +7865,13 @@ Invoke-Check 'Internet' {
             } catch {
                 $Fail = 'Internet'
                 Add-Step 'Internet' $false "not reachable ($($_.Exception.Message))"
-                $Hint = if ($ByAddress) { 'Addresses on the internet can be reached, but web requests fail: a proxy (see below), a security program or a firewall rule is blocking them.' } else { 'The router has no internet: restart the modem and router, and check for an outage with the internet provider.' }
+                # On a network that lets web pages out only through a proxy: that proxy, or none set.
+                $O = if (-not $ByAddress) { Get-ProxyOwner $(if ($UserHive) { $UserHive } else { '' }) } else { $null }
+                $Via = if ($O) { @($O.Proxy, $O.Pac, $O.WinHttp) | Where-Object { $_ } | Select-Object -First 1 } else { '' }
+                $Hint = if ($ByAddress) { 'Addresses on the internet can be reached, but web requests fail: a proxy (see below), a security program or a firewall rule is blocking them.' }
+                    elseif ($Via) { "Web requests go through a proxy ($Via), and they fail: the proxy may be down or need a sign-in. At work, tell IT." }
+                    elseif ($OwnOnly -or $Internal) { 'This network''s own servers answer, but nothing on the internet does, and no proxy is set. Many work networks let web pages out only through a proxy: check with IT that this computer gets its proxy settings (a setup script or a policy).' }
+                    else { 'The router has no internet: restart the modem and router, and check for an outage with the internet provider.' }
             }
         }
         if (-not $Fail) {
@@ -11949,31 +11984,72 @@ $Last = @($Lines | Where-Object { "$_".Trim() -and "$_" -notmatch '^[\s\-\\|/]*$
 return @{ Rows = $Rows.ToArray(); Note = $(if ($Last) { "$($Last[-1])".Trim() } else { '' }); Code = $P.ExitCode; Errors = "$($Errors.Result)".Trim() }
 '@
 
-# Connection quality: the router and a server on the internet pinged every 0.7 seconds for 14 seconds, and a few DNS
+# Connection quality: the router and a server on the internet tried every 0.7 seconds for 14 seconds, and a few DNS
 # lookups of names no one has looked up (so no cache answers; "no such name" is the expected answer). Loss and lag up
 # to the router point at the Wi-Fi or the cable; after it, at the internet connection itself.
+# The internet: a public server that answers pings (1.1.1.1, else 8.8.8.8). Many work networks block outside servers
+# and let web pages out only through a proxy: then the time to open a web connection, to the proxy when one is set,
+# else to Microsoft's connection test site. The lookups ask about a made-up name in the network's own domain when it
+# has one (its DNS suffix, or the computer's domain), which the network's own DNS servers answer themselves: such
+# servers often do not look up names on the internet at all.
 $ConnectionScript = @'
 param($Gateway, $Shared)
 $Ping = New-Object System.Net.NetworkInformation.Ping
 $Targets = @(
-    @{ Name = 'Router'; Address = $Gateway; Times = New-Object System.Collections.Generic.List[double]; Lost = 0 }
-    @{ Name = 'Internet'; Address = '1.1.1.1'; Times = New-Object System.Collections.Generic.List[double]; Lost = 0 }
+    @{ Name = 'Router'; Address = $Gateway; Kind = 'Ping'; Times = New-Object System.Collections.Generic.List[double]; Lost = 0 }
+    @{ Name = 'Internet'; Address = '1.1.1.1'; Kind = 'Ping'; Times = New-Object System.Collections.Generic.List[double]; Lost = 0 }
 )
+# The network: its DNS servers, whether they are its own (private addresses other than the router's), and its domain.
+$Servers = @(); $Gateways = @(); $Suffix = ''
+foreach ($N in @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { "$($_.OperationalStatus)" -eq 'Up' })) {
+    $Props = $N.GetIPProperties()
+    $Gw = @($Props.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and "$($_.Address)" -ne '0.0.0.0' } | ForEach-Object { "$($_.Address)" })
+    if (-not $Gw) { continue }
+    $Gateways += $Gw
+    $Servers += @($Props.DnsAddresses | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { "$_" })
+    if (-not $Suffix -and $Props.DnsSuffix) { $Suffix = "$($Props.DnsSuffix)" }
+}
+$Servers = @($Servers | Select-Object -Unique)
+if (-not $Suffix) { try { $Suffix = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName } catch { } }
+$Internal = [bool]@($Servers | Where-Object { $_ -notin $Gateways -and $_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)' }).Count
+$Zone = if ($Suffix) { $Suffix } else { 'example.com' }
+# The proxy web pages go through, if any (a setup script too).
+$Proxy = $null
+try { $To = [Uri]'http://www.msftconnecttest.com/'; $P = [System.Net.WebRequest]::GetSystemWebProxy().GetProxy($To); if ($P -and $P.Host -ne $To.Host) { $Proxy = $P } } catch { }
+# The time to open a web connection (TCP), in ms, or null after a second.
+function Measure-Open([string]$Server, [int]$Port) {
+    $Client = New-Object System.Net.Sockets.TcpClient
+    $Clock = [Diagnostics.Stopwatch]::StartNew()
+    try { $Task = $Client.ConnectAsync($Server, $Port); if ($Task.Wait(1000) -and $Client.Connected) { return $Clock.Elapsed.TotalMilliseconds } } catch { } finally { $Client.Close() }
+    return $null
+}
 $Dns = New-Object System.Collections.Generic.List[double]; $DnsFailed = 0
 $Rounds = 20
 for ($i = 1; $i -le $Rounds; $i++) {
     $Started = [DateTime]::UtcNow
     foreach ($T in $Targets) {
         if (-not $T.Address) { continue }
+        if ($T.Kind -eq 'Web') {
+            $Ms = Measure-Open $T.Server $T.Port
+            if ($null -ne $Ms) { $T.Times.Add([double]$Ms) } else { $T.Lost++ }
+            continue
+        }
         $R = try { $Ping.Send($T.Address, 1000) } catch { $null }
         if ($R -and "$($R.Status)" -eq 'Success') { $T.Times.Add([double]$R.RoundtripTime) } else { $T.Lost++ }
     }
-    # Some networks block 1.1.1.1: another public server then.
-    if ($i -eq 3 -and $Targets[1].Address -eq '1.1.1.1' -and $Targets[1].Times.Count -eq 0) { $Targets[1].Address = '8.8.8.8'; $Targets[1].Lost = 0 }
+    # Some networks block 1.1.1.1: another public server then; and where outside servers do not answer at all, a web
+    # connection (the proxy, or the test site).
+    $Net = $Targets[1]
+    if ($i -eq 3 -and $Net.Address -eq '1.1.1.1' -and $Net.Times.Count -eq 0) { $Net.Address = '8.8.8.8'; $Net.Lost = 0 }
+    if ($i -eq 6 -and $Net.Kind -eq 'Ping' -and $Net.Times.Count -eq 0) {
+        $Net.Kind = 'Web'; $Net.Times.Clear(); $Net.Lost = 0
+        if ($Proxy) { $Net.Server = $Proxy.Host; $Net.Port = $Proxy.Port; $Net.Address = "$($Proxy.Host):$($Proxy.Port)"; $Net.Proxy = $true }
+        else { $Net.Server = 'www.msftconnecttest.com'; $Net.Port = 80; $Net.Address = 'www.msftconnecttest.com'; $Net.Proxy = $false }
+    }
     if ($i % 4 -eq 0) {
         $Clock = [Diagnostics.Stopwatch]::StartNew()
         $Answered = $true
-        try { [void](Resolve-DnsName -Name "fixup-$([guid]::NewGuid().ToString('N').Substring(0, 12)).example.com" -Type A -DnsOnly -QuickTimeout -ErrorAction Stop) }
+        try { [void](Resolve-DnsName -Name "fixup-$([guid]::NewGuid().ToString('N').Substring(0, 12)).$Zone" -Type A -DnsOnly -QuickTimeout -ErrorAction Stop) }
         catch { $Answered = [int]$_.Exception.NativeErrorCode -eq 9003 } # 9003: no such name, the answer expected
         if ($Answered) { $Dns.Add($Clock.Elapsed.TotalMilliseconds) } else { $DnsFailed++ }
     }
@@ -11989,8 +12065,8 @@ function Get-Stats($Times, [int]$Lost) {
 }
 return @{
     Router = (Get-Stats $Targets[0].Times $Targets[0].Lost) + @{ Address = $Targets[0].Address }
-    Internet = (Get-Stats $Targets[1].Times $Targets[1].Lost) + @{ Address = $Targets[1].Address }
-    Dns = (Get-Stats $Dns $DnsFailed)
+    Internet = (Get-Stats $Targets[1].Times $Targets[1].Lost) + @{ Address = $Targets[1].Address; Kind = $Targets[1].Kind; Proxy = [bool]$Targets[1].Proxy }
+    Dns = (Get-Stats $Dns $DnsFailed) + @{ Servers = ($Servers -join ', '); Internal = $Internal; Zone = $Zone }
 }
 '@
 
@@ -12279,20 +12355,27 @@ function Show-WingetResult($State, $Result) {
 
 function Show-ConnectionResult($State, $Result) {
     $R = $Result.Router; $I = $Result.Internet; $D = $Result.Dns
-    $Line = { param($S) if ($S.Sent -eq $S.Lost) { "no answer to $($S.Sent) pings" } else { '{0:N0} ms on average ({1:N0} to {2:N0}), {3} of {4} lost, varies by {5:N0} ms' -f $S.Avg, $S.Min, $S.Max, $S.Lost, $S.Sent, $S.Jitter } }
+    $Web = $I.Kind -eq 'Web' # (public servers did not answer pings: the time to open a web connection instead)
+    $Line = { param($S, [string]$Tries = 'pings') if ($S.Sent -eq $S.Lost) { "no answer to $($S.Sent) $Tries" } else { '{0:N0} ms on average ({1:N0} to {2:N0}), {3} of {4} lost, varies by {5:N0} ms' -f $S.Avg, $S.Min, $S.Max, $S.Lost, $S.Sent, $S.Jitter } }
+    $InternetLabel = if (-not $Web) { "Internet ($($I.Address))" } elseif ($I.Proxy) { "Internet, through the proxy ($($I.Address))" } else { "Internet ($($I.Address), web connection)" }
     $Fields = @(
         if ($R.Address) { @{ Label = "Router ($($R.Address))"; Value = (& $Line $R) } }
-        @{ Label = "Internet ($($I.Address))"; Value = (& $Line $I) }
-        @{ Label = 'Name lookups (DNS)'; Value = $(if ($D.Sent -eq $D.Lost) { "no answer to $($D.Sent) lookups" } else { '{0:N0} ms on average ({1:N0} to {2:N0}), {3} of {4} failed' -f $D.Avg, $D.Min, $D.Max, $D.Lost, $D.Sent }) }
+        @{ Label = $InternetLabel; Value = "$(& $Line $I $(if ($Web) { 'tries to connect' } else { 'pings' }))$(if ($Web) { '. Public servers do not answer pings on this network (common at work), so this is the time to open a web connection.' })" }
+        @{ Label = "Name lookups (DNS$(if ($D.Servers) { ", $($D.Servers)" }))"; Value = $(if ($D.Sent -eq $D.Lost) { "no answer to $($D.Sent) lookups" } else { '{0:N0} ms on average ({1:N0} to {2:N0}), {3} of {4} failed' -f $D.Avg, $D.Min, $D.Max, $D.Lost, $D.Sent }) }
     )
     $Loss = { param($S) if ($S.Sent) { $S.Lost / $S.Sent } else { 0 } }
     $RouterAnswers = $R.Address -and $R.Sent -gt $R.Lost
     $Found = @(
         if ($RouterAnswers -and ((& $Loss $R) -ge 0.05 -or $R.Avg -gt 20 -or $R.Jitter -gt 20)) { 'Wi-Fi or cable: the router answers slowly, unevenly or not every time. Move closer to the router or use a cable, restart the router, and on Wi-Fi try its 5 GHz network.' }
-        if ($I.Sent -eq $I.Lost) { 'The internet does not answer pings: the connection is down, or this network blocks pings.' }
+        if ($I.Sent -eq $I.Lost) {
+            if ($Web -and $I.Proxy) { "The proxy ($($I.Address)) does not accept connections, so web pages cannot load: it may be down. At work, tell IT." }
+            elseif ($Web) { 'Nothing on the internet answers, neither pings to public servers nor a web connection: the connection is down, or this network lets traffic out only through a proxy that is not set on this computer (at work, ask IT).' }
+            else { 'The internet does not answer pings: the connection is down, or this network blocks pings.' }
+        }
         elseif ((& $Loss $I) -ge 0.05 -or $I.Avg -gt 100 -or $I.Jitter -gt 30) { $(if ($RouterAnswers -and (& $Loss $R) -lt 0.05 -and $R.Avg -le 20) { 'The internet connection: the router answers well, but past it the connection is slow, uneven or loses data. Restart the modem and router; if it stays like this, contact the internet provider.' } else { 'The internet connection is slow, uneven or loses data too.' }) }
-        if ($D.Sent -gt $D.Lost -and $D.Avg -gt 300) { 'Looking up names (DNS) is slow, so every new site starts late: restart the router, or set a public DNS server in the adapter settings.' }
-        elseif ($D.Sent -and $D.Sent -eq $D.Lost) { 'Name lookups (DNS) do not get an answer: see the Internet steps above.' }
+        # (On a network with DNS servers of its own, outside ones are usually blocked: no advice to use one.)
+        if ($D.Sent -gt $D.Lost -and $D.Avg -gt 300) { $(if ($D.Internal) { "Looking up names (DNS) is slow, so every new site starts late: this network's own DNS servers ($($D.Servers)) answer slowly. On a VPN, try reconnecting it; at work, tell IT." } else { 'Looking up names (DNS) is slow, so every new site starts late: restart the router, or set a public DNS server in the adapter settings.' }) }
+        elseif ($D.Sent -and $D.Sent -eq $D.Lost) { $(if ($D.Internal) { "This network's own DNS servers ($($D.Servers)) do not answer: see the Internet steps above. On a VPN, reconnect it; at work, tell IT." } else { 'Name lookups (DNS) do not get an answer: see the Internet steps above.' }) }
     )
     if ($Found) { Set-ActionResult $State ("Connection test: " + ($Found -join ' ')) $Fields }
     else { Set-ActionResult $State 'Connection test: healthy. Quick and steady answers, nothing lost.' $Fields }
