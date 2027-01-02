@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.26'
+$ScriptVersion = '2027.01.01.27'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -224,15 +224,15 @@ function Get-AppIconImage {
 }
 
 # --- Glyphs beside words ---
-# Segoe MDL2 Assets draws a glyph in the middle of a box as tall as its size, but the words beside it sit lower in
-# theirs: in Segoe UI the middle of the capitals is about 0.9 px below the middle of a 14 px line, in Bahnschrift
-# 0.85 px above it, and a few glyphs are not in the middle of their box at all. So a margin picked by eye is right at
+# The icon font (Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10) draws a glyph in the middle of a box as tall
+# as its size, but the words beside it sit lower in theirs: in Segoe UI the middle of the capitals is about 0.9 px
+# below the middle of a 14 px line, and a few glyphs are not in the middle of their box at all. So a margin picked by eye is right at
 # one size and wrong at the next. Instead, once a glyph is laid out, it is moved (a render transform, so nothing
 # else moves) until the middle of its outline is level with the middle of the capitals of the words beside it (their
 # first line, when they wrap), rounded to whole screen pixels so it stays sharp. A glyph with no words beside it (in
 # a badge or an icon button) is centered by its outline instead. This works for every window: a class handler sees
 # each TextBlock as it is laid out, and it does it again when the glyph changes, is shown again or its row changes size.
-$GlyphFont = 'Segoe MDL2 Assets'
+$GlyphFont = 'Segoe Fluent Icons, Segoe MDL2 Assets'
 $GlyphOutlines = @{}
 $CapMiddles = @{}
 function Register-GlyphAlignment {
@@ -374,7 +374,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                    BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -386,17 +386,17 @@ function Request-Elevation([scriptblock]$Relaunch) {
       </Setter>
     </Style>
   </Window.Resources>
-  <Border Margin="18" CornerRadius="10" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
+  <Border Margin="18" CornerRadius="8" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
     <Border.Effect>
       <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
     </Border.Effect>
     <DockPanel>
       <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#ACCENT" VerticalAlignment="Top" Margin="0,2,16,0">
-        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="White"
+        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24" Foreground="White"
                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
       <StackPanel>
-        <TextBlock x:Name="PermTitle" FontFamily="Bahnschrift, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
+        <TextBlock x:Name="PermTitle" FontFamily="Segoe UI Variable Display, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
         <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
         <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
@@ -1795,8 +1795,9 @@ function Convert-ThemeXaml([xml]$Doc) {
 [xml]$SharedStylesXaml = @'
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <!-- Headings: Bahnschrift (Windows 10 1709 and later), else Segoe UI. Body text is Segoe UI Variable, else Segoe UI. -->
-  <FontFamily x:Key="HeadingFont">Bahnschrift, Segoe UI</FontFamily>
+  <!-- Headings: Segoe UI Variable Display (Windows 11), else Segoe UI. Body text is Segoe UI Variable Text, else Segoe UI.
+       Icons: Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets, which has the same glyphs at the same codes. -->
+  <FontFamily x:Key="HeadingFont">Segoe UI Variable Display, Segoe UI</FontFamily>
   <Style TargetType="Button">
     <Setter Property="Padding" Value="16,8"/>
     <Setter Property="Margin" Value="8,0,0,0"/>
@@ -1809,7 +1810,7 @@ function Convert-ThemeXaml([xml]$Doc) {
       <Setter.Value>
         <ControlTemplate TargetType="Button">
           <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                  BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
@@ -1832,9 +1833,9 @@ function Convert-ThemeXaml([xml]$Doc) {
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="1" CornerRadius="6" Padding="8,5">
+                  BorderThickness="1" CornerRadius="4" Padding="8,5">
             <DockPanel>
-              <TextBlock DockPanel.Dock="Left" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="#6B7280"
+              <TextBlock DockPanel.Dock="Left" Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="#6B7280"
                          VerticalAlignment="Center" Margin="0,0,7,0"/>
               <Grid>
                 <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Foreground="#8A9099" VerticalAlignment="Center"
@@ -1890,7 +1891,7 @@ function Convert-ThemeXaml([xml]$Doc) {
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ContextMenu">
-          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="4">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
             <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
           </Border>
         </ControlTemplate>
@@ -1954,7 +1955,7 @@ function Convert-ThemeXaml([xml]$Doc) {
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="CheckBox">
-          <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="10,8">
+          <Border x:Name="Row" Background="Transparent" CornerRadius="4" Padding="10,8">
             <DockPanel>
               <Grid DockPanel.Dock="Right" Width="40" Height="20" Margin="14,1,0,0" VerticalAlignment="Top">
                 <Border x:Name="Track" CornerRadius="10" Background="#FFFFFF" BorderBrush="#8A9099" BorderThickness="1"/>
@@ -1986,7 +1987,7 @@ function Convert-ThemeXaml([xml]$Doc) {
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="CheckBox">
-          <Border x:Name="Row" Background="Transparent" CornerRadius="8">
+          <Border x:Name="Row" Background="Transparent" CornerRadius="4">
             <Grid>
               <Rectangle x:Name="Bar" Width="3" RadiusX="1.5" RadiusY="1.5" Fill="{DynamicResource ThemeAccentFill}" HorizontalAlignment="Left" Margin="0,10" Visibility="Collapsed"/>
               <DockPanel Margin="12,9,10,9">
@@ -2027,7 +2028,7 @@ function Convert-ThemeXaml([xml]$Doc) {
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBoxItem">
-          <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Margin="0,1" Padding="{TemplateBinding Padding}">
+          <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Margin="0,1" Padding="{TemplateBinding Padding}">
             <ContentPresenter/>
           </Border>
           <ControlTemplate.Triggers>
@@ -2185,13 +2186,13 @@ function Show-Message {
         Title="Windows Fix-Up" Width="520" SizeToContent="Height" WindowStartupLocation="CenterScreen" ShowInTaskbar="False"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
-  <Border Margin="18" CornerRadius="10" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20,22,18">
+  <Border Margin="18" CornerRadius="8" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20,22,18">
     <Border.Effect>
       <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
     </Border.Effect>
     <DockPanel>
       <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="$($Kind.Fill)" VerticalAlignment="Top" Margin="0,2,16,0">
-        <TextBlock Text="$($Kind.Glyph)" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        <TextBlock Text="$($Kind.Glyph)" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="22" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Border>
       <DockPanel>
         <TextBlock x:Name="MsgTitle" DockPanel.Dock="Top" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
@@ -2830,7 +2831,7 @@ if (-not $Options) {
               </Border>
               <!-- Light, dark or the same as Windows (see "Light and dark theme") -->
               <Button x:Name="ThemeButton" Style="{StaticResource HeaderButton}" Margin="10,0,0,0" VerticalAlignment="Center">
-                <TextBlock x:Name="ThemeGlyph" FontFamily="Segoe MDL2 Assets" FontSize="13"/>
+                <TextBlock x:Name="ThemeGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"/>
               </Button>
             </StackPanel>
             <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="HeaderSubtitle" Text="Repairs the most common Windows problems in one go." Foreground="#DCEBFA" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
@@ -2854,10 +2855,10 @@ if (-not $Options) {
                link to choose another computer. Below: the warnings, a rule, then the description and the buttons. -->
           <DockPanel>
             <Border DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="11" Background="#E8F1FB" Margin="0,0,14,0" VerticalAlignment="Center">
-              <TextBlock x:Name="ComputerIcon" Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ComputerIcon" Text="&#xE7F4;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="22" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,3,0,0" VerticalAlignment="Top">
-              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Foreground="#0067C0" VerticalAlignment="Center" Margin="0,0,6,0"/>
+              <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8AB;" Foreground="#0067C0" VerticalAlignment="Center" Margin="0,0,6,0"/>
               <TextBlock VerticalAlignment="Center"><Hyperlink x:Name="TargetButton" Foreground="#0067C0"
                        ToolTip="Repair another computer on your network, over PowerShell remoting">Other computer...</Hyperlink></TextBlock>
             </StackPanel>
@@ -2866,25 +2867,25 @@ if (-not $Options) {
                 <TextBlock x:Name="SystemInfo" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 <Border x:Name="RemoteBadge" Visibility="Collapsed" Background="#E8F1FB" CornerRadius="10" Padding="9,2" Margin="10,1,0,0" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal">
-                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE968;" Foreground="#0067C0" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE968;" Foreground="#0067C0" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBlock Foreground="#0067C0" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Text="Over the network"/>
                   </StackPanel>
                 </Border>
               </StackPanel>
               <WrapPanel Margin="0,3,0,0">
                 <StackPanel Orientation="Horizontal" Margin="0,0,20,0" VerticalAlignment="Center">
-                  <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE770;" Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                  <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE770;" Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,7,0"/>
                   <TextBlock Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="OsText"/></TextBlock>
                 </StackPanel>
                 <StackPanel x:Name="DrivePanel" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
-                  <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEDA2;" Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                  <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xEDA2;" Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,7,0"/>
                   <TextBlock Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="DriveText"/></TextBlock>
                   <ProgressBar x:Name="DriveBar" Width="96" Height="6" Margin="10,1,0,0" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" VerticalAlignment="Center"/>
                 </StackPanel>
               </WrapPanel>
             </StackPanel>
           </DockPanel>
-          <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="6"
+          <Border x:Name="WarningsPanel" Background="#FEF3F2" BorderBrush="#FECDCA" BorderThickness="1" CornerRadius="4"
                   Padding="10,6" Margin="0,8,0,0" Visibility="Collapsed">
             <TextBlock x:Name="WarningsText" TextWrapping="Wrap" Foreground="#B42318"/>
           </Border>
@@ -2892,14 +2893,14 @@ if (-not $Options) {
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
               <Button x:Name="HistoryButton" Padding="12,5" MinWidth="0" Visibility="Collapsed"
-                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Previous runs" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="When Windows Fix-Up ran before on this computer, what it did and what it found"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Previous runs" VerticalAlignment="Center"/></StackPanel></Button>
               <Button x:Name="PickStepsButton" Padding="12,5" MinWidth="0"
-                      ToolTip="Run one step, or a few, instead of the whole repair"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE762;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Choose steps" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="Run one step, or a few, instead of the whole repair"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE762;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Choose steps" VerticalAlignment="Center"/></StackPanel></Button>
               <Button x:Name="DetailsButton" Padding="12,5" MinWidth="0"
-                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="System details" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more: anything that could be breaking Windows"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="System details" VerticalAlignment="Center"/></StackPanel></Button>
               <!-- Straight to System details' Check a connection tab, without reading the details (see Show-SystemDetails). -->
               <Button x:Name="ConnectionButton" Padding="12,5" MinWidth="0"
-                      ToolTip="Check whether this computer can reach a server, an address or a web address, and what blocks it. Opens right away: System details reads nothing until you pick Details or Timeline there."><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel></Button>
+                      ToolTip="Check whether this computer can reach a server, an address or a web address, and what blocks it. Opens right away: System details reads nothing until you pick Details or Timeline there."><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel></Button>
             </StackPanel>
             <TextBlock TextWrapping="Wrap" Foreground="#4B5563" VerticalAlignment="Center"><Run x:Name="AlwaysRunsText"/><LineBreak/><Hyperlink x:Name="DefaultStepsLink" Foreground="#0067C0">See everything it does by default, and why</Hyperlink></TextBlock>
           </DockPanel>
@@ -2928,7 +2929,7 @@ if (-not $Options) {
           <!-- A setting of the run, not an optional fix: on by default, and switching it off passes -SkipRestorePoint. -->
           <CheckBox x:Name="RestorePointCheck" Style="{StaticResource Toggle}" IsChecked="True" Margin="0,0,0,2" ToolTip="Switched off: -SkipRestorePoint">
             <DockPanel>
-              <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="9" Background="#E8F1FB" Margin="0,0,12,0" VerticalAlignment="Top"><TextBlock Text="&#xE777;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="9" Background="#E8F1FB" Margin="0,0,12,0" VerticalAlignment="Top"><TextBlock Text="&#xE777;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
               <StackPanel>
                 <TextBlock x:Name="RestorePointLabel" FontWeight="SemiBold"/>
                 <TextBlock x:Name="RestorePointDetail" Foreground="#4B5563" TextWrapping="Wrap"/>
@@ -2938,7 +2939,7 @@ if (-not $Options) {
           </CheckBox>
           <CheckBox x:Name="RestartCheck" Style="{StaticResource Toggle}">
             <DockPanel>
-              <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="9" Background="#E8F1FB" Margin="0,0,12,0" VerticalAlignment="Top"><TextBlock Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <Border DockPanel.Dock="Left" Width="34" Height="34" CornerRadius="9" Background="#E8F1FB" Margin="0,0,12,0" VerticalAlignment="Top"><TextBlock Text="&#xE7E8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="#0067C0" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
               <StackPanel>
                 <TextBlock Text="Restart automatically when finished" FontWeight="SemiBold"/>
                 <TextBlock x:Name="RestartDetail" Text="A 60-second countdown that you can cancel." Foreground="#4B5563" TextWrapping="Wrap"/>
@@ -2962,7 +2963,7 @@ if (-not $Options) {
         <DockPanel>
           <Border x:Name="StatusIconBg" DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="22" Background="#E8F1FB"
                   Margin="0,0,14,0" VerticalAlignment="Top">
-            <TextBlock x:Name="StatusIcon" Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="#0067C0"
+            <TextBlock x:Name="StatusIcon" Text="&#xE895;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20" Foreground="#0067C0"
                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
           <StackPanel>
@@ -3000,7 +3001,7 @@ if (-not $Options) {
             </ScrollViewer>
           </DockPanel>
         </Border>
-        <Border Grid.Column="1" Background="#16181D" CornerRadius="10" Padding="6">
+        <Border Grid.Column="1" Background="#16181D" CornerRadius="8" Padding="6">
           <TextBox x:Name="LogBox" TextOptions.TextFormattingMode="Display" IsReadOnly="True" Background="#16181D" Foreground="#D4D4D4" BorderThickness="0"
                    FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
@@ -3014,9 +3015,9 @@ if (-not $Options) {
     <!-- Footer -->
     <DockPanel Grid.Row="2" Margin="18,14,18,16" LastChildFill="False">
       <StackPanel x:Name="SetupButtons" DockPanel.Dock="Left" Orientation="Horizontal">
-        <Button x:Name="RecommendedButton" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE734;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Recommended" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="SelectAllButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B3;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Select all" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="ClearButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE894;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Clear" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="RecommendedButton" Margin="0" ToolTip="Switch on the commonly useful, low-risk options"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE734;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Recommended" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="SelectAllButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B3;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Select all" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="ClearButton"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE894;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Clear" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
       <Button x:Name="OpenLogButton" DockPanel.Dock="Left" Content="Open log file" Margin="0" Visibility="Collapsed"/>
       <Button x:Name="RunDetailsButton" DockPanel.Dock="Left" Content="System details" Visibility="Collapsed"/>
@@ -3026,7 +3027,7 @@ if (-not $Options) {
         <Button x:Name="CancelRestartButton" Content="Cancel restart" Visibility="Collapsed"/>
         <Button x:Name="CloseButton" Content="Close" Visibility="Collapsed"/>
         <Button x:Name="RestartNowButton" Content="Restart now" Style="{StaticResource Primary}" Visibility="Collapsed"/>
-        <Button x:Name="StartButton" Style="{StaticResource Primary}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,10,0" VerticalAlignment="Center"/><TextBlock x:Name="StartText" Text="Start Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="StartButton" Style="{StaticResource Primary}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,10,0" VerticalAlignment="Center"/><TextBlock x:Name="StartText" Text="Start Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
     </DockPanel>
   </Grid>
@@ -3391,7 +3392,7 @@ Update-RestorePointState
 # --- Option checkboxes ---
 $CheckBoxes = @()
 # Each group's heading: its icon, its name, and how many of its fixes are on (see Update-RestartState).
-$GroupIcons = @{ 'Cleanup and performance' = 0xEC4A; 'Updates' = 0xE895; 'Network' = 0xE968; 'Browsers' = 0xE774; 'Security' = 0xEA18
+$GroupIcons = @{ 'Cleanup and performance' = 0xEA99; 'Updates' = 0xE895; 'Network' = 0xE968; 'Browsers' = 0xE774; 'Security' = 0xEA18
     'Power' = 0xE945; 'Organization' = 0xE821; 'Advanced' = 0xE713; 'Other' = 0xE712 }
 $GroupCounts = @{}
 foreach ($Group in $GroupOrder) {
@@ -3410,7 +3411,7 @@ foreach ($Group in $GroupOrder) {
     $GroupCounts[$Group] = $Count
     $Glyph = New-Object System.Windows.Controls.TextBlock
     $Glyph.Text = [string][char]$(if ($GroupIcons[$Group]) { $GroupIcons[$Group] } else { 0xE712 })
-    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $Glyph.FontSize = 14
     $Glyph.Foreground = New-Brush '#0067C0'
     $Glyph.VerticalAlignment = 'Center'
@@ -3456,7 +3457,7 @@ foreach ($Group in $GroupOrder) {
             $CautionBlock.Margin = New-Object System.Windows.Thickness 0
             $CautionGlyph = New-Object System.Windows.Controls.TextBlock
             $CautionGlyph.Text = [string][char]0xE7BA
-            $CautionGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+            $CautionGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
             $CautionGlyph.FontSize = 12
             $CautionGlyph.Foreground = $CautionBlock.Foreground
             $CautionGlyph.VerticalAlignment = 'Top'
@@ -3614,7 +3615,7 @@ function Show-StepList {
         $Row = New-Object System.Windows.Controls.DockPanel
         $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
         $Icon = New-Object System.Windows.Controls.TextBlock
-        $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
+        $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe Fluent Icons, Segoe MDL2 Assets')
         $Icon.FontSize = 12
         $Icon.Width = 22
         $Icon.VerticalAlignment = 'Top'
@@ -9194,13 +9195,13 @@ function Show-DefaultSteps {
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="18,14">
       <StackPanel>
         <TextBlock Text="What it does by default" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold"/>
         <TextBlock x:Name="StepsIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
       </StackPanel>
     </Border>
-    <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
+    <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="4,6,0,6">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="StepsList" Margin="14,4,18,4"/>
       </ScrollViewer>
@@ -9514,7 +9515,7 @@ function Show-StepPicker {
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+    <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="18,14">
       <StackPanel>
         <DockPanel>
           <TextBox x:Name="PickSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find a step" Width="230"
@@ -9524,13 +9525,13 @@ function Show-StepPicker {
         <TextBlock x:Name="PickIntro" Foreground="#4B5563" Margin="0,4,0,0" TextWrapping="Wrap"/>
         <DockPanel Margin="0,12,0,0">
           <Button x:Name="PickSuggest" DockPanel.Dock="Left" Padding="12,5" MinWidth="0" VerticalAlignment="Top">
-            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock x:Name="PickSuggestText" Text="Suggest steps" VerticalAlignment="Center"/></StackPanel>
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock x:Name="PickSuggestText" Text="Suggest steps" VerticalAlignment="Center"/></StackPanel>
           </Button>
           <TextBlock x:Name="PickSuggestNote" Margin="14,0,0,0" TextWrapping="Wrap" Foreground="#4B5563" FontSize="12" VerticalAlignment="Center"/>
         </DockPanel>
       </StackPanel>
     </Border>
-    <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4,6,0,6">
+    <Border Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="4,6,0,6">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="PickList" Margin="8,4,14,4"/>
       </ScrollViewer>
@@ -9912,7 +9913,7 @@ function New-FindingRow([string]$Level, [string]$Text) {
     $Row = New-Object System.Windows.Controls.DockPanel
     $Row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
     $Icon = New-Object System.Windows.Controls.TextBlock
-    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe MDL2 Assets')
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe Fluent Icons, Segoe MDL2 Assets')
     $Icon.Text = $SummaryLook[$Level].Glyph
     $Icon.Foreground = New-Brush $SummaryLook[$Level].Color
     $Icon.Width = 22
@@ -9945,10 +9946,10 @@ function Show-RunHistory {
       <ColumnDefinition Width="270"/>
       <ColumnDefinition Width="*"/>
     </Grid.ColumnDefinitions>
-    <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="4">
+    <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="4">
       <ListBox x:Name="RunList" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
     </Border>
-    <Border Grid.Column="1" Margin="12,0,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14,6,14">
+    <Border Grid.Column="1" Margin="12,0,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="18,14,6,14">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,12,0">
           <TextBlock x:Name="RunTitle" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -10068,7 +10069,7 @@ function Show-SystemDetails([string]$View = 'Details') {
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Pill" Background="Transparent" CornerRadius="6" Padding="12,4,12,5" MinWidth="96">
+            <Border x:Name="Pill" Background="Transparent" CornerRadius="4" Padding="12,4,12,5" MinWidth="96">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -10087,30 +10088,30 @@ function Show-SystemDetails([string]$View = 'Details') {
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border x:Name="DetailsTop" Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="18,14">
+    <Border x:Name="DetailsTop" Grid.Row="0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="18,14">
       <StackPanel>
         <DockPanel>
           <TextBox x:Name="DetailsSearch" DockPanel.Dock="Right" Style="{StaticResource SearchBox}" Tag="Find in details" Width="240"
                    VerticalAlignment="Center" ToolTip="Shows only the rows that mention what you type: a name, a value or a section (Esc clears)"/>
           <!-- Folds the tiles away, or shows them again (kept in glance-folded.txt, see Switch-DetailFold). -->
           <StackPanel x:Name="GlanceFold" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
-            <TextBlock x:Name="GlanceFoldGlyph" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <TextBlock x:Name="GlanceFoldGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="#0067C0" VerticalAlignment="Center" Margin="0,0,5,0"/>
             <TextBlock FontSize="12" VerticalAlignment="Center"><Hyperlink x:Name="GlanceFoldLink" Foreground="#0067C0"><Run x:Name="GlanceFoldText"/></Hyperlink></TextBlock>
           </StackPanel>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <TextBlock Text="System details" FontFamily="{StaticResource HeadingFont}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
             <!-- Details (by section), Timeline (the last 14 days, by day) or Check a connection: see Show-DetailView. -->
-            <Border Margin="18,0,0,0" Background="#F1F2F4" CornerRadius="8" Padding="3" VerticalAlignment="Center">
+            <Border Margin="18,0,0,0" Background="#F1F2F4" CornerRadius="7" Padding="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
                 <RadioButton x:Name="ViewDetails" GroupName="DetailView" IsChecked="True" Style="{StaticResource ViewTab}" ToolTip="Everything about the computer, by section">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Details" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="ViewTimeline" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="What happened in the last 14 days, day by day: updates, programs, devices, problems, restarts, sign-ins and locks, the network, and checks and repairs">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Timeline" VerticalAlignment="Center"/>
                   </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="ViewConnection" GroupName="DetailView" Style="{StaticResource ViewTab}" ToolTip="Check whether this computer can reach a server, an address or a web address, and what blocks it: ready right away, while the details load">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel>
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE703;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="Check a connection" VerticalAlignment="Center"/></StackPanel>
                 </RadioButton>
               </StackPanel>
             </Border>
@@ -10131,7 +10132,7 @@ function Show-SystemDetails([string]$View = 'Details') {
             <StackPanel x:Name="AttentionHeader" Orientation="Horizontal" HorizontalAlignment="Left" Background="Transparent" Cursor="Hand" Focusable="True">
               <TextBlock Text="Worth a look" FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
               <TextBlock x:Name="AttentionCount" Foreground="#6B7280" FontSize="12" Margin="10,1,0,0" VerticalAlignment="Center"/>
-              <TextBlock x:Name="AttentionChevron" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#6B7280" Margin="8,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="AttentionChevron" Text="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="#6B7280" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
           </DockPanel>
           <!-- Its own scroll area on a short window, so the sections below keep most of the room (Update-DetailTopFit). -->
@@ -10147,7 +10148,7 @@ function Show-SystemDetails([string]$View = 'Details') {
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
       <!-- The sections, on the left: a click scrolls to one; the one being read is highlighted. -->
-      <Border x:Name="SectionNav" Grid.Column="0" Width="210" Margin="0,0,12,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="6,10,6,10" Visibility="Collapsed">
+      <Border x:Name="SectionNav" Grid.Column="0" Width="210" Margin="0,0,12,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="6,10,6,10" Visibility="Collapsed">
         <DockPanel>
           <TextBlock DockPanel.Dock="Top" Text="Sections" Foreground="#6B7280" FontSize="12" Margin="10,0,0,6"/>
           <ScrollViewer x:Name="SectionScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -10164,7 +10165,7 @@ function Show-SystemDetails([string]$View = 'Details') {
     </Grid>
     <!-- The timeline, in place of the sections (see Update-Timeline): a bar for each of the 14 days, the kinds of events
          to show, and the events by day on a line, newest first. -->
-    <Border x:Name="TimelinePanel" Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
+    <Border x:Name="TimelinePanel" Grid.Row="1" Margin="0,12,0,0" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Visibility="Collapsed">
       <DockPanel>
         <StackPanel DockPanel.Dock="Top" Margin="20,14,20,0">
           <DockPanel>
@@ -10192,11 +10193,11 @@ function Show-SystemDetails([string]$View = 'Details') {
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
       <StackPanel x:Name="DetailsButtons" Grid.Column="1" Orientation="Horizontal">
         <Button x:Name="DetailsConnect"
-                ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsCopy" IsEnabled="False" ToolTip="Copy the report, for an email or a message, or for an AI chat to ask what is wrong"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy" VerticalAlignment="Center"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="8,0,0,0" VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
-        <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
+                ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsCopy" IsEnabled="False" ToolTip="Copy the report, for an email or a message, or for an AI chat to ask what is wrong"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8C8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Copy" VerticalAlignment="Center"/><TextBlock Text="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Margin="8,0,0,0" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsSave" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Save report..." VerticalAlignment="Center"/></StackPanel></Button>
+        <Button x:Name="DetailsClose" IsCancel="True"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
     </Grid>
   </Grid>
@@ -10430,7 +10431,7 @@ function Show-AiCopyDialog {
         Title="Windows Fix-Up - Copy for AI" Width="820" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
-  <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="20,16,20,16">
+  <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="20,16,20,16">
     <StackPanel>
       <TextBlock Text="Copy for an AI assistant" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold"/>
       <TextBlock Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"
@@ -10497,7 +10498,7 @@ function Read-RemoteTarget($Owner, $Target, $Failure, [switch]$Local, [string]$H
         Title="Windows Fix-Up - Other computer" Width="720" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner" Background="#F1F4F8"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
-  <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="10" Padding="20,16,20,16">
+  <Border Margin="16" Background="#FFFFFF" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="8" Padding="20,16,20,16">
     <StackPanel>
       <TextBlock x:Name="ConnectHeading" FontFamily="{StaticResource HeadingFont}" FontSize="17" FontWeight="SemiBold"/>
       <TextBlock x:Name="ConnectIntro" Foreground="#4B5563" TextWrapping="Wrap" Margin="0,4,0,0"/>
@@ -10513,10 +10514,10 @@ function Read-RemoteTarget($Owner, $Target, $Failure, [switch]$Local, [string]$H
         <PasswordBox x:Name="ConnectPassword" Padding="6,4" Background="#FFFFFF" BorderBrush="#C9CED6" Foreground="#1F2328" CaretBrush="#1F2328"/>
       </StackPanel>
       <!-- What went wrong: a red title, then plain text on a quiet background, each command in a box of its own to copy. -->
-      <Border x:Name="ConnectProblem" Visibility="Collapsed" Background="#F1F2F4" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0">
+      <Border x:Name="ConnectProblem" Visibility="Collapsed" Background="#F1F2F4" BorderBrush="#E1E5EB" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,14,0,0">
         <StackPanel>
           <DockPanel>
-            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#B42318" Margin="0,0,8,0"/>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="#B42318" Margin="0,0,8,0"/>
             <TextBlock x:Name="ConnectProblemTitle" FontWeight="SemiBold" Foreground="#B42318" TextWrapping="Wrap"/>
           </DockPanel>
           <StackPanel x:Name="ConnectProblemBody"/>
@@ -11146,7 +11147,7 @@ function New-GlyphShape([int]$Code, [string]$Color, [double]$Size = 11, [double]
     $Key = "$Code/$Size/$Box"
     if (-not $GlyphShapes.ContainsKey($Key)) {
         $Text = New-Object System.Windows.Media.FormattedText ([string][char]$Code, [Globalization.CultureInfo]::InvariantCulture, [System.Windows.FlowDirection]::LeftToRight,
-            (New-Object System.Windows.Media.Typeface 'Segoe MDL2 Assets'), $Size, [System.Windows.Media.Brushes]::Black, 1.0)
+            (New-Object System.Windows.Media.Typeface 'Segoe Fluent Icons, Segoe MDL2 Assets'), $Size, [System.Windows.Media.Brushes]::Black, 1.0)
         $Shape = $Text.BuildGeometry((New-Object System.Windows.Point 0, 0))
         $Bounds = $Shape.Bounds
         if ($Bounds.IsEmpty) { $GlyphShapes[$Key] = $null } else {
@@ -11168,7 +11169,7 @@ function New-DetailIcon([string]$Level) {
     $Look = $DetailLook[$Level]
     $I = New-Object System.Windows.Controls.TextBlock
     $I.Text = [string]$Look.Glyph
-    $I.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $I.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $I.FontSize = 13
     $I.Foreground = New-Brush $Look.Color
     $I.VerticalAlignment = 'Top'
@@ -11176,7 +11177,7 @@ function New-DetailIcon([string]$Level) {
     return $I
 }
 
-# Each section's icon (Segoe MDL2 Assets), in its heading and in the list on the left.
+# Each section's icon (from the icon font), in its heading and in the list on the left.
 $SectionGlyphs = @{
     'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor' = 0xE950; 'Memory' = 0xE964
     'Graphics and displays' = 0xE7F4
@@ -11188,7 +11189,7 @@ $SectionGlyphs = @{
 function New-SectionIcon([string]$Name, [double]$Size) {
     $I = New-Object System.Windows.Controls.TextBlock
     $I.Text = [string][char]$(if ($SectionGlyphs[$Name]) { $SectionGlyphs[$Name] } else { 0xE946 })
-    $I.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $I.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $I.FontSize = $Size
     $I.Foreground = New-Brush '#0067C0'
     $I.VerticalAlignment = 'Top'
@@ -11236,7 +11237,7 @@ function New-GlanceTile([string]$Key, [int]$Glyph, [string]$Title, [switch]$Bar,
     $Head.Orientation = 'Horizontal'
     $Icon = New-Object System.Windows.Controls.TextBlock
     $Icon.Text = [string][char]$Glyph
-    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $Icon.FontSize = 12
     $Icon.VerticalAlignment = 'Center'
     $Icon.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0
@@ -11675,7 +11676,7 @@ function Get-DetailSection([string]$Name) {
     $Card.Background = New-Brush '#FFFFFF'
     $Card.BorderBrush = New-Brush '#E1E5EB'
     $Card.BorderThickness = New-Object System.Windows.Thickness 1
-    $Card.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $Card.CornerRadius = New-Object System.Windows.CornerRadius 8
     $Card.Padding = New-Object System.Windows.Thickness 18, 12, 18, 12
     $Card.Margin = New-Object System.Windows.Thickness 0, 0, 0, 10
     $Stack = New-Object System.Windows.Controls.StackPanel
@@ -11702,7 +11703,7 @@ function Get-DetailSection([string]$Name) {
 function Add-SectionLink([string]$Name, $Card) {
     $Link = New-Object System.Windows.Controls.Border
     $Link.Background = [System.Windows.Media.Brushes]::Transparent
-    $Link.CornerRadius = New-Object System.Windows.CornerRadius 6
+    $Link.CornerRadius = New-Object System.Windows.CornerRadius 4
     $Link.Padding = New-Object System.Windows.Thickness 10, 5, 8, 6
     $Link.Margin = New-Object System.Windows.Thickness 0, 0, 0, 1
     $Link.Cursor = [System.Windows.Input.Cursors]::Hand
@@ -12745,14 +12746,14 @@ function Format-EndpointMs($Ms) { if ($null -eq $Ms) { return '' }; if ([double]
 # A text box with an icon and a grey hint while it is empty, in a rounded frame that turns blue while typing in it.
 function New-EndpointInput([int]$Glyph, [string]$Hint) {
     $Frame = New-Object System.Windows.Controls.Border
-    $Frame.CornerRadius = New-Object System.Windows.CornerRadius 6
+    $Frame.CornerRadius = New-Object System.Windows.CornerRadius 4
     $Frame.BorderThickness = New-Object System.Windows.Thickness 1
     $Frame.BorderBrush = New-Brush '#C9CED6'
     $Frame.Background = New-Brush '#FFFFFF'
     $Frame.Padding = New-Object System.Windows.Thickness 10, 7, 6, 7
     $Dock = New-Object System.Windows.Controls.DockPanel
     $Icon = New-DetailText ([string][char]$Glyph) '#6B7280' 'Normal' 13
-    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $Icon.VerticalAlignment = 'Center'
     $Icon.Margin = New-Object System.Windows.Thickness 0, 0, 9, 0
     [System.Windows.Controls.DockPanel]::SetDock($Icon, 'Left')
@@ -12787,7 +12788,7 @@ function New-EndpointInput([int]$Glyph, [string]$Hint) {
 # text box to type in (focused when the tab opens).
 function New-EndpointPanel($Item, $Row) {
     $Card = New-Object System.Windows.Controls.Border
-    $Card.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $Card.CornerRadius = New-Object System.Windows.CornerRadius 8
     $Card.BorderThickness = New-Object System.Windows.Thickness 1
     $Card.BorderBrush = New-Brush '#E1E5EB'
     $Card.Background = New-Brush '#FFFFFF'
@@ -12819,7 +12820,7 @@ function New-EndpointPanel($Item, $Row) {
     $FromRow = New-Object System.Windows.Controls.StackPanel
     $FromRow.Orientation = 'Horizontal'
     $FromGlyph = New-DetailText ([string][char]0xE968) '#0067C0' 'Normal' 12
-    $FromGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $FromGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $FromGlyph.VerticalAlignment = 'Center'
     $FromGlyph.Margin = New-Object System.Windows.Thickness 0, 0, 6, 0
     $FromText = New-DetailText '' '#0067C0' 'SemiBold' 12
@@ -12850,7 +12851,7 @@ function New-EndpointPanel($Item, $Row) {
     $Pick = New-Object System.Windows.Controls.Button
     $Pick.Style = $Window.FindResource('CopyIcon')
     $PickGlyph = New-DetailText ([string][char]0xE70D) '#4B5563' 'Normal' 11
-    $PickGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $PickGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $Pick.Content = $PickGlyph
     $Pick.ToolTip = 'Pick a port'
     $Pick.Margin = New-Object System.Windows.Thickness 4, -3, 0, -3
@@ -12875,7 +12876,7 @@ function New-EndpointPanel($Item, $Row) {
     $GoContent.Orientation = 'Horizontal'
     $GoGlyph = New-Object System.Windows.Controls.TextBlock
     $GoGlyph.Text = [string][char]0xE768 # Play
-    $GoGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $GoGlyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $GoGlyph.FontSize = 11
     $GoGlyph.VerticalAlignment = 'Center'
     $GoGlyph.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
@@ -13031,7 +13032,7 @@ function New-EndpointStep($S, [switch]$Running) {
     } else {
         $Badge.Background = New-Brush $Look.Edge
         $Glyph = New-DetailText ([string][char]$Look.Glyph) $Look.Color 'Bold' 11
-        $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+        $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
         $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
         $Badge.Child = $Glyph
     }
@@ -13111,7 +13112,7 @@ function New-EndpointBanner($V, [string]$Checked) {
     $Look = $EndpointLook["$($V.State)"]
     if (-not $Look) { $Look = $EndpointLook.Info }
     $Banner = New-Object System.Windows.Controls.Border
-    $Banner.CornerRadius = New-Object System.Windows.CornerRadius 10
+    $Banner.CornerRadius = New-Object System.Windows.CornerRadius 8
     $Banner.Background = New-Brush $Look.Tint
     $Banner.BorderBrush = New-Brush $Look.Edge
     $Banner.BorderThickness = New-Object System.Windows.Thickness 1
@@ -13128,7 +13129,7 @@ function New-EndpointBanner($V, [string]$Checked) {
     $Badge.VerticalAlignment = 'Top'
     $Badge.Margin = New-Object System.Windows.Thickness 0, 0, 14, 0
     $Glyph = New-DetailText ([string][char]$Look.Glyph) $Look.Color 'Bold' 18
-    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
     $Badge.Child = $Glyph
     [void]$Grid.Children.Add($Badge)
@@ -13681,7 +13682,7 @@ function Show-WingetResult($State, $Result) {
     $All.Content.Orientation = 'Horizontal'
     $Glyph = New-Object System.Windows.Controls.TextBlock
     $Glyph.Text = [string][char]0xE8C8 # Copy
-    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+    $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
     $Glyph.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
     $Glyph.VerticalAlignment = 'Center'
     $Label = New-Object System.Windows.Controls.TextBlock
@@ -13850,7 +13851,7 @@ function Get-FieldCopyButton($State) {
     $Icon = [System.Windows.Controls.Button]::new()
     $Icon.Style = $Window.FindResource('CopyIcon')
     $Glyph = [System.Windows.Controls.TextBlock]::new()
-    if (-not $script:IconFont) { $script:IconFont = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets') }
+    if (-not $script:IconFont) { $script:IconFont = [System.Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets') }
     $Glyph.FontFamily = $script:IconFont
     $Glyph.FontSize = 12
     $Glyph.Text = [string][char]0xE8C8 # Copy
@@ -14202,7 +14203,7 @@ function Show-RowToolButton($Row, [bool]$Show) {
         $Button.ToolTip = $Tool.Label
         $Button.Tag = $Tool
         $Glyph = New-DetailText ([string][char]0xE8A7) '#0067C0' 'Normal' 12
-        $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe MDL2 Assets'
+        $Glyph.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
         $Glyph.HorizontalAlignment = 'Center'; $Glyph.VerticalAlignment = 'Center'
         $Button.Child = $Glyph
         $Button.Add_MouseEnter({ $this.Background = New-Brush '#E8F1FB' })
@@ -14425,7 +14426,7 @@ function Update-Timeline {
         $Events = @(if ($ByDay.ContainsKey($Key)) { $ByDay[$Key].ToArray() })
         [void]$D.TimelineStrip.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
         $Cell = New-Object System.Windows.Controls.Border
-        $Cell.CornerRadius = New-Object System.Windows.CornerRadius 6
+        $Cell.CornerRadius = New-Object System.Windows.CornerRadius 4
         $Cell.Margin = New-Object System.Windows.Thickness 2, 0, 2, 0
         $Cell.Padding = New-Object System.Windows.Thickness 0, 4, 0, 2
         $Cell.Cursor = [System.Windows.Input.Cursors]::Hand
@@ -14615,7 +14616,7 @@ function Add-TimelineDays {
             $Last = -not ($Joined -and $j -lt $Items.Count - 1 -and $Minute[$j + 1] -eq $Minute[$j])
             $Joined = $Joined -and -not ($First -and $Last)
             $Entry = New-Object System.Windows.Controls.Border
-            $Entry.CornerRadius = New-Object System.Windows.CornerRadius 6
+            $Entry.CornerRadius = New-Object System.Windows.CornerRadius 4
             $Entry.Background = [System.Windows.Media.Brushes]::Transparent
             $Grid = New-Object System.Windows.Controls.Grid
             foreach ($W in 78, 40) { $Col = New-Object System.Windows.Controls.ColumnDefinition; $Col.Width = New-Object System.Windows.GridLength $W; [void]$Grid.ColumnDefinitions.Add($Col) }
