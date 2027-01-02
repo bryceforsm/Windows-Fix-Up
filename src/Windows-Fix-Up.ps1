@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.9'
+$ScriptVersion = '2027.01.02.10'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -12151,7 +12151,7 @@ function Start-DetailCollection {
     $script:Det.DetailsStatus.Text = 'Collecting... This takes a few seconds, up to half a minute on a slower computer.'
     $script:Det.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
     # Live updates and the buttons in the rows (switch port, program updates, connection test) work on this computer only.
-    $script:Det.DetailsLive.Visibility = 'Collapsed'
+    $script:Det.DetailsLive.Visibility = 'Collapsed'; $script:Det.LiveShown = $false
     $Names = [string[]](Get-DetailCheckOrder)
     $script:Det.Order = @{}
     for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $script:Det.Order.ContainsKey($Names[$i])) { $script:Det.Order[$Names[$i]] = $i } }
@@ -12311,7 +12311,7 @@ function Receive-DetailItem {
             $script:Det.DetailsStatus.Text = "Collected $((Get-Date).ToString('t')) on $($script:Det.Computer). $Tally"
             foreach ($B in 'DetailsRefresh', 'DetailsCopy', 'DetailsSave') { $script:Det[$B].IsEnabled = $true }
             if (-not $script:Det.Target) {
-                $script:Det.DetailsLive.Visibility = 'Visible'
+                $script:Det.LiveShown = $true; Update-LiveSwitch
                 Start-DetailLive
             }
         }
@@ -12603,7 +12603,7 @@ function Initialize-GlanceTiles {
     if ('FixUpGui.GpuMeter' -as [type]) { [FixUpGui.GpuMeter]::ResetHottest() }
     $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
-    $script:Det.GlanceTimer.Add_Tick({ if (-not $script:Det.SizeMoveOn) { Register-SizeMove }; if ($script:Det.Window.IsVisible -and ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count)) { Update-GlanceLive } })
+    $script:Det.GlanceTimer.Add_Tick({ if (-not $script:Det.SizeMoveOn) { Register-SizeMove }; if ($script:Det.Window.IsVisible -and $script:Det.View -ne 'Connection' -and ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count)) { Update-GlanceLive } })
     Update-GlanceLive
     $script:Det.GlanceTimer.Start()
 }
@@ -16339,9 +16339,18 @@ function Update-GlanceCompact {
     }
 }
 
+# Live updates: once the details are read (this computer's only), and not on Check a connection, where nothing it
+# updates is shown (hidden there, not collapsed: the line keeps its height).
+function Update-LiveSwitch {
+    $D = $script:Det
+    $D.DetailsLive.Visibility = if (-not $D.LiveShown) { 'Collapsed' } elseif ($D.View -eq 'Connection') { 'Hidden' } else { 'Visible' }
+}
 function Update-GlanceFold {
     $Folded = [bool]$script:Det.GlanceFolded
-    $script:Det.GlanceTiles.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
+    # On Check a connection the tiles, and Hide tiles, are away (hidden, not collapsed: the heading keeps its layout).
+    $Away = $script:Det.View -eq 'Connection'
+    $script:Det.GlanceTiles.Visibility = if ($Folded -or $Away) { 'Collapsed' } else { 'Visible' }
+    $script:Det.GlanceFold.Visibility = if ($Away) { 'Hidden' } else { 'Visible' }
     $script:Det.GlanceFoldGlyph.Text = if ($Folded) { [string][char]0xE70D } else { [string][char]0xE70E } # down, up
     $script:Det.GlanceFoldText.Text = if ($Folded) { 'Show tiles' } else { 'Hide tiles' }
     $script:Det.GlanceFold.ToolTip = if ($Folded) { 'Show the processor, graphics card, memory, drive activity, network, drive, restart, security and updates tiles' } else { 'Hide the processor, graphics card, memory, drive activity, network, drive, restart, security and updates tiles' }
@@ -16440,6 +16449,8 @@ function Show-DetailView([string]$View) {
     # (Nothing to find in it. Hidden, not collapsed: the heading keeps its height and Hide tiles its place.)
     $D.DetailsSearch.Visibility = if ($Connection) { 'Hidden' } else { 'Visible' }
     $D.DetailsSearch.Tag = if ($Timeline) { 'Find in timeline' } else { 'Find in details' }
+    if (-not $D.Waiting) { Update-GlanceFold; Update-AttentionList } # (the tiles and Worth a look: not on Check a connection)
+    Update-LiveSwitch
     if ($Timeline) { Update-Timeline -IfChanged } elseif (-not $Connection) { Update-DetailFilter }
     $D.Window.UpdateLayout()
     if ($Connection) { $Box = $D.ConnectionHost.Children[0].Tag; if ($Box) { [void]$Box.Focus() } }
@@ -16842,7 +16853,8 @@ function Update-AttentionList {
     $script:Det.AttentionList.Visibility = if ($Folded) { 'Collapsed' } else { 'Visible' }
     $script:Det.AttentionChevron.Text = if ($Folded) { [string][char]0xE76C } else { [string][char]0xE70D } # right, down
     $script:Det.AttentionHeader.ToolTip = "$(if ($Folded) { 'Show the list' } else { 'Hide the list' })`nF8 goes to the next problem or warning below, Shift+F8 to the one above."
-    $script:Det.AttentionPanel.Visibility = if ($Lines.Count) { 'Visible' } else { 'Collapsed' }
+    # (Not on Check a connection: it is about the computer, and the check needs the room.)
+    $script:Det.AttentionPanel.Visibility = if ($Lines.Count -and $script:Det.View -ne 'Connection') { 'Visible' } else { 'Collapsed' }
 }
 
 # "Find in details": shows the rows whose section, name, value, fields or explanation contain every word typed, and

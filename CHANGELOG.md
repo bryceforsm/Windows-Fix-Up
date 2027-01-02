@@ -20,6 +20,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Check a connection has the room.** The tiles, Worth a look and the Live updates switch, which are about the computer, are left out on the Check a connection tab, so the check starts right under the heading; they are back on Details and Timeline.
 - **Resizing System details is smooth.** While you drag an edge or a corner, the rows keep their width and the window follows the mouse; they take the new width when the mouse rests and when you let go. Each step of a drag took almost half a second on a full computer.
 - **Check a connection says more.** The name lookup shows the IPv4 and IPv6 addresses apart, where the answer came from (the hosts file, this computer's cache or a DNS server), how long it is kept (TTL), the full name a short name was looked up as, the server's own name, which adapter each DNS server belongs to, and any VPN or policy rule that sends the name to particular DNS servers. The secure connection shows its key exchange (X25519, P-256, or a post-quantum hybrid such as X25519MLKEM768) and the certificate's key, and the web request its HTTP version.
 - **Moving around System details is instant.** Hiding or showing the tiles and Worth a look took most of a second; now it is immediate. The Timeline tab is drawn ahead, while the window has nothing else to do, so it opens at once, and going back to the details no longer lays them all out again.
