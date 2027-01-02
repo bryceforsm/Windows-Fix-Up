@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.1'
+$ScriptVersion = '2027.01.02.2'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -16605,17 +16605,24 @@ function Get-DetailAiBody([switch]$Hide, [switch]$Short, [int]$Limit = 9000) {
         foreach ($I in $Fine) { $Lines.Add("  [+] $($I.Name): $($I.Value)") }
     }
     $Events = @(if ($script:Det.Timeline) { @($script:Det.Timeline.Events) | Where-Object { $_ -and -not ($_.Kind -eq 'Session' -and $_.Level -notin 'Problem', 'Warning') } })
+    $Changes = 'Update', 'Program', 'Driver', 'Setting', 'Change', 'Security'
     if ($Short) { $Events = @($Events | Where-Object { $_.Level -in 'Problem', 'Warning' -or $_.Kind -in 'Update', 'Program', 'Driver', 'Setting', 'Change' }) }
+    # (in full: problems and changes for all 14 days, the everyday rest, starts, sleep, network, only for the last 7, and
+    # an entry's list of what it was about only for problems and the last 3 days: older lists say little for their size)
+    else { $Week = (Get-Date).AddDays(-7); $Events = @($Events | Where-Object { $_.Level -in 'Problem', 'Warning' -or $_.Kind -in $Changes -or [datetime]$_.When -ge $Week }) }
+    $Lists = (Get-Date).AddDays(-3)
     if ($Events) {
         $Lines.Add('')
-        $Lines.Add($(if ($Short) { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems and changes only)' } else { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems, updates, programs, drivers, settings, starts and sleep, network; sign-ins and locks left out)' }))
-        $TimelineAt = $Lines.Count
+        $Lines.Add($(if ($Short) { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems and changes only)' } else { 'TIMELINE, LAST 14 DAYS, NEWEST FIRST (problems, updates, programs, drivers, settings and security for 14 days; starts, sleep and network for the last 7; sign-ins and locks left out)' }))
+        $TimelineAt = $Lines.Count; $Explained = New-Object 'System.Collections.Generic.HashSet[string]'
         foreach ($E in $Events) {
             $Mark = switch ("$($E.Level)") { 'Problem' { '[x]' } 'Warning' { '[!]' } default { '   ' } }
             $When = ([datetime]$E.When).ToString($(if ($E.DayOnly) { 'yyyy-MM-dd' } else { 'yyyy-MM-dd HH:mm' }))
-            $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail) { " ($($E.Detail))" })")
+            # (an explanation the same as a newer entry's once, there: network warnings repeat theirs every day)
+            $Said = $E.Detail -and $Explained.Contains("$($E.Detail)"); if ($E.Detail) { [void]$Explained.Add("$($E.Detail)") }
+            $Lines.Add("  $($When.PadRight(16)) $Mark $($E.What)$(if ($E.Detail -and -not $Said) { " ($($E.Detail))" } elseif ($Said) { ' (as above)' })")
             $All = Format-EventTimes $E; if ($All) { $Lines.Add("  $(''.PadRight(16))   $All") }
-            if (-not $Short) { foreach ($Part in @($E.Items | Where-Object { $_ })) { $Lines.Add("  $(''.PadRight(16))   - $Part") } }
+            if (-not $Short -and ($E.Level -in 'Problem', 'Warning' -or [datetime]$E.When -ge $Lists)) { foreach ($Part in @($E.Items | Where-Object { $_ })) { $Lines.Add("  $(''.PadRight(16))   - $Part") } }
         }
         $TimelineEnd = $Lines.Count
     }
