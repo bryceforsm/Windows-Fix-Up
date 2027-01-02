@@ -65,7 +65,7 @@ Nine tiles at the top sum the computer up: processor, graphics card (how busy it
   <img src="docs/screenshots/system-details.png" alt="The System details window: nine tiles in two rows at the top (processor, graphics card, memory, drive C: activity in IOPS and network traffic in and out, the live ones with small graphs; then free space on drive C:, time since restart, security and updates), a Worth a look list of warnings, the list of sections on the left with icons and warning counts, and the Computer and Windows section with copyable details such as the computer name, serial number and Windows version" width="760">
 </p>
 
-Long lists are tables: installed programs, startup programs, browser extensions, failed sign-ins, user profiles and the connections open now (which update live and keep their sort and filter). Click a column's heading to sort by it (again for the other way), type in the box above a longer one to filter it, and click a count in its summary, such as **3 new in the last 30 days** or **1 not from the store**, to show only those. Double-click an installed program or a profile to open its folder.
+Long lists are tables: installed programs, startup programs, browser extensions, failed sign-ins, user profiles, the programs running now with what each uses, and the connections open now (these two update live and keep their sort and filter). Click a column's heading to sort by it (again for the other way), type in the box above a longer one to filter it, and click a count in its summary, such as **3 new in the last 30 days** or **1 not from the store**, to show only those. Double-click an installed program or a profile to open its folder.
 
 What it looks at:
 

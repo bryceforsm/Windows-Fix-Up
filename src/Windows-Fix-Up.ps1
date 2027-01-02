@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.32'
+$ScriptVersion = '2027.01.01.33'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4120,9 +4120,10 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # default), Date (yyyy-MM-dd, or yyyy-MM-dd HH:mm), Size (bytes), Number or Version; Width (pixels) or Star (a share
 # of the rest, with Min its least width); Down = the first click sorts biggest or newest first; Tip }); Rows = @(@{ <Key> = value; _Tip = shown on
 # hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip }, or several;
-# _Dim = $true for one that is off; _Key = what makes it the same row in a live update, when not all its values }); Sort =
+# _Dim = $true for one that is off; _Key = what makes it the same row in a live update, when not all its values; _Text =
+# @{ <Key> = the words a cell shows instead of its value, which it still sorts by ("3.2%") } }); Sort =
 # @{ Key; Down } to start with; New = a Date column's key: its last 30 days are marked New; Filter = $true for a filter
-# however few rows (else from 9); a Number column's Plain = $true for no thousands separator (ports) }. The fields still go with it, for Find, Copy and the report.
+# however few rows (else from 9); a Number column's Plain = $true for no thousands separator (ports); SizeTip = the tip of a Size column's total }. The fields still go with it, for Find, Copy and the report.
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '', $Grid = $null) {
     $Queue.Enqueue(@{ Kind = 'Item'; Section = $(if ($Section) { $Section } else { $script:Section }); After = $After; Before = $Before; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action; Grid = $Grid })
 }
@@ -6778,6 +6779,7 @@ Invoke-Check 'Busiest programs' {
                 $Value = 0.0; if ($Gpu.ProcessBusy.TryGetValue([int]$Id, [ref]$Value)) { $G.Busy = [Math]::Min(100.0, $G.Busy + $Value) }
                 $Value = 0.0; if ($Gpu.ProcessMemory.TryGetValue([int]$Id, [ref]$Value)) { $G.Memory += $Value }
             }
+            $GpuBy = $ByName # (for the table of every program)
             $Top = @($ByName.Values | Where-Object { $_.Busy -ge 0.5 -or $_.Memory -ge 100MB } | Sort-Object { $_.Busy }, { $_.Memory } -Descending | Select-Object -First 5)
             $GpuScale = 10.0; foreach ($T in $Top) { if ($T.Busy -gt $GpuScale) { $GpuScale = $T.Busy } }
             $Pct = { param([double]$V) if ($V -lt 10) { "$([Math]::Round($V, 1))%" } else { "$([Math]::Round($V))%" } }
@@ -6812,6 +6814,7 @@ Invoke-Check 'Busiest programs' {
                 $G.Count++; $G.In += 8 * $Sample.In[$i] / $Sample.Seconds; $G.Out += 8 * $Sample.Out[$i] / $Sample.Seconds
                 if (-not $G.Path -and $P) { $G.Path = "$(Get-ProcessPath $P)" }
             }
+            $NetBy = $ByName # (for the table of every program)
             $Net = @($ByName.Values | Where-Object { $_.In + $_.Out -ge 1000 } | Sort-Object { $_.In + $_.Out } -Descending | Select-Object -First 5)
             if ($Net) {
                 $NetScale = [Math]::Max(100e3, $Net[0].In + $Net[0].Out)
@@ -6819,6 +6822,38 @@ Invoke-Check 'Busiest programs' {
                 Add-Item 'Using the network now' "$(Format-BitRate ([double]($Net | Measure-Object In -Sum).Sum)) in, $(Format-BitRate ([double]($Net | Measure-Object Out -Sum).Sum)) out for these $($Net.Count)" 'Info' '' $NetFields -Section 'Network connections' -Before 'Connections'
             } else { Add-Item 'Using the network now' 'No traffic right now' 'Info' -Section 'Network connections' -Before 'Connections' }
         }
+    }
+    # Every program, with what it uses of each: a table that sorts by any of them (see New-DetailGrid), kept up to date
+    # in place while the window is open, like Task Manager's Processes tab. A program is the same row from one update
+    # to the next (_Key), so only its numbers change. The graphics card and the network only where they were measured.
+    if ($Programs) {
+        $Cores = [Environment]::ProcessorCount
+        $Pct = { param([double]$V) if ($V -lt 10) { "$([Math]::Round($V, 1))%" } else { "$([Math]::Round($V))%" } }
+        $Columns = @(
+            @{ Key = 'Name'; Title = 'Program'; Star = 1.0; Min = 140 }
+            @{ Key = 'Cpu'; Title = 'CPU'; Kind = 'Number'; Width = 74; Down = $true; Tip = 'Sort by how much of the processor it uses now, most first' }
+            @{ Key = 'Memory'; Title = 'Memory'; Kind = 'Size'; Width = 132; Down = $true; Tip = 'Sort by memory, most first (its own memory, as Task Manager counts it)' }
+            @{ Key = 'Disk'; Title = 'Disk'; Kind = 'Number'; Width = 92; Down = $true; Tip = 'Sort by reading and writing a second, most first (Windows counts the network here too)' })
+        if ($GpuBy) { $Columns += @{ Key = 'Gpu'; Title = 'GPU'; Kind = 'Number'; Width = 74; Down = $true; Tip = 'Sort by how much of the graphics card it uses now, most first' } }
+        if ($NetBy) { $Columns += @{ Key = 'Net'; Title = 'Network'; Kind = 'Number'; Width = 104; Down = $true; Tip = 'Sort by network traffic now, in and out together, most first' } }
+        $Lines = @(); $TableLines = @("Program`tProcesses`tCPU %`tMemory (MB)`tDisk (KB/s)$(if ($GpuBy) { "`tGPU %" })$(if ($NetBy) { "`tNetwork in (Kbps)`tNetwork out (Kbps)" })`tFile")
+        $GridRows = @(foreach ($P in @($Programs | Sort-Object Name)) {
+            $Cpu = [Math]::Round($P.Cpu / $Cores, 1)
+            $Row = @{ Name = $P.Name; Cpu = $Cpu; Memory = $P.Memory; Disk = $(if ($P.IoBytes -ge 1KB) { $P.IoBytes }); _Key = $P.Name
+                _Text = @{ Cpu = (& $Pct $Cpu); Disk = $(if ($P.IoBytes -ge 1KB) { Format-ByteRate $P.IoBytes }) }
+                _Tip = (@($(if ($P.Path) { $P.Path }), "$($P.Count) process$(if ($P.Count -ne 1) { 'es' })") -join "`n") }
+            $Use = @("CPU $($Row._Text.Cpu)", "memory $(Format-Size $P.Memory)"); if ($Row.Disk) { $Use += "disk $($Row._Text.Disk)" }
+            $GpuBusy = 0.0; $InBits = 0.0; $OutBits = 0.0
+            if ($GpuBy -and $GpuBy[$P.Name] -and $GpuBy[$P.Name].Busy -ge 0.1) { $GpuBusy = $GpuBy[$P.Name].Busy; $Row.Gpu = [Math]::Round($GpuBusy, 1); $Row._Text.Gpu = & $Pct $GpuBusy; $Use += "GPU $($Row._Text.Gpu)" }
+            if ($NetBy -and $NetBy[$P.Name]) { $InBits = $NetBy[$P.Name].In; $OutBits = $NetBy[$P.Name].Out }
+            if ($InBits + $OutBits -ge 1000) { $Row.Net = $InBits + $OutBits; $Row._Text.Net = Format-BitRate ($InBits + $OutBits); $Row._Tip += "`nNetwork: $(Format-BitRate $InBits) in, $(Format-BitRate $OutBits) out"; $Use += "network $($Row._Text.Net)" }
+            $Lines += New-Field '' "$($P.Name): $($Use -join ', ')$(if ($P.Count -gt 1) { " ($($P.Count) processes)" })"
+            $TableLines += "$($P.Name)`t$($P.Count)`t$Cpu`t$([Math]::Round($P.Memory / 1MB))`t$([Math]::Round($P.IoBytes / 1KB))$(if ($GpuBy) { "`t$([Math]::Round($GpuBusy, 1))" })$(if ($NetBy) { "`t$([Math]::Round($InBits / 1e3))`t$([Math]::Round($OutBits / 1e3))" })`t$($P.Path)"
+            $Row
+        })
+        $Grid = @{ Noun = 'programs'; Columns = $Columns; Rows = $GridRows; Sort = @{ Key = 'Cpu'; Down = $true }; SizeTip = 'The memory they use, as Task Manager counts it.' }
+        $Processes = [int]($Programs | Measure-Object Count -Sum).Sum
+        Add-Item 'Programs running now' "$($Programs.Count) programs, $Processes processes" 'Info' 'Updated every few seconds while this window is open. Click a heading to sort by it, as in Task Manager; right-click to copy them as a table.' $Lines -Table ($TableLines -join "`r`n") -Grid $Grid -Section 'Startup and running programs' -After 'Startup time'
     }
 }
 Invoke-Check 'Services not running' {
@@ -10911,10 +10946,13 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
         $Old = @(foreach ($S in @($script:Det.Sections.Values)) { foreach ($R in @($S.Children)) { if ($R -is [System.Windows.Controls.Grid] -and $R.Tag -and $R.Tag.Check -eq $Check) { $R } } })
         $Position = -1; $Stack = $null
         if ($Old) { $Stack = $Old[0].Parent; $Position = $Stack.Children.IndexOf($Old[0]) }
-        $Pair = @{}; $Used = @{}; $Last = -1
+        # In order within each section (its rows are in page order there; the sections themselves come in no set order, so
+        # a check with rows in several sections, such as Busiest programs, is paired section by section).
+        $Pair = @{}; $Used = @{}; $Last = @{}
         for ($i = 0; $i -lt $New.Count; $i++) {
-            for ($j = $Last + 1; $j -lt $Old.Count; $j++) {
-                if ($Old[$j].Tag.Section -eq $New[$i].Section -and $Old[$j].Tag.Name -ceq $New[$i].Name) { $Pair[$i] = $Old[$j]; $Used[$j] = $true; $Last = $j; break }
+            $From = if ($Last.ContainsKey("$($New[$i].Section)")) { $Last["$($New[$i].Section)"] + 1 } else { 0 }
+            for ($j = $From; $j -lt $Old.Count; $j++) {
+                if ($Old[$j].Tag.Section -eq $New[$i].Section -and $Old[$j].Tag.Name -ceq $New[$i].Name) { $Pair[$i] = $Old[$j]; $Used[$j] = $true; $Last["$($New[$i].Section)"] = $j; break }
             }
         }
         for ($j = 0; $j -lt $Old.Count; $j++) { if (-not $Used[$j]) { Remove-DetailRow $Old[$j] } }
@@ -14401,8 +14439,9 @@ function ConvertTo-GridRecords($G, $Columns) {
         }
         $New = [bool]($G.New -and $Sort[$G.New] -and $Sort[$G.New] -ge $Today.AddDays(-30))
         $Badges = @(@($R._Badge) | Where-Object { $_ })
-        $Key = if ($R._Key) { "$($R._Key)" } else { ($Values + @($Badges | ForEach-Object { "$($_.Text)" }) + @("$($R._Tip)", "$([bool]$R._Dim)")) -join "`t" }
-        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges; Key = $Key }
+        $Look = ($Values + @($Badges | ForEach-Object { "$($_.Text)" }) + @("$($R._Tip)", "$([bool]$R._Dim)") + @(if ($R._Text) { foreach ($C in $Columns) { "$($R._Text[$C.Key])" } })) -join "`t"
+        $Key = if ($R._Key) { "$($R._Key)" } else { $Look }
+        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges; Key = $Key; Look = $Look; Cells = $null }
     }
 }
 # The biggest and the total of a Size column, for its bars and the summary.
@@ -14417,7 +14456,7 @@ function Update-GridSummary($T) {
     $Sum = $T.Sum; $Records = $T.Records; $SizeKey = $T.SizeKey
     $Sum.Children.Clear(); $T.Pills = @()
     [void]$Sum.Children.Add((New-GridPill "$($Records.Count) $($T.Noun)" '#E8F1FB' '#0067C0'))
-    if ($SizeKey -and $T.Total -ge 1MB) { $P = New-GridPill "$(Format-SizeText $T.Total) in all"; $P.ToolTip = 'The space they say they take. Some do not say, so it can be more.'; [void]$Sum.Children.Add($P) }
+    if ($SizeKey -and $T.Total -ge 1MB) { $P = New-GridPill "$(Format-SizeText $T.Total) in all"; $P.ToolTip = if ($T.G.SizeTip) { "$($T.G.SizeTip)" } else { 'The space they say they take. Some do not say, so it can be more.' }; [void]$Sum.Children.Add($P) }
     $Filters = @()
     $NewCount = @($Records | Where-Object { $_.New }).Count
     if ($NewCount) { $Filters += @{ Key = 'New'; Text = "$NewCount new in the last 30 days"; Level = 'Ok'; Tip = 'Show only the ones from the last 30 days (click again for all)' } }
@@ -14565,7 +14604,31 @@ function New-DetailGrid($Item) {
     return $Box
 }
 
-# One row of a table.
+# What a cell shows: a date in this computer's format, a number with its separators (or none: Plain), or the row's own
+# words for it (_Text, such as "3.2%" for a number that sorts as 3.2).
+function Get-GridCellText($C, $Rec) {
+    $V = $Rec.Data[$C.Key]
+    if ($Rec.Data._Text -and $Rec.Data._Text.ContainsKey($C.Key)) { return "$($Rec.Data._Text[$C.Key])" }
+    switch ("$($C.Kind)") {
+        'Date' { $When = $Rec.Sort[$C.Key]; if (-not $When) { return '' } elseif ("$V".Length -gt 10) { return $When.ToString('g') } else { return $When.ToString('d') } }
+        'Number' { if ($null -ne $Rec.Sort[$C.Key]) { return ($(if ($C.Plain) { '{0}' } else { '{0:N0}' })) -f $Rec.Sort[$C.Key] } else { return '' } }
+        'Size' { $Bytes = [double]$Rec.Sort[$C.Key]; if ($Bytes -lt 1MB) { return 'under 1 MB' } else { return (Format-SizeText $Bytes) } }
+    }
+    return "$V"
+}
+# A cell's tip: how long ago, for a date; all of its words, when they may be cut short.
+function Get-GridCellTip($C, $Rec, [string]$Text) {
+    if ("$($C.Kind)" -eq 'Date') { return $(if ($Rec.Sort[$C.Key]) { Format-GridAgo $Rec.Sort[$C.Key] } else { $null }) }
+    if ("$($C.Kind)" -in 'Number', 'Size') { return $null }
+    if ($Text.Length -gt $(if ($C.Width) { 10 } else { 16 })) { return $Text } # (in case it is cut short)
+    return $null
+}
+function Get-GridRowTip($T, $Rec) {
+    $Tip = @(if ($Rec.Data._Tip) { "$($Rec.Data._Tip)" })
+    if ($Rec.Data._Folder -and $T.Local) { $Tip += 'Double-click to open its folder.' }
+    if ($Tip) { return ($Tip -join "`n") } else { return $null }
+}
+# One row of a table. Its cells are kept with it ($Rec.Cells) so that a live update can change their numbers in place.
 function New-GridRow($T, $Rec) {
     $R = $Rec.Data
     $Dim = [bool]$R._Dim
@@ -14574,24 +14637,21 @@ function New-GridRow($T, $Rec) {
     $Row.Padding = New-Object System.Windows.Thickness 8, 6, 8, 6
     $Row.Background = [System.Windows.Media.Brushes]::Transparent
     $Row.Tag = $Rec
+    $Rec.Cells = @{}
     $Grid = New-Object System.Windows.Controls.Grid
     Add-GridColumns $Grid $T.Columns -Badges:$T.HasBadges
     for ($k = 0; $k -lt $T.Columns.Count; $k++) {
         $C = $T.Columns[$k]; $V = $R[$C.Key]
         $Color = if ($Dim) { '#8A9099' } elseif ($k -eq 0) { '#1F2328' } else { '#4B5563' }
         $Cell = switch ("$($C.Kind)") {
-            'Date' {
-                $When = $Rec.Sort[$C.Key]
-                $Text = if (-not $When) { '' } elseif ("$V".Length -gt 10) { $When.ToString('g') } else { $When.ToString('d') }
-                $D = New-GridCell $Text $Color; if ($When) { $D.ToolTip = Format-GridAgo $When }; $D
-            }
-            'Number' { New-GridCell $(if ($null -ne $Rec.Sort[$C.Key]) { ($(if ($C.Plain) { '{0}' } else { '{0:N0}' })) -f $Rec.Sort[$C.Key] } else { '' }) $Color }
+            'Date' { $D = New-GridCell (Get-GridCellText $C $Rec) $Color; $D.ToolTip = Get-GridCellTip $C $Rec ''; $Rec.Cells[$C.Key] = $D; $D }
+            'Number' { $D = New-GridCell (Get-GridCellText $C $Rec) $Color; $Rec.Cells[$C.Key] = $D; $D }
             'Size' {
                 $S = New-Object System.Windows.Controls.StackPanel
                 $S.Orientation = 'Horizontal'
                 $Bytes = [double]$Rec.Sort[$C.Key]
                 if ($Bytes -gt 0) {
-                    $W = New-GridCell $(if ($Bytes -lt 1MB) { 'under 1 MB' } else { Format-SizeText $Bytes }) $Color
+                    $W = New-GridCell (Get-GridCellText $C $Rec) $Color
                     $W.MinWidth = 62; $W.Margin = New-Object System.Windows.Thickness 0, 0, 8, 0
                     [void]$S.Children.Add($W)
                     $Track = New-Object System.Windows.Controls.Border
@@ -14606,12 +14666,15 @@ function New-GridRow($T, $Rec) {
                     $Fill.HorizontalAlignment = 'Left'
                     $Track.Child = $Fill
                     [void]$S.Children.Add($Track)
+                    $Rec.Cells[$C.Key] = @{ Text = $W; Fill = $Fill }
                 }
                 $S
             }
             default {
-                $Words = New-GridCell "$V" $Color $(if ($k -eq 0) { 'SemiBold' } else { 'Normal' })
-                if ("$V".Length -gt $(if ($C.Width) { 10 } else { 16 })) { $Words.ToolTip = "$V" } # (in case it is cut short)
+                $Text = Get-GridCellText $C $Rec
+                $Words = New-GridCell $Text $Color $(if ($k -eq 0) { 'SemiBold' } else { 'Normal' })
+                $Words.ToolTip = Get-GridCellTip $C $Rec $Text
+                $Rec.Cells[$C.Key] = $Words
                 $Words
             }
         }
@@ -14629,9 +14692,7 @@ function New-GridRow($T, $Rec) {
         }
     }
     $Row.Child = $Grid
-    $Tip = @(if ($R._Tip) { "$($R._Tip)" })
-    if ($R._Folder -and $T.Local) { $Tip += 'Double-click to open its folder.' }
-    if ($Tip) { $Row.ToolTip = $Tip -join "`n" }
+    $Row.ToolTip = Get-GridRowTip $T $Rec
     $Row.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA' })
     $Row.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
     if ($T.Local -and $R._Folder) {
@@ -14644,8 +14705,38 @@ function New-GridRow($T, $Rec) {
     return $Row
 }
 
+# A row's new numbers and words, put into its cells as they are: only when nothing else about it changed (its marks,
+# its badges, whether it is greyed) and each cell can take it (a size's bar is there). $false, and nothing changed,
+# when it has to be made again.
+function Update-GridRowCells($T, $Row, $Rec) {
+    $Was = $Row.Tag
+    if (-not $Was.Cells -or [bool]$Was.Data._Dim -ne [bool]$Rec.Data._Dim -or $Was.New -ne $Rec.New) { return $false }
+    if ((@($Was.Badges | ForEach-Object { "$($_.Text)/$($_.Level)/$($_.Tip)" }) -join '|') -cne (@($Rec.Badges | ForEach-Object { "$($_.Text)/$($_.Level)/$($_.Tip)" }) -join '|')) { return $false }
+    foreach ($C in $T.Columns) {
+        $Cell = $Was.Cells[$C.Key]
+        if ("$($C.Kind)" -eq 'Size') { if ($Cell -isnot [hashtable] -or [double]$Rec.Sort[$C.Key] -le 0) { return $false } }
+        elseif ($Cell -isnot [System.Windows.Controls.TextBlock]) { return $false }
+    }
+    foreach ($C in $T.Columns) {
+        $Cell = $Was.Cells[$C.Key]; $Text = Get-GridCellText $C $Rec
+        if ("$($C.Kind)" -eq 'Size') {
+            if ($Cell.Text.Text -cne $Text) { $Cell.Text.Text = $Text }
+            $Width = [Math]::Max(2.0, 48 * [double]$Rec.Sort[$C.Key] / $T.Biggest)
+            if ([Math]::Abs($Cell.Fill.Width - $Width) -ge 0.5) { $Cell.Fill.Width = $Width }
+            continue
+        }
+        if ($Cell.Text -cne $Text) { $Cell.Text = $Text }
+        $Tip = Get-GridCellTip $C $Rec $Text
+        if ("$($Cell.ToolTip)" -cne "$Tip") { $Cell.ToolTip = $Tip }
+    }
+    $Tip = Get-GridRowTip $T $Rec
+    if ("$($Row.ToolTip)" -cne "$Tip") { $Row.ToolTip = $Tip }
+    $Rec.Cells = $Was.Cells
+    $Row.Tag = $Rec
+    return $true
+}
 # A live table's new rows, in place: a row whose key is the same as before keeps its place in the page (making rows is
-# what costs), new ones are made, gone ones go; then the summary, the order and the filter again. $false when the table
+# what costs), with its new numbers when they changed (Update-GridRowCells), new ones are made, gone ones go; then the summary, the order and the filter again. $false when the table
 # has to be made again instead (other columns, or badges that come or go).
 function Update-DetailGridData($T, $G) {
     $Columns = @($G.Columns)
@@ -14656,10 +14747,12 @@ function Update-DetailGridData($T, $G) {
     foreach ($R in $T.Rows) { if (-not $Old.ContainsKey($R.Tag.Key)) { $Old[$R.Tag.Key] = New-Object System.Collections.Generic.Queue[object] }; $Old[$R.Tag.Key].Enqueue($R) }
     $T.G = $G; $T.Records = $Records
     $Sizes = "$($T.Biggest)"; Measure-GridSizes $T
+    $Same = "$($T.Biggest)" -eq $Sizes # (a new biggest changes every bar)
     $Rows = New-Object System.Collections.ArrayList
     foreach ($Rec in $Records) {
-        # (with sizes, a new biggest changes every bar: those rows are made again)
-        if ($Old.ContainsKey($Rec.Key) -and $Old[$Rec.Key].Count -and "$($T.Biggest)" -eq $Sizes) { $R = $Old[$Rec.Key].Dequeue(); $R.Tag = $Rec; [void]$Rows.Add($R) }
+        $R = if ($Old.ContainsKey($Rec.Key) -and $Old[$Rec.Key].Count) { $Old[$Rec.Key].Dequeue() } else { $null }
+        if ($R -and $Same -and $R.Tag.Look -ceq $Rec.Look) { $Rec.Cells = $R.Tag.Cells; $R.Tag = $Rec; [void]$Rows.Add($R) }
+        elseif ($R -and (Update-GridRowCells $T $R $Rec)) { [void]$Rows.Add($R) }
         else { [void]$Rows.Add((New-GridRow $T $Rec)) }
     }
     $T.Rows = $Rows
@@ -14687,9 +14780,14 @@ function Update-DetailGrid($T, [switch]$Sort) {
         $First = $T.First
         $Sorted = @($T.Rows | Sort-Object @{ Expression = { $null -eq $_.Tag.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Tag.Sort[$Key] }; Descending = $Down }, @{ Expression = { $_.Tag.Sort[$First] }; Descending = $false })
         $T.Rows.Clear(); foreach ($R in $Sorted) { [void]$T.Rows.Add($R) }
-        $T.Body.Children.Clear()
-        foreach ($R in $T.Rows) { [void]$T.Body.Children.Add($R) }
-        [void]$T.Body.Children.Add($T.Empty)
+        # (the page again only when the order changed: a live table is sorted again every few seconds)
+        $InOrder = $T.Body.Children.Count -eq $T.Rows.Count + 1
+        for ($i = 0; $InOrder -and $i -lt $T.Rows.Count; $i++) { if (-not [object]::ReferenceEquals($T.Body.Children[$i], $T.Rows[$i])) { $InOrder = $false } }
+        if (-not $InOrder) {
+            $T.Body.Children.Clear()
+            foreach ($R in $T.Rows) { [void]$T.Body.Children.Add($R) }
+            [void]$T.Body.Children.Add($T.Empty)
+        }
         foreach ($C in $T.Columns) {
             $H = $T.Heads[$C.Key]
             $On = $C.Key -eq $Key

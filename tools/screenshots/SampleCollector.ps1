@@ -119,6 +119,26 @@ $StartRows = @(
 Add-Item 'Startup programs' '7, 5 on' 'Info' 'OneDrive, Teams, SecurityHealth, RtkAudUService, SupportAssist, Zoom, Send to OneNote' @($StartRows | ForEach-Object { New-Field $_.Name $_.Command }) -Grid @{ Noun = 'startup programs'; Sort = @{ Key = 'State'; Down = $true }
     Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 1.2 }, @{ Key = 'State'; Title = 'State'; Width = 76; Down = $true }, @{ Key = 'Command'; Title = 'Runs'; Star = 2.4 }, @{ Key = 'Where'; Title = 'Set in'; Star = 1.2 }); Rows = $StartRows }
 Add-Item 'Startup time' 'Starts in 24.6 s, ready 71.4 s after signing in' 'Note' 'ms-teams, SupportAssist are among the slowest startup programs at most sign-ins; turning off the ones you do not need (Task Manager > Startup apps) makes the computer ready sooner.' @((New-Field 'Last start' "$((Get-Date).Date.AddHours(8).AddMinutes(39).ToString('yyyy-MM-dd HH:mm')), a full start"), (New-Field 'Firmware (BIOS/UEFI)' '9.8 s'), (New-Field 'Windows loading' '14.8 s'), (New-Field 'Computer Group Policy' '3 s'), (New-Field 'Last sign-in' "$((Get-Date).Date.AddHours(8).AddMinutes(41).ToString('yyyy-MM-dd HH:mm'))"), (New-Field 'Desktop ready' '4.2 s after signing in'), (New-Field 'Startup programs' '11, all started 71.4 s after signing in'), (New-Field 'Slowest to start' 'ms-teams 18.3 s, SupportAssist 12.6 s, OneDrive 6.1 s, Zoom 4.8 s, msedge 2.2 s'), (New-Field 'Group Policy at sign-in' '6 s'), (New-Field 'Slow again and again' 'ms-teams (9 of 11 sign-ins), SupportAssist (7 of 11 sign-ins)'), (New-Field 'Average start (30 days)' '26.3 s, 12 starts'), (New-Field 'Average ready after signing in' '68.9 s, 11 sign-ins'), (New-Field 'Fast Startup' 'On'))
+$ProgList = @(
+    @('msedge', 18, 3.1, 1.6GB, 420KB, 2.4, 1.9e6), @('ms-teams', 5, 4.2, 1.1GB, 96KB, 1.2, 420e3), @('OneDrive', 1, 2.8, 160MB, 2.1MB, 0, 80e3)
+    @('explorer', 1, 0.6, 210MB, 12KB, 0.4, 0), @('dwm', 1, 1.4, 190MB, 0, 6.5, 0), @('Outlook', 1, 0.9, 480MB, 64KB, 0.2, 35e3)
+    @('MsMpEng', 1, 0.3, 260MB, 1.4MB, 0, 0), @('svchost', 74, 0.8, 920MB, 310KB, 0, 12e3), @('SearchHost', 1, 0, 140MB, 0, 0, 0)
+    @('WINWORD', 1, 0.2, 310MB, 8KB, 0.1, 0), @('Code', 9, 1.1, 870MB, 45KB, 0.6, 3e3), @('SecurityHealthSystray', 1, 0, 12MB, 0, 0, 0))
+$ProgCols = @(
+    @{ Key = 'Name'; Title = 'Program'; Star = 1.0; Min = 140 }
+    @{ Key = 'Cpu'; Title = 'CPU'; Kind = 'Number'; Width = 74; Down = $true }
+    @{ Key = 'Memory'; Title = 'Memory'; Kind = 'Size'; Width = 132; Down = $true }
+    @{ Key = 'Disk'; Title = 'Disk'; Kind = 'Number'; Width = 92; Down = $true }
+    @{ Key = 'Gpu'; Title = 'GPU'; Kind = 'Number'; Width = 74; Down = $true }
+    @{ Key = 'Net'; Title = 'Network'; Kind = 'Number'; Width = 104; Down = $true })
+$ProgGrid = @{ Noun = 'programs'; Columns = $ProgCols; Sort = @{ Key = 'Cpu'; Down = $true }; SizeTip = 'The memory they use, as Task Manager counts it.'; Rows = @(foreach ($P in $ProgList) {
+    $Row = @{ Name = $P[0]; Cpu = $P[2]; Memory = [double]$P[3]; _Key = $P[0]; _Text = @{ Cpu = "$($P[2])%" }; _Tip = "C:\Program Files\$($P[0])\$($P[0]).exe`n$($P[1]) process$(if ($P[1] -ne 1) { 'es' })" }
+    if ($P[4]) { $Row.Disk = [double]$P[4]; $Row._Text.Disk = $(if ($P[4] -ge 1MB) { '{0:N1} MB/s' -f ($P[4] / 1MB) } else { '{0:N0} KB/s' -f ($P[4] / 1KB) }) }
+    if ($P[5]) { $Row.Gpu = $P[5]; $Row._Text.Gpu = "$($P[5])%" }
+    if ($P[6]) { $Row.Net = [double]$P[6]; $Row._Text.Net = $(if ($P[6] -ge 1e6) { '{0:N1} Mbps' -f ($P[6] / 1e6) } else { '{0:N0} Kbps' -f ($P[6] / 1e3) }) }
+    $Row
+}) }
+Add-Item 'Programs running now' '12 programs, 115 processes' 'Info' 'Updated every few seconds while this window is open. Click a heading to sort by it, as in Task Manager; right-click to copy them as a table.' @($ProgList | ForEach-Object { New-Field '' "$($_[0]): CPU $($_[2])%" }) -Grid $ProgGrid
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
