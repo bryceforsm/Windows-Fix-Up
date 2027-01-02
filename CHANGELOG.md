@@ -45,6 +45,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Fixed
 
+- **Icons are centered in their circles and buttons.** Bold icons, such as the check, warning and cross in Check a connection, sat up to a pixel off to the right and up; every icon on its own in a circle, a square or a button is now centered exactly, and the warning triangle a touch lower so that it looks centered.
 - **The timeline names the other computer.** When System details reads another computer and its timeline can't be read, the Timeline tab now says it could not be read on that computer, by name, instead of on "this computer".
 - **"1 days" on the Since restart tile.** After a day of uptime the tile and the **Time since restart** row said "1 days"; they now say "1 day" and "1 hour", and under a day just the hours ("5 hours" instead of "0 days 5 hours").
 - **Junk file cleanup keeps recent crash dumps.** **Clean up junk files** deleted every crash dump, which is the only record of which driver caused a blue screen. It now keeps the ones from the last 30 days, and deletes older ones.
