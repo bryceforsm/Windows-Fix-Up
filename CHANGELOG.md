@@ -8,6 +8,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### New
 
+- **Back to Windows Fix-Up from System details.** A **Windows Fix-Up** button at the bottom of System details brings up the main window, to repair. System details keeps what it read: **System details** there brings it back at once. Opened on its own (`-Details`, or for Check a connection), it opens the main window too.
 - **Go from one problem to the next with F8.** In System details, F8 scrolls to the next problem or warning and lights it up; Shift+F8 goes back. After the last, it starts again at the first.
 - **Counts beside each section's name.** Each section in System details says how many problems, warnings and notes it has, such as "1 warning, 2 notes", each in its own color.
 - **Scroll with the middle mouse button.** Click the middle button (the wheel) over System details, or any list, and move the mouse up or down to scroll quickly through everything, faster the further you move, as in a browser. Hold it down and it stops when you let go; click it once and it keeps going until the next click or Esc.
@@ -19,6 +20,8 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Resizing System details is smooth.** While you drag an edge or a corner, the rows keep their width and the window follows the mouse; they take the new width when the mouse rests and when you let go. Each step of a drag took almost half a second on a full computer.
+- **Check a connection says more.** The name lookup shows the IPv4 and IPv6 addresses apart, where the answer came from (the hosts file, this computer's cache or a DNS server), how long it is kept (TTL), the full name a short name was looked up as, the server's own name, which adapter each DNS server belongs to, and any VPN or policy rule that sends the name to particular DNS servers. The secure connection shows its key exchange (X25519, P-256, or a post-quantum hybrid such as X25519MLKEM768) and the certificate's key, and the web request its HTTP version.
 - **Moving around System details is instant.** Hiding or showing the tiles and Worth a look took most of a second; now it is immediate. The Timeline tab is drawn ahead, while the window has nothing else to do, so it opens at once, and going back to the details no longer lays them all out again.
 - **The README lists what Windows Fix-Up needs:** Windows 10 or 11 and what comes with it, and what only some parts need (an internet connection, winget, PowerShell remoting).
 - **System details is tidier.** Sound is one line (the default speaker and microphone, and their warnings) with every sound device in the table under it. Listening ports and network ports in use are one line, **Network ports**. Browser extensions and policies have a section of their own, **Browsers**; scheduled tasks moved next to services in **Startup and running programs**; temporary files and BitLocker moved to **Drives**; the Windows 11 requirements are in **Computer and Windows**. Virtual network adapters, such as Hyper-V's, are listed only in the table of every adapter, and services that crashed point to the Services table.
@@ -72,6 +75,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Fixed
 
+- **System details on a narrow window:** the Check a connection tab no longer runs under **Hide tiles**, and **Close** stays in view.
 - **Nothing jumps in System details any more.** Pointing at a row no longer squeezes its name onto a second line to make room for the open icon, and switching between Check a connection and the other tabs no longer moves the top of the window. Check a connection also lines up with the details' right edge.
 - **Copying one column of a table.** The columns to copy from are now listed in the right-click menu itself, under **Copy a column**, instead of in a submenu that closed as the pointer moved down to it.
 - **Sound output counts every device.** **Sound output** sometimes left out speakers that were on or turned off when it counted the other outputs and listed the turned-off ones, because Windows stores extra flags with each device's state.

@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.8'
+$ScriptVersion = '2027.01.02.9'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -11147,9 +11147,110 @@ function Show-RunDetail {
 
 # -View Connection: opens on the Check a connection tab, and reads nothing until Details or Timeline is picked (see
 # Show-DetailView), so the check is ready at once without the collection running beside it.
+# Dragging System details' edges: a new width makes every row wrap its text again, almost half a second each time on a
+# full computer. So while an edge is dragged, the rows (and the timeline) keep their width, the window follows the
+# mouse, and the rows take the new width when the mouse rests for a moment and when it lets go. FixUpGui.SizeMove hears
+# Windows say a drag starts and ends (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE); it is compiled in the background the first
+# time System details opens, so opening it does not wait. Until it is ready (or if it does not compile), resizing
+# works as before.
+$SizeMoveCode = @'
+using System;
+using System.Windows.Interop;
+namespace FixUpGui {
+public static class SizeMove {
+    public static void Watch(IntPtr window, Action started, Action ended) {
+        HwndSource source = HwndSource.FromHwnd(window);
+        if (source == null) return;
+        source.AddHook(delegate(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
+            if (msg == 0x0231) started(); else if (msg == 0x0232) ended();
+            return IntPtr.Zero;
+        });
+    }
+}
+}
+'@
+function Start-SizeMoveBuild {
+    if (('FixUpGui.SizeMove' -as [type]) -or $script:SizeMoveBuild) { return }
+    $References = @([System.Windows.Interop.HwndSource].Assembly.Location, [System.Windows.Threading.Dispatcher].Assembly.Location)
+    $script:SizeMoveBuild = [powershell]::Create()
+    [void]$script:SizeMoveBuild.AddScript({ param($Code, $Refs) try { Add-Type -TypeDefinition $Code -ReferencedAssemblies $Refs -ErrorAction Stop } catch { } }).AddArgument($SizeMoveCode).AddArgument($References)
+    $script:SizeMoveAsync = $script:SizeMoveBuild.BeginInvoke()
+}
+# Once it is compiled: listens to this System details window (asked again every 2 seconds until then).
+function Register-SizeMove {
+    $D = $script:Det
+    if ($D.SizeMoveOn -or -not ('FixUpGui.SizeMove' -as [type])) { return }
+    $Handle = (New-Object System.Windows.Interop.WindowInteropHelper $D.Window).Handle
+    if ($Handle -eq [IntPtr]::Zero) { return }
+    [FixUpGui.SizeMove]::Watch($Handle, [Action]{ Start-ResizeHold }, [Action]{ Stop-ResizeHold })
+    $D.SizeMoveOn = $true
+}
+# The panels that hold their width, and the width each would take now (its scroll area's, less its margins).
+function Get-ResizeHeld {
+    $D = $script:Det
+    foreach ($Pair in @(@($D.DetailsScroll, $D.DetailsScroll.Content), @($D.TimelineScroll, $D.TimelineList))) {
+        if ($Pair[1]) { @{ Panel = $Pair[1]; Fits = $Pair[0].ViewportWidth - $Pair[1].Margin.Left - $Pair[1].Margin.Right } }
+    }
+}
+function Start-ResizeHold {
+    $D = $script:Det
+    $D.Resizing = $true
+    foreach ($H in @(Get-ResizeHeld)) { if ($H.Panel.ActualWidth -gt 0) { $H.Panel.Width = $H.Panel.ActualWidth } }
+    if (-not $D.ResizeRest) {
+        $D.ResizeRest = New-Object System.Windows.Threading.DispatcherTimer
+        $D.ResizeRest.Interval = [TimeSpan]::FromMilliseconds(250)
+        $D.ResizeRest.Add_Tick({ $this.Stop(); if ($script:Det.Resizing) { Update-ResizeHold } })
+    }
+}
+# The mouse rests while dragging: the rows take the window's width now, and keep it while the drag goes on.
+function Update-ResizeHold {
+    foreach ($H in @(Get-ResizeHeld)) { if ($H.Fits -gt 100 -and [Math]::Abs($H.Panel.Width - $H.Fits) -gt 1) { $H.Panel.Width = $H.Fits } }
+}
+function Stop-ResizeHold {
+    $D = $script:Det
+    $D.Resizing = $false
+    if ($D.ResizeRest) { $D.ResizeRest.Stop() }
+    foreach ($H in @(Get-ResizeHeld)) { $H.Panel.Width = [double]::NaN } # (they follow the window again)
+}
+
+# System details' Windows Fix-Up button: System details is hidden (what it read stays) and the main window comes up.
+# Opened on its own (-Details), the main window is shown when it goes (see the end of the script). Without
+# administrator rights (opened for Check a connection), the main window needs them: it asks, and a copy that has
+# them opens the main window while this one closes.
+function Show-FixUpMain {
+    $D = $script:Det
+    if (-not $IsAdmin) {
+        $Answer = Show-Message "Windows Fix-Up repairs Windows, which only an administrator can do. When you click Continue, Windows asks for permission: it names PowerShell, the program Windows Fix-Up runs in.`n`nSystem details closes when Windows Fix-Up opens." -Buttons YesNo -Icon Question -Title 'Open Windows Fix-Up' -YesText 'Continue' -NoText 'Not now'
+        if ($Answer -ne 'Yes') { return }
+        $script:DetailsOnly = $false; $script:Connection = $false # (the copy opens the main window)
+        try { [void](Start-Relaunch -Exe $CurrentExe -Elevate -NoConnection) } catch {
+            $script:DetailsOnly = $true
+            $Inner = $_.Exception; while ($Inner.InnerException) { $Inner = $Inner.InnerException }
+            if (-not ($Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223)) { Show-Message $Inner.Message -Icon Error -Title 'Windows Fix-Up could not ask for permission' | Out-Null }
+            return # (No on the Windows prompt: System details stays)
+        }
+        $D.Window.Close()
+        return
+    }
+    $script:ShowMainNext = -not $Window.IsVisible
+    $D.Window.Hide() # (on its own it is a dialog: hiding it ends that, and the main window opens)
+    if ($Window.IsVisible) {
+        if ($Window.WindowState -eq 'Minimized') { $Window.WindowState = 'Normal' }
+        [void]$Window.Activate()
+    }
+}
+
 function Show-SystemDetails([string]$View = 'Details') {
     if ($script:Det -and $script:Det.Window.IsVisible) {
         [void]$script:Det.Window.Activate()
+        if ($View -eq 'Connection') { Show-DetailView 'Connection' }
+        return
+    }
+    # Hidden by its Windows Fix-Up button: shown again as it was, with what it had read.
+    if ($script:Det -and $script:Det.Window -and -not $script:Det.Closed) {
+        $Old = $script:Det.Window
+        if ($Window.IsVisible -and -not $Old.Owner) { $Old.Owner = $Window } # (closes with it)
+        $Old.Show(); [void]$Old.Activate()
         if ($View -eq 'Connection') { Show-DetailView 'Connection' }
         return
     }
@@ -11294,6 +11395,8 @@ function Show-SystemDetails([string]$View = 'Details') {
       <TextBlock x:Name="DetailsFooterNote" Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Left" Foreground="#6B7280" FontSize="12" TextWrapping="Wrap" MaxWidth="330" Margin="0,0,12,0"
                  Text="Read-only: nothing is changed. A saved report includes the computer name, serial number, accounts and network details."/>
       <StackPanel x:Name="DetailsButtons" Grid.Column="1" Orientation="Horizontal">
+        <Button x:Name="DetailsHome"
+                ToolTip="Back to the Windows Fix-Up window, to repair. System details stays as it is: System details there brings it back"><StackPanel Orientation="Horizontal"><TextBlock x:Name="DetailsHomeIcon" Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock x:Name="DetailsHomeText" Text="Windows Fix-Up" VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsConnect"
                 ToolTip="Read System details from another computer on the network, over PowerShell remoting"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8AB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Other computer..." VerticalAlignment="Center"/></StackPanel></Button>
         <Button x:Name="DetailsRefresh" IsEnabled="False"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Refresh" VerticalAlignment="Center"/></StackPanel></Button>
@@ -11315,7 +11418,7 @@ function Show-SystemDetails([string]$View = 'Details') {
     # Computer: the name of the one the details came from, for the status line and the reports.
     $script:Det = @{ Window = $Details; Items = New-Object System.Collections.ArrayList; Sections = @{}; Shell = $null; Runspace = $null; Queue = $null
         Target = $(if ($script:Remote) { @{ Name = $script:Remote.Name; Credential = $script:Remote.Credential } } elseif ($ComputerName) { @{ Name = $ComputerName; Credential = $Credential } }); Computer = $env:COMPUTERNAME; SystemDrive = $env:SystemDrive }
-    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
+    foreach ($Name in 'DetailsSearch', 'DetailsNoMatch', 'DetailsStatus', 'DetailsLive', 'DetailsProgress', 'GlanceTiles', 'SectionNav', 'SectionScroll', 'SectionLinks', 'DetailsTop', 'DetailsBody', 'TimelinePanel', 'TimelineRange', 'TimelineSummary', 'TimelineStrip', 'TimelineFilters', 'TimelineUsers', 'TimelineScroll', 'TimelineList', 'ViewDetails', 'ViewTimeline', 'ViewConnection', 'ConnectionScroll', 'ConnectionHost', 'AttentionPanel', 'AttentionScroll', 'AttentionList', 'AttentionCount', 'AttentionHeader', 'AttentionChevron', 'GlanceFold', 'GlanceFoldGlyph', 'GlanceFoldLink', 'GlanceFoldText', 'SectionsPanel', 'DetailsScroll', 'DetailsConnect', 'DetailsHome', 'DetailsHomeIcon', 'DetailsHomeText', 'DetailsRefresh', 'DetailsCopy', 'DetailsSave', 'DetailsClose', 'DetailsFooter', 'DetailsFooterNote', 'DetailsButtons') { $script:Det[$Name] = $Details.FindName($Name) }
     $DetailsScroll = $Details.FindName('DetailsScroll')
     # The wheel scrolls the page, or a table under the pointer (New-DetailGrid) while it can still scroll that way. The
     # page sees the wheel first (a preview event comes down from the window), so it passes it on to the table itself.
@@ -11342,7 +11445,8 @@ function Show-SystemDetails([string]$View = 'Details') {
     # the window changes size or the details are collected again: the wider list can fit without its scroll bar, and
     # narrowing again would bring the bar back, over and over, freezing the window.
     # A short window: compact tiles, and Worth a look in a smaller scroll area of its own.
-    $Details.Add_SizeChanged({ $script:Det.SectionNav.Width = 210; Update-DetailTopFit })
+    # (A narrow window: a narrower Find box, so the tabs keep their room beside it.)
+    $Details.Add_SizeChanged({ if ($script:Det.Resizing -and $script:Det.ResizeRest) { $script:Det.ResizeRest.Stop(); $script:Det.ResizeRest.Start() }; $script:Det.SectionNav.Width = 210; $script:Det.DetailsSearch.Width = if ($script:Det.DetailsTop.ActualWidth -lt 880) { 130 } else { 240 }; Update-DetailTopFit })
     $script:Det.DetailsTop.Add_SizeChanged({ Update-DetailTopFit })
     $Details.Add_Closing({ Save-DetailWindowSize $this })
     $script:Det.SectionScroll.Add_ScrollChanged({
@@ -11388,7 +11492,16 @@ function Show-SystemDetails([string]$View = 'Details') {
     $CopyMenu.Placement = 'Top'
     $script:Det.DetailsCopy.ContextMenu = $CopyMenu
     $script:Det.DetailsCopy.Add_Click({ $this.ContextMenu.IsOpen = $true })
-    $script:Det.DetailsFooter.Add_SizeChanged({ $script:Det.DetailsFooterNote.Visibility = if ($script:Det.DetailsFooter.ActualWidth - $script:Det.DetailsButtons.ActualWidth -lt 200) { 'Collapsed' } else { 'Visible' } })
+    # Narrow: the note goes first; then the Windows Fix-Up button keeps only its icon (its tip says the rest), so Close
+    # stays in view. ButtonsFull: the buttons' width with every label, taken while they all have one.
+    $script:Det.DetailsFooter.Add_SizeChanged({
+        $D = $script:Det
+        if ($D.DetailsHomeText.Visibility -eq 'Visible') { $D.ButtonsFull = $D.DetailsButtons.ActualWidth }
+        $Short = $D.ButtonsFull -and $D.DetailsFooter.ActualWidth -lt $D.ButtonsFull + 2
+        $D.DetailsHomeText.Visibility = if ($Short) { 'Collapsed' } else { 'Visible' }
+        $D.DetailsHomeIcon.Margin = New-Object System.Windows.Thickness 0, 0, $(if ($Short) { 0 } else { 8 }), 0
+        $D.DetailsFooterNote.Visibility = if ($D.DetailsFooter.ActualWidth - $D.DetailsButtons.ActualWidth -lt 200) { 'Collapsed' } else { 'Visible' }
+    })
     $script:Det.DetailsSave.Add_Click({
         $Dialog = New-Object Microsoft.Win32.SaveFileDialog
         $Dialog.FileName = "System-details_$($script:Det.Computer)_$((Get-Date).ToString('yyyy-MM-dd')).txt"
@@ -11403,7 +11516,10 @@ function Show-SystemDetails([string]$View = 'Details') {
     $script:Det.DetailsClose.Add_Click({ $script:Det.Window.Close() })
     Initialize-GlanceTiles
     $Details.Add_StateChanged({ if ($script:Det.Window.WindowState -ne 'Minimized') { Update-GlanceLive } })
-    $Details.Add_Closed({ Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
+    # Hidden (its Windows Fix-Up button), the live updates pause; shown again, they catch up at once.
+    $Details.Add_IsVisibleChanged({ if ($script:Det.Window.IsVisible) { Update-GlanceLive }; Update-DetailLiveState })
+    $script:Det.DetailsHome.Add_Click({ Show-FixUpMain })
+    $Details.Add_Closed({ $script:Det.Closed = $true; Stop-DetailCollection; Stop-EndpointCheck; $script:Det.GlanceTimer.Stop(); if ('FixUpGui.NetTrace' -as [type]) { try { [FixUpGui.NetTrace]::Stop() } catch { } } })
     # The collection starts once the window has drawn itself: starting it takes a moment, and the window would stay blank.
     # Opened for Check a connection, it waits for Details or Timeline instead.
     $script:Det.Waiting = $View -eq 'Connection'
@@ -11414,7 +11530,7 @@ function Show-SystemDetails([string]$View = 'Details') {
         $script:Det.DetailsProgress.Visibility = 'Collapsed'
         $script:Det.DetailsStatus.Text = if ($script:Det.Target) { "Nothing is read yet. Pick Details or Timeline to read the details of $($script:Det.Target.Name)." } else { 'Nothing is read yet. Pick Details or Timeline to read the details of this computer.' }
     }
-    $Details.Add_ContentRendered({ if (-not $script:Det.Waiting) { Start-DetailCollection } })
+    $Details.Add_ContentRendered({ if (-not $script:Det.Waiting) { Start-DetailCollection }; Start-SizeMoveBuild; Register-SizeMove })
     if ($DetailsOnly -and -not $Window.IsVisible) {
         # -Details: this is the only window, and closing it ends Windows Fix-Up.
         [void]$Details.ShowDialog()
@@ -12547,7 +12663,7 @@ function Initialize-GlanceTiles {
     if ('FixUpGui.GpuMeter' -as [type]) { [FixUpGui.GpuMeter]::ResetHottest() }
     $script:Det.GlanceTimer = New-Object System.Windows.Threading.DispatcherTimer
     $script:Det.GlanceTimer.Interval = [TimeSpan]::FromSeconds(2)
-    $script:Det.GlanceTimer.Add_Tick({ if ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count) { Update-GlanceLive } })
+    $script:Det.GlanceTimer.Add_Tick({ if (-not $script:Det.SizeMoveOn) { Register-SizeMove }; if ($script:Det.Window.IsVisible -and ($script:Det.DetailsLive.IsChecked -or -not $script:Det.Glance.cpu.History.Count)) { Update-GlanceLive } })
     Update-GlanceLive
     $script:Det.GlanceTimer.Start()
 }
@@ -13404,32 +13520,63 @@ if ($IsAddress) {
     try { $Back = "$(@(Resolve-DnsName -Name $Name -Type PTR -QuickTimeout -ErrorAction Stop | Where-Object { $_.NameHost })[0].NameHost)" } catch { }
     Add-Step 'Name (DNS)' 'Skip' "An address: nothing to look up.$(if ($Back) { " Its name in DNS: $Back." })"
 } else {
-    # What programs get (the hosts file and the cache too), then each DNS server on its own.
+    # What programs get (the hosts file and the cache too), then each DNS server on its own. The cache is read first:
+    # the lookup below fills it.
+    $Cached = @(Get-DnsClientCache -Entry $Name -ErrorAction SilentlyContinue | Where-Object { $_.Type -in 1, 28 -and $_.Data })
     $Clock = [Diagnostics.Stopwatch]::StartNew(); $Failure = $null
     try { $Addresses = @([System.Net.Dns]::GetHostAddresses($Name) | Sort-Object { if ($_.AddressFamily -eq 'InterNetwork') { 0 } else { 1 } }) } catch { $Failure = $_.Exception; while ($Failure.InnerException) { $Failure = $Failure.InnerException } }
     $Took = Get-Ms $Clock
     $HostsLines = @(Get-Content -LiteralPath (Join-Path $env:windir 'System32\drivers\etc\hosts') -ErrorAction SilentlyContinue | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ -and @($_ -split '\s+' | Select-Object -Skip 1) -contains $Name })
-    $Alias = @()
-    try { $Alias = @(Resolve-DnsName -Name $Name -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { "$($_.Type)" -eq 'CNAME' } | ForEach-Object { $_.NameHost }) } catch { }
+    # The answer itself: other names on the way (CNAME), the full name asked for (a short name gets the network's
+    # suffix) and how long it is kept (TTL).
+    $Answer = @()
+    try { $Answer = @(Resolve-DnsName -Name $Name -DnsOnly -QuickTimeout -ErrorAction Stop) } catch { }
+    $Alias = @($Answer | Where-Object { "$($_.Type)" -eq 'CNAME' } | ForEach-Object { $_.NameHost })
+    $Records = @($Answer | Where-Object { $_.IPAddress })
+    $AskedAs = "$(@($Answer | Where-Object { "$($_.Section)" -eq 'Answer' })[0].Name)".TrimEnd('.')
+    $Ttl = if ($Records) { [int]($Records | Measure-Object TTL -Minimum).Minimum } else { $null }
     $Up = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' })
     $Servers = @($Up | ForEach-Object { $_.DNSServer } | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique -First 4)
-    $PerServer = @(); $Knows = 0; $NoSuch = 0
+    $ServerOf = @{} # (which adapter each DNS server is set on)
+    foreach ($C in $Up) { foreach ($A in @($C.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses })) { if ($A -and -not $ServerOf[$A]) { $ServerOf[$A] = "$($C.InterfaceAlias)" } } }
+    # A rule that sends names like this one to particular DNS servers (Name Resolution Policy: set by VPNs, DirectAccess
+    # and company policies), whatever the adapters say.
+    $Rule = @(Get-DnsClientNrptPolicy -ErrorAction SilentlyContinue | Where-Object { $N = "$($_.Namespace)"; $N -and (($N.StartsWith('.') -and $Name.EndsWith($N, [StringComparison]::OrdinalIgnoreCase)) -or $N -ieq $Name) })[0]
+    $PerServer = @(); $Knows = 0; $NoSuch = 0; $ServerTtl = $null
     foreach ($S in $Servers) {
         $Shared.Now = "Asking the DNS server $S..."
         $SClock = [Diagnostics.Stopwatch]::StartNew()
         try {
-            $Got = @(Resolve-DnsName -Name $Name -Server $S -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
+            $Said = @(Resolve-DnsName -Name $Name -Server $S -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress })
+            $Got = @($Said | ForEach-Object { $_.IPAddress })
+            if ($Said -and $null -eq $ServerTtl) { $ServerTtl = [int]($Said | Measure-Object TTL -Minimum).Minimum } # (the server's own answer: the full time)
             $Knows++
-            $PerServer += New-Line "DNS server $S" "$(if ($Got) { $Got -join ', ' } else { 'knows the name, but no address for it' }) ($(Get-Ms $SClock) ms)"
+            $PerServer += New-Line "DNS server $S$(if ($ServerOf[$S]) { " ($($ServerOf[$S]))" })" "$(if ($Got) { $Got -join ', ' } else { 'knows the name, but no address for it' }) ($(Get-Ms $SClock) ms)"
         } catch {
             $Code = [int]$_.Exception.NativeErrorCode
             if ($Code -eq 9003) { $NoSuch++ }
-            $PerServer += New-Line "DNS server $S" "$(switch ($Code) { 9003 { 'no such name' } 1460 { 'no answer (timed out)' } 9002 { 'server failure' } 9501 { 'no address for it' } default { "failed: $($_.Exception.Message)" } }) ($(Get-Ms $SClock) ms)"
+            $PerServer += New-Line "DNS server $S$(if ($ServerOf[$S]) { " ($($ServerOf[$S]))" })" "$(switch ($Code) { 9003 { 'no such name' } 1460 { 'no answer (timed out)' } 9002 { 'server failure' } 9501 { 'no address for it' } default { "failed: $($_.Exception.Message)" } }) ($(Get-Ms $SClock) ms)"
         }
     }
+    # The server's own name for its first address (reverse DNS), when it says something the name does not.
+    $Own = ''
+    if ($Addresses) { try { $Own = "$(@(Resolve-DnsName -Name "$($Addresses[0])" -Type PTR -QuickTimeout -ErrorAction Stop | Where-Object { $_.NameHost })[0].NameHost)".TrimEnd('.') } catch { } }
+    if ($Own -and ($Own -ieq $Name -or $Own -ieq $AskedAs -or @($Alias | Where-Object { "$_".TrimEnd('.') -ieq $Own }).Count)) { $Own = '' }
+    $V4 = @($Addresses | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { "$_" })
+    $V6 = @($Addresses | Where-Object { $_.AddressFamily -eq 'InterNetworkV6' } | ForEach-Object { "$_" })
+    $From = if ($HostsLines) { 'the hosts file on this computer' }
+        elseif ($Cached) { "this computer's DNS cache, where it stays $([int]($Cached | Measure-Object TimeToLive -Minimum).Minimum) more seconds" }
+        elseif ($Addresses) { 'a DNS server (it was not in the cache)' }
     $Lines = @(
-        New-Line 'Addresses' (($Addresses | ForEach-Object { "$_" }) -join ', ')
+        if ($V4) { New-Line 'IPv4 addresses' ($V4 -join ', ') }
+        if ($V6) { New-Line 'IPv6 addresses' ($V6 -join ', ') }
+        if ($AskedAs -and $AskedAs -ine $Name) { New-Line 'Looked up as' "$AskedAs (the network's DNS suffix added to the short name)" }
         if ($Alias) { New-Line 'Another name for' ($Alias -join ' -> ') }
+        if ($From) { New-Line 'Answer from' $From }
+        $(if ($null -ne $ServerTtl) { $Ttl = $ServerTtl }) # (the cache's copy counts down: the server's answer says the full time)
+        if ($null -ne $Ttl) { New-Line 'Kept for' "$Ttl seconds (TTL)$(if ($Ttl -le 60) { ', short: the address changes often, as with content delivery networks' }). A change to this name reaches this computer at most that long after; ipconfig /flushdns forgets it at once." }
+        if ($Own) { New-Line 'Its own name' "$Own (reverse DNS of $($Addresses[0]))" }
+        if ($Rule) { New-Line 'DNS rule' "Names like this go to $(@($Rule.NameServers) -join ', ')$(if (-not @($Rule.NameServers).Count) { 'particular DNS servers' }) (a rule for $($Rule.Namespace), set by a VPN or a company policy)" }
         if ($HostsLines) { New-Line 'Hosts file' ($HostsLines -join '; ') }
         if ($Knows -and $NoSuch) { New-Line 'Note' 'Some DNS servers know this name and others do not: a name inside a company network is often known only to its own DNS servers (or only over its VPN).' }
     ) + $PerServer
@@ -13668,13 +13815,100 @@ if ($Secure -and ($Open -or $Proxy)) {
             }
             return $true
         }.GetNewClosure())
-        $Ssl = New-Object System.Net.Security.SslStream($Client.GetStream(), $false, $Check)
+        # The server's first handshake messages are not encrypted: a copy of them (FixUpTls.Tap) tells the key exchange
+        # it chose, which .NET does not say. Compiled the first time (here, or on the other computer); without it, no
+        # key exchange line.
+        if (-not ('FixUpTls.Tap' -as [type])) {
+            try {
+                Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+namespace FixUpTls {
+// Passes everything through, and keeps the first 16 KB the server sends.
+public class Tap : Stream {
+    readonly Stream inner; readonly MemoryStream seen = new MemoryStream();
+    public Tap(Stream inner) { this.inner = inner; }
+    public override int Read(byte[] buffer, int offset, int count) {
+        int n = inner.Read(buffer, offset, count);
+        if (n > 0 && seen.Length < 16384) seen.Write(buffer, offset, (int)Math.Min(n, 16384 - seen.Length));
+        return n;
+    }
+    public override void Write(byte[] buffer, int offset, int count) { inner.Write(buffer, offset, count); }
+    public override void Flush() { inner.Flush(); }
+    public override bool CanRead { get { return true; } }
+    public override bool CanWrite { get { return true; } }
+    public override bool CanSeek { get { return false; } }
+    public override long Length { get { throw new NotSupportedException(); } }
+    public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+    public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+    public override void SetLength(long value) { throw new NotSupportedException(); }
+    protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
+    static string Group(int id) {
+        switch (id) {
+            case 0x0017: return "P-256 (secp256r1)"; case 0x0018: return "P-384 (secp384r1)"; case 0x0019: return "P-521 (secp521r1)";
+            case 0x001d: return "X25519"; case 0x001e: return "X448";
+            case 0x0100: return "ffdhe2048"; case 0x0101: return "ffdhe3072"; case 0x0102: return "ffdhe4096";
+            case 0x11eb: return "SecP256r1MLKEM768 (post-quantum hybrid)"; case 0x11ec: return "X25519MLKEM768 (post-quantum hybrid)";
+            case 0x11ed: return "SecP384r1MLKEM1024 (post-quantum hybrid)"; case 0x6399: return "X25519Kyber768 (post-quantum draft)";
+            default: return "group 0x" + id.ToString("x4");
+        }
+    }
+    // The key exchange: the key_share of the ServerHello (TLS 1.3), or the curve or the prime's size in the
+    // ServerKeyExchange (TLS 1.2 ECDHE or DHE). Empty when it cannot tell (RSA key exchange, or nothing seen).
+    public string KeyExchange() {
+        byte[] b = seen.ToArray(); MemoryStream hs = new MemoryStream(); int p = 0;
+        while (p + 5 <= b.Length) {
+            int type = b[p], len = (b[p + 3] << 8) | b[p + 4];
+            if (type != 22) break; // (after the handshake's plain part: ChangeCipherSpec or encrypted records)
+            int take = Math.Min(len, b.Length - p - 5); hs.Write(b, p + 5, take); p += 5 + len;
+        }
+        byte[] h = hs.ToArray(); int q = 0; string found = "";
+        while (q + 4 <= h.Length) {
+            int mt = h[q], ml = (h[q + 1] << 16) | (h[q + 2] << 8) | h[q + 3], body = q + 4, end = Math.Min(h.Length, body + ml);
+            try {
+                if (mt == 2) { // ServerHello
+                    int r = body + 2 + 32; r += 1 + h[r]; r += 2 + 1;
+                    if (r + 2 <= end) {
+                        int el = (h[r] << 8) | h[r + 1]; r += 2; int ee = Math.Min(end, r + el);
+                        while (r + 4 <= ee) {
+                            int et = (h[r] << 8) | h[r + 1], elen = (h[r + 2] << 8) | h[r + 3];
+                            if (et == 0x0033 && elen >= 2) found = Group((h[r + 4] << 8) | h[r + 5]);
+                            r += 4 + elen;
+                        }
+                    }
+                } else if (mt == 12 && found == "") { // ServerKeyExchange
+                    if (h[body] == 3) found = Group((h[body + 1] << 8) | h[body + 2]);
+                    else { int pl = (h[body] << 8) | h[body + 1]; if (pl > 64) found = "DH " + (pl * 8) + "-bit"; }
+                }
+            } catch (IndexOutOfRangeException) { }
+            q = body + ml;
+        }
+        return found;
+    }
+}
+}
+"@ -ErrorAction Stop
+            } catch { }
+        }
+        $Net = $Client.GetStream()
+        $Tap = if ('FixUpTls.Tap' -as [type]) { New-Object FixUpTls.Tap $Net } else { $Net }
+        $Ssl = New-Object System.Net.Security.SslStream($Tap, $false, $Check)
         $Clock = [Diagnostics.Stopwatch]::StartNew()
         $Ssl.AuthenticateAsClient($Sni, $null, [System.Security.Authentication.SslProtocols]::None, $false)
         $Took = Get-Ms $Clock
         $Cert = $Seen.Cert
         $Protocol = "$($Ssl.SslProtocol)" -replace '^Tls(\d)(\d)$', 'TLS $1.$2' -replace '^Tls$', 'TLS 1.0'
         $Cipher = if ($Ssl.PSObject.Properties['NegotiatedCipherSuite']) { "$($Ssl.NegotiatedCipherSuite)" } else { "$($Ssl.CipherAlgorithm) $($Ssl.CipherStrength)-bit" }
+        $Exchange = if ($Tap -ne $Net) { try { $Tap.KeyExchange() } catch { '' } } else { '' }
+        # The certificate's own key and how it is signed.
+        $KeyText = ''
+        try {
+            $Rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)
+            if ($Rsa) { $KeyText = "RSA $($Rsa.KeySize)-bit" }
+            else { $Ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert); if ($Ec) { $KeyText = "ECDSA $($Ec.KeySize)-bit" } }
+        } catch { }
+        if (-not $KeyText) { $KeyText = "$($Cert.PublicKey.Oid.FriendlyName)" }
+        $Signed = "$($Cert.SignatureAlgorithm.FriendlyName)"
         $For = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
         $By = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $true)
         $San = @($Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })[0]
@@ -13697,6 +13931,8 @@ if ($Secure -and ($Open -or $Proxy)) {
             if ($Seen.Path.Count -gt 1) { New-Line 'Chain' ($Seen.Path -join ' > ') }
             New-Line 'Valid until' "$($Cert.NotAfter.ToString('d')) ($(if ($Left -ge 0) { "$Left day$(if ($Left -ne 1) { 's' }) left" } else { 'ran out' }))"
             New-Line 'Protocol' "$Protocol, $Cipher"
+            if ($Exchange) { New-Line 'Key exchange' "$Exchange$(if ($Exchange -match 'post-quantum') { ': safe from future quantum computers as well' })" }
+            if ($KeyText) { New-Line 'Certificate key' "$KeyText$(if ($Signed) { ", signed with $Signed" })" }
             if (-not $Open) { New-Line 'Through' "the proxy $($Proxy.Authority)" }
             if ($Inspector) { New-Line 'Inspected by' "$Inspector opens secure connections to look inside them: the certificate is its own, not the server's." }
             if ($Unsure) { New-Line 'Revocation' 'could not be checked (the list of revoked certificates could not be reached)' }
@@ -13721,7 +13957,7 @@ $Reasons = @{ '200' = 'OK'; '201' = 'Created'; '202' = 'Accepted'; '204' = 'No C
 $Curl = Join-Path $env:windir 'System32\curl.exe'
 if ($Web -and ($Open -or $Proxy)) {
     $Shared.Now = 'Asking for the page (curl)...'
-    $Format = '\n@@FIXUP %{http_code}|%{http_connect}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_pretransfer}|%{time_starttransfer}|%{time_total}|%{time_redirect}|%{num_redirects}|%{url_effective}|%{size_download}|%{remote_ip}'
+    $Format = '\n@@FIXUP %{http_code}|%{http_connect}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_pretransfer}|%{time_starttransfer}|%{time_total}|%{time_redirect}|%{num_redirects}|%{url_effective}|%{size_download}|%{remote_ip}|%{http_version}'
     $Base = @('-sS', '-o', 'NUL', '-D', '-', '-L', '--max-redirs', '5', '--connect-timeout', '5', '--max-time', '12', '-A', 'Windows-Fix-Up-connection-check')
     if ($Proxy) { $Base += '-x', "$($Proxy.Scheme)://$($Proxy.Authority)", '--proxy-anyauth', '--proxy-user', ':' }
     $Note = ''; $Extra = @()
@@ -13765,6 +14001,7 @@ if ($Web -and ($Open -or $Proxy)) {
                     if ([int]$F[9] -gt 0) { New-Line 'Ends at' $F[10] }
                     New-Line 'Server' $Server
                     New-Line 'Through' $(if ($Proxy) { "the proxy $($Proxy.Authority)" } else { "directly, to $($F[12])" })
+                    if ($F.Count -gt 13 -and $F[13] -and $F[13] -ne '0') { New-Line 'HTTP version' "HTTP/$($F[13])" }
                     New-Line 'Downloaded' "$('{0:N0}' -f [double]$F[11]) bytes"
                     if ($Note) { New-Line 'Note' $Note }
                     New-Line 'Try it yourself' $Command $Command
@@ -17028,7 +17265,15 @@ $Window.Add_Closing({
     $PollTimer.Stop()
 })
 
-if ($DetailsOnly) { Show-SystemDetails -View $(if ($Connection) { 'Connection' } else { 'Details' }) } else { [void]$Window.ShowDialog() }
+if ($DetailsOnly) {
+    Show-SystemDetails -View $(if ($Connection) { 'Connection' } else { 'Details' })
+    # Its Windows Fix-Up button hid it to go to the main window; System details there shows it again.
+    if ($script:ShowMainNext) {
+        $script:ShowMainNext = $false
+        $null = $Window.ShowDialog() # (written so: tools\screenshots finds the line below by its text)
+        if ($script:Det -and -not $script:Det.Closed) { $script:Det.Window.Close() } # (hidden, never reopened)
+    }
+} else { [void]$Window.ShowDialog() }
 [void][FixUpGui.Native]::SetThreadExecutionState($ES_CONTINUOUS)
 exit
 #endregion =============================== GUI ===============================
