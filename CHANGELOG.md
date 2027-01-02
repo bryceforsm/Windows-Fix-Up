@@ -14,6 +14,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **Startup time, step by step.** The **Startup time** row in System details now shows how long the computer takes to start and to be ready after signing in. It used to rely on a log that newer versions of Windows no longer write, so it was often empty. It splits the start into the firmware (BIOS/UEFI) and loading Windows, says whether it was a full start or Fast Startup, and shows any wait for a BitLocker PIN and Group Policy. After signing in, it shows when the desktop was ready and when every startup program had started, with the slowest ones, the ones that are slow at most sign-ins, and the averages of the last 30 days. It says what would help when a step is slow. In the timeline, each start says how long it took and each sign-in says when the computer was ready, with the slowest startup programs.
 - **Who set the proxy.** The **Proxy** row in System details now says who set the proxy:
   - a policy of the organization that manages the computer;
   - a program on the computer that is the proxy itself, named with its maker (for example Zscaler's client on 127.0.0.1:9000, or Fiddler), or a warning when nothing answers there any more;
