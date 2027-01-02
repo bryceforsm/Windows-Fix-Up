@@ -102,6 +102,16 @@ $SoundGrid = @{ Noun = 'sound devices'; Filter = $true; Sort = @{ Key = 'Kind' }
         $R._Badge = @(if ($S[5] -eq 1) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = 'The default.' } }; if ($S[5] -eq 2) { @{ Text = 'Calls'; Pill = 'default for calls'; Level = 'Info'; Tip = 'The default for calls.' } }; if ($S[3] -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off.' } })
         $R }) }
 Add-Item 'Sound devices' '3 outputs and 2 inputs on, 1 turned off' 'Info' 'Every speaker, headphone and microphone Windows knows. Click a heading to sort by it.' @($SoundSample | Where-Object { $_[3] -eq 'On' } | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $SoundGrid
+# Cameras: a generic sample, with the infrared camera Windows Hello uses and a webcam on a dock.
+$CameraSample = @(@('Integrated Webcam', 'Camera', 'USB', 'Realtek', '10.0.22000.20302', '2024-05-14'), @('Integrated IR Webcam', 'Infrared (Windows Hello)', 'USB', 'Realtek', '10.0.22000.20302', '2024-05-14'),
+    @('Logitech BRIO', 'Camera', 'USB', 'Logitech', '10.0.26100.1', '2006-06-21'))
+$CameraGrid = @{ Noun = 'cameras'; Sort = @{ Key = 'Name' }
+    Columns = @(@{ Key = 'Name'; Title = 'Camera'; Star = 1.8; Min = 160 }, @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 96 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 },
+        @{ Key = 'Version'; Title = 'Driver'; Kind = 'Version'; Width = 124; Down = $true }, @{ Key = 'Date'; Title = 'Driver date'; Kind = 'Date'; Width = 98 }, @{ Key = 'State'; Title = 'Status'; Star = 1.0; Min = 90 })
+    Rows = @(foreach ($C in $CameraSample) { $R = @{ _Key = $C[0]; Name = $C[0]; Kind = $C[1]; Via = $C[2]; Maker = $C[3]; Version = $C[4]; Date = $C[5]; State = 'Working'; _NotNew = $true; _Tip = $C[0] }
+        if ($C[1] -like 'Infrared*') { $R._Badge = @{ Text = 'Face sign-in'; Level = 'Ok'; Tip = 'Windows Hello uses it to sign in with your face.' } }
+        $R }) }
+Add-Item 'Camera' 'Integrated Webcam, Integrated IR Webcam, Logitech BRIO' 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' @($CameraSample | ForEach-Object { New-Field 'Camera' "$($_[0]): working" }) -Grid $CameraGrid
 # Printers: a generic sample, with a print server's printers for one account and one for another.
 $PrinterSample = @(
     @('HP LaserJet Pro M404', 'Ready', 2, 'USB', 'Everyone', 'HP Universal Printing PCL 6', 1), @('Microsoft Print to PDF', 'Ready', 0, 'Saves a file', 'Everyone', 'Microsoft Print To PDF'),

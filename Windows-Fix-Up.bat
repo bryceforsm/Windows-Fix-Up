@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.40'
+$ScriptVersion = '2027.01.01.41'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -2073,12 +2073,27 @@ function Convert-ThemeXaml([xml]$Doc) {
     <Setter Property="Foreground" Value="#1F2328"/>
     <Setter Property="Template">
       <Setter.Value>
+        <!-- An entry with entries of its own (Copy a column) shows an arrow, and opens them beside it, in the same
+             rounded box as the menu. -->
         <ControlTemplate TargetType="MenuItem">
-          <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="10,5,18,5">
-            <ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/>
-          </Border>
+          <Grid>
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="10,5,18,5">
+              <DockPanel>
+                <TextBlock x:Name="Arrow" DockPanel.Dock="Right" Text="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Margin="18,0,-8,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/>
+              </DockPanel>
+            </Border>
+            <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="2" VerticalOffset="-5" AllowsTransparency="True" Focusable="False" PopupAnimation="None"
+                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+              <Border Background="#FFFFFF" BorderBrush="#C9CED6" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,0,8,8">
+                <Border.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.2"/></Border.Effect>
+                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+              </Border>
+            </Popup>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#E8F1FB"/></Trigger>
+            <Trigger Property="HasItems" Value="True"><Setter TargetName="Arrow" Property="Visibility" Value="Visible"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -8362,11 +8377,54 @@ namespace FixUpAudio {
         New-Field 'Access for apps' $(if ($Cam.Blocked) { $Cam.Blocked } else { 'Allowed' })
         New-Field 'In use now by' ($Cam.InUse -join ', ')
     )
+    # The cameras as a table (see New-DetailGrid): what each is (an infrared one is for Windows Hello face sign-in),
+    # how it is connected, its maker and driver (from the device's driver key in the registry: quick, and readable
+    # without administrator rights, where the list of drivers takes seconds) and whether it works.
+    $Extra = @{}
+    if ($Cameras) {
+        $CamMeaning = @{ 10 = 'cannot start'; 28 = 'no driver installed'; 31 = 'not working properly'; 43 = 'stopped after reporting a problem'; 45 = 'not connected' }
+        $CamList = @(foreach ($C in $Cameras) {
+            $Id = "$($C.PNPDeviceID)"; $Code = [int]$C.ConfigManagerErrorCode
+            $Key = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$Id" -ErrorAction SilentlyContinue).Driver)"
+            $Drv = if ($Key) { Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$Key" -ErrorAction SilentlyContinue } else { $null }
+            $DrvDate = $null
+            if ($Drv.DriverDate) { try { $DrvDate = [datetime]::ParseExact("$($Drv.DriverDate)", 'M-d-yyyy', [Globalization.CultureInfo]::InvariantCulture) } catch { } }
+            if ($DrvDate -and $DrvDate.Year -lt 1990) { $DrvDate = $null }
+            $Bus = ($Id -split '\\')[0].ToUpperInvariant()
+            $Maker = "$($C.Manufacturer)".Trim(); if ($Maker -match '^\(Standard') { $Maker = '' }
+            [pscustomobject]@{ Name = "$($C.Name)"; Id = $Id; Code = $Code
+                Kind = $(if ("$($C.Name)" -match '\bIR\b|Infrared') { 'Infrared (Windows Hello)' } else { 'Camera' })
+                Via = $(switch -Regex ($Bus) { '^USB' { 'USB'; break } '^(PCI|ACPI|INTELCAMERA|MIPI|CSI)' { 'Built in'; break } '^SWD$' { 'Software'; break } default { '' } })
+                Maker = $(if ($Maker) { $Maker } else { "$($Drv.ProviderName)" }); Version = "$($Drv.DriverVersion)"; Date = $DrvDate
+                State = $(if (-not $Code) { 'Working' } elseif ($Code -eq 22) { 'Turned off' } else { "Code $Code`: $(if ($CamMeaning[$Code]) { $CamMeaning[$Code] } else { 'a problem' })" }) }
+        })
+        $CamGrid = @{ Noun = 'cameras'; Sort = @{ Key = 'Name' }
+            Columns = @(
+                @{ Key = 'Name'; Title = 'Camera'; Star = 1.8; Min = 160 }
+                @{ Key = 'Via'; Title = 'Connection'; Hint = 'connection'; Width = 96 }
+                @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+                @{ Key = 'Version'; Title = 'Driver'; Kind = 'Version'; Width = 120; Down = $true }
+                @{ Key = 'Date'; Title = 'Driver date'; Kind = 'Date'; Width = 98 }
+                @{ Key = 'State'; Title = 'Status'; Star = 1.0; Min = 90 })
+            Rows = @(foreach ($C in $CamList) {
+                $Row = @{ _Key = $C.Id; Name = $C.Name; Kind = $C.Kind; Via = $C.Via; Maker = $C.Maker; Version = $C.Version; State = $C.State; _NotNew = $true
+                    Date = $(if ($C.Date) { $C.Date.ToString('yyyy-MM-dd') } else { '' })
+                    _Tip = (@($C.Name, $(if ($C.Kind -ne 'Camera') { $C.Kind }), $(if ($C.Version) { "Driver $($C.Version)$(if ($C.Maker) { " by $($C.Maker)" })" }), "Device: $($C.Id)") | Where-Object { $_ }) -join "`n" }
+                $Row._Badge = @(
+                    if ($C.Code -and $C.Code -ne 22) { @{ Text = 'Not working'; Level = 'Problem'; Tip = "$($C.State). Reinstall its driver from the computer maker, or look in Device Manager (Cameras)." } }
+                    if ($C.Code -eq 22) { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Device Manager: right-click it under Cameras and pick Enable device.' } }
+                    if (($C.Kind -like 'Infrared*') -and -not $C.Code) { @{ Text = 'Face sign-in'; Level = 'Ok'; Tip = 'An infrared camera: Windows Hello uses it to sign in with your face (Settings > Accounts > Sign-in options).' } }
+                )
+                $Row
+            }) }
+        $Extra.Table = (@("Camera`tKind`tConnection`tMaker`tDriver`tDriver date`tStatus`tDevice ID") + @($CamList | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Via)`t$($_.Maker)`t$($_.Version)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$($_.State)`t$($_.Id)" })) -join "`r`n"
+        $Extra.Grid = $CamGrid
+    }
     if (-not $Cameras) { Add-Item 'Camera' 'None found' 'Info' 'A laptop camera that is missing may be turned off with a key (often F8 or F10 with a camera icon) or a slider over the lens.' $Fields }
-    elseif (-not $Working) { Add-Item 'Camera' 'Not working' 'Warning' 'Turn the camera on in Device Manager (Cameras), or reinstall its driver from the computer maker.' $Fields }
-    elseif ($Cam.Blocked) { Add-Item 'Camera' 'Apps cannot use it' 'Warning' "Access is $($Cam.Blocked)." $Fields }
-    elseif ($Cam.InUse) { Add-Item 'Camera' "In use by $($Cam.InUse -join ', ')" 'Info' 'Most cameras work for one app at a time: close the other app if another one shows a black picture.' $Fields }
-    else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields }
+    elseif (-not $Working) { Add-Item 'Camera' 'Not working' 'Warning' 'Turn the camera on in Device Manager (Cameras), or reinstall its driver from the computer maker.' $Fields @Extra }
+    elseif ($Cam.Blocked) { Add-Item 'Camera' 'Apps cannot use it' 'Warning' "Access is $($Cam.Blocked)." $Fields @Extra }
+    elseif ($Cam.InUse) { Add-Item 'Camera' "In use by $($Cam.InUse -join ', ')" 'Info' 'Most cameras work for one app at a time: close the other app if another one shows a black picture.' $Fields @Extra }
+    else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields @Extra }
 }
 Invoke-Check 'Printers' {
     $Spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
