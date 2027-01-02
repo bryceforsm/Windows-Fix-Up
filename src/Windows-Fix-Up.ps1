@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.39'
+$ScriptVersion = '2027.01.01.40'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -8112,10 +8112,29 @@ namespace FixUpAudio {
             return ids.ToArray();
         }
         // flow: 0 output (speakers), 1 input (microphones); role 1: the default for music and videos.
-        public static Endpoint Default(int flow) {
+        public static Endpoint Default(int flow) { return Default(flow, 1); }
+        // role 2: the default for calls.
+        public static Endpoint Default(int flow, int role) {
             IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
             IMMDevice device;
-            if (devices.GetDefaultAudioEndpoint(flow, 1, out device) != 0 || device == null) return null;
+            if (devices.GetDefaultAudioEndpoint(flow, role, out device) != 0 || device == null) return null;
+            return Read(device);
+        }
+        // Every turned-on device of a flow, with its volume and mute.
+        public static Endpoint[] All(int flow) {
+            System.Collections.Generic.List<Endpoint> list = new System.Collections.Generic.List<Endpoint>();
+            IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            IMMDeviceCollection found;
+            if (devices.EnumAudioEndpoints(flow, 1, out found) != 0 || found == null) return list.ToArray();
+            int count;
+            found.GetCount(out count);
+            for (int i = 0; i < count; i++) {
+                IMMDevice device;
+                if (found.Item(i, out device) == 0 && device != null) list.Add(Read(device));
+            }
+            return list.ToArray();
+        }
+        static Endpoint Read(IMMDevice device) {
             Endpoint result = new Endpoint();
             string id;
             if (device.GetId(out id) == 0) result.Id = id;
@@ -8146,11 +8165,13 @@ namespace FixUpAudio {
     # The audio devices Windows knows (output: Render, input: Capture): state 1 on, 2 turned off, 4 not present, 8 unplugged.
     function Get-AudioDevices([string]$Kind) {
         foreach ($K in @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$Kind" -ErrorAction SilentlyContinue)) {
-            $State = [int](Get-ItemProperty -LiteralPath $K.PSPath).DeviceState
+            # (the state is the low four bits: the others are flags)
+            $State = [int](Get-ItemProperty -LiteralPath $K.PSPath).DeviceState -band 0xF
             $Props = Get-ItemProperty -LiteralPath (Join-Path $K.PSPath 'Properties') -ErrorAction SilentlyContinue
             $Name = "$($Props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2')"
             $Card = "$($Props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6')"
-            [pscustomobject]@{ Name = $(if ($Card) { "$Name ($Card)" } else { $Name }); State = $State }
+            $Form = $Props.'{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0'
+            [pscustomobject]@{ Name = $(if ($Card) { "$Name ($Card)" } else { $Name }); State = $State; Id = $K.PSChildName.ToLowerInvariant(); Device = $Name; Card = $Card; Form = $(if ($null -ne $Form) { [int]$Form } else { -1 }); Flow = $Kind }
         }
     }
     # Camera or microphone privacy: the policy, the switch for the whole device, the signed-in person's switch, and the
@@ -8221,6 +8242,56 @@ namespace FixUpAudio {
     elseif ($Mic.Blocked) { Add-Item 'Microphone' "$($In.Name): apps cannot use it" 'Warning' "Access is $($Mic.Blocked), so calls and recordings get no sound from it." $Fields }
     elseif ($In.Muted -or $In.Volume -eq 0) { Add-Item 'Microphone' "$($In.Name): $(if ($In.Muted) { 'muted' } else { 'level 0' })" 'Warning' 'Others cannot hear you: Settings > System > Sound > the microphone > Input volume, and unmute it there.' $Fields }
     else { Add-Item 'Microphone' "$($In.Name), level $($In.Volume)%" 'OK' '' $Fields }
+
+    # Every sound device, as a table (see New-DetailGrid): speakers, headphones and microphones, what they are on,
+    # whether each is on, turned off or unplugged, its volume, and which are the defaults (for everything, and for
+    # calls). Devices not connected now (an old headset, a monitor that is off) are kept out of sight until asked for.
+    $Inputs = @(Get-AudioDevices 'Capture')
+    $Levels = @{}; $Defaults = @{}
+    if ($Audio) {
+        foreach ($Flow in 0, 1) {
+            try { foreach ($E in @([FixUpAudio.Audio]::All($Flow))) { if ($E.Id) { $Levels[(($E.Id -split '\.')[-1]).ToLowerInvariant()] = $E } } } catch { }
+            foreach ($Role in 1, 2) { try { $E = [FixUpAudio.Audio]::Default($Flow, $Role); if ($E -and $E.Id) { $Defaults["$Flow$Role"] = (($E.Id -split '\.')[-1]).ToLowerInvariant() } } catch { } }
+        }
+    }
+    $Forms = @{ Render = @{ 1 = 'Speakers'; 2 = 'Line out'; 3 = 'Headphones'; 5 = 'Headset'; 6 = 'Handset'; 8 = 'Digital out'; 9 = 'Display (HDMI)' }
+                Capture = @{ 2 = 'Line in'; 4 = 'Microphone'; 5 = 'Headset mic'; 6 = 'Handset'; 8 = 'Digital in' } }
+    $Sounds = @(foreach ($D in $Outputs + $Inputs) {
+        if (-not $D.Device) { continue }
+        $F = if ($D.Flow -eq 'Render') { 0 } else { 1 }
+        $L = $Levels[$D.Id]
+        [pscustomobject]@{ Name = $D.Device; Card = $D.Card; Id = $D.Id; Output = $F -eq 0
+            Kind = $(if ($Forms[$D.Flow][$D.Form]) { $Forms[$D.Flow][$D.Form] } elseif ($F -eq 0) { 'Output' } else { 'Input' })
+            State = $(switch ($D.State) { 1 { 'On' } 2 { 'Turned off' } 4 { 'Not connected' } 8 { 'Unplugged' } default { '' } })
+            Volume = $(if ($L -and $L.Volume -ge 0) { $L.Volume } else { $null }); Muted = [bool]($L -and $L.Muted)
+            Main = $Defaults["${F}1"] -eq $D.Id; Calls = $Defaults["${F}2"] -eq $D.Id -and $Defaults["${F}1"] -ne $D.Id }
+    })
+    if ($Sounds) {
+        $Grid = @{ Noun = 'sound devices'; Filter = $true; Sort = @{ Key = 'Kind' }
+            Extra = @{ Text = 'devices not connected now'; Tip = 'Sound devices Windows remembers that are not connected now: an old headset, a dock, or a monitor that is off or unplugged.' }
+            Columns = @(
+                @{ Key = 'Name'; Title = 'Device'; Star = 1.6; Min = 160 }
+                @{ Key = 'Kind'; Title = 'Kind'; Width = 112 }
+                @{ Key = 'Card'; Title = 'On'; Hint = 'sound card'; Star = 1.4; Min = 110; Tip = 'Sort by the sound card or device it belongs to' }
+                @{ Key = 'State'; Title = 'Status'; Width = 112 }
+                @{ Key = 'Volume'; Title = 'Volume'; Kind = 'Number'; Width = 84; Down = $true })
+            Rows = @(foreach ($S in $Sounds) {
+                $Row = @{ Name = $S.Name; Kind = $S.Kind; Card = $S.Card; State = $S.State; _Key = $S.Id; _NotNew = $true; _Extra = $S.State -eq 'Not connected'
+                    _Tip = (@("$($S.Name)$(if ($S.Card) { " ($($S.Card))" })", $(if ($S.Output) { 'Sound output' } else { 'Sound input' }), $(if ($S.Main) { 'The default for everything' } elseif ($S.Calls) { 'The default for calls' })) | Where-Object { $_ }) -join "`n" }
+                if ($null -ne $S.Volume) { $Row.Volume = $S.Volume; $Row._Text = @{ Volume = $(if ($S.Muted) { 'Muted' } else { "$($S.Volume)%" }) } }
+                $Row._Badge = @(
+                    if ($S.Main) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = "The $(if ($S.Output) { 'speaker' } else { 'microphone' }) apps use unless they pick another. Change it with the speaker icon by the clock." } }
+                    if ($S.Calls) { @{ Text = 'Calls'; Pill = 'default for calls'; Level = 'Info'; Tip = 'The default for calls (Teams, Zoom and other calling apps), different from the default for everything else.' } }
+                    if ($S.Main -and ($S.Muted -or $S.Volume -eq 0)) { @{ Text = 'Muted'; Level = 'Warning'; Tip = $(if ($S.Output) { 'The default speaker is muted or at 0, so nothing can be heard.' } else { 'The default microphone is muted or at 0, so others cannot hear you.' }) } }
+                    if ($S.State -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off in Settings > System > Sound > All sound devices: turn it on there to use it.' } }
+                )
+                $Row
+            }) }
+        $On = @($Sounds | Where-Object { $_.State -eq 'On' })
+        $OffCount = @($Sounds | Where-Object { $_.State -eq 'Turned off' }).Count
+        $Table = (@("Device`tKind`tOn`tStatus`tVolume`tDefault") + @($Sounds | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Card)`t$($_.State)`t$(if ($_.Muted) { 'Muted' } elseif ($null -ne $_.Volume) { "$($_.Volume)%" })`t$(if ($_.Main) { 'Yes' } elseif ($_.Calls) { 'For calls' })" })) -join "`r`n"
+        Add-Item 'Sound devices' "$(@($On | Where-Object Output).Count) outputs and $(@($On | Where-Object { -not $_.Output }).Count) inputs on$(if ($OffCount) { ", $OffCount turned off" })" 'Info' 'Every speaker, headphone and microphone Windows knows. Click a heading to sort by it; right-click to copy them all as a table.' @($On | ForEach-Object { New-Field $_.Name "$($_.Kind)$(if ($_.Card) { ", $($_.Card)" })" }) -Table $Table -Grid $Grid
+    }
 
     # Camera.
     $Cameras = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -in 'Camera', 'Image' -and $_.Name -notmatch 'scanner|printer' })
@@ -14680,6 +14751,35 @@ function Update-RowMenu($Row, $OpenArgs) {
         Add-MenuCopy $Menu 'Copy' $Node.SelectedText
         [void]$Menu.Items.Add((New-MenuLine))
     }
+    # A table's row under the pointer (see New-GridRow): its value there, the row or the rows picked, a column.
+    $Line = $OpenArgs.OriginalSource
+    while ($Line -and $Line -ne $Row -and -not ($Line -is [System.Windows.Controls.Border] -and $Line.Tag -is [hashtable] -and $Line.Tag.ContainsKey('Cells') -and $Line.Resources.Contains('Table'))) {
+        $Line = if ($Line -is [System.Windows.Media.Visual]) { [System.Windows.Media.VisualTreeHelper]::GetParent($Line) } elseif ($Line -is [System.Windows.FrameworkContentElement]) { $Line.Parent } else { $null }
+    }
+    if ($Line -and $Line -ne $Row) {
+        $T = $Line.Resources['Table']; $Rec = $Line.Tag
+        Select-GridRow $T $Line -Menu
+        # The column under the pointer (the badges' column counts as the first).
+        $Cells = $Line.Child; $X = [System.Windows.Input.Mouse]::GetPosition($Cells).X; $At = 0; $Sum = 0.0
+        for ($d = 0; $d -lt $Cells.ColumnDefinitions.Count; $d++) { $Sum += $Cells.ColumnDefinitions[$d].ActualWidth; if ($X -lt $Sum) { $At = $d; break }; $At = $d }
+        $k = if ($T.HasBadges) { [Math]::Max(0, $At - 1) } else { $At }
+        $C = $T.Columns[[Math]::Min($k, $T.Columns.Count - 1)]
+        $V = Get-GridCellText $C $Rec
+        if ($V) { Add-MenuCopy $Menu "Copy $($C.Title): $(if ($V.Length -gt 40) { $V.Substring(0, 39) + '...' } else { $V })" $V }
+        $Shown = @($T.Rows | Where-Object { $_.Visibility -eq 'Visible' })
+        $Picked = @($Shown | Where-Object { $T.Picked.Contains("$($_.Tag.Key)") })
+        if ($Picked.Count -gt 1) { Add-MenuCopy $Menu "Copy the $($Picked.Count) selected rows (for Excel)" (Get-GridRowsText $T $Picked) }
+        else { Add-MenuCopy $Menu 'Copy this row' (Get-GridRowText $T $Rec) }
+        $From = if ($Picked.Count -gt 1) { $Picked } else { $Shown }
+        $Column = New-Object System.Windows.Controls.MenuItem
+        $Words = New-Object System.Windows.Controls.TextBlock
+        $Words.Text = "Copy a column ($(if ($Picked.Count -gt 1) { "the $($Picked.Count) selected rows" } else { "the $($Shown.Count) rows shown" }))"
+        $Column.Header = $Words
+        foreach ($Each in $T.Columns) { Add-MenuCopy $Column "$($Each.Title)" (@($From | ForEach-Object { Get-GridCellText $Each $_.Tag }) -join "`r`n") }
+        [void]$Menu.Items.Add($Column)
+        if ($Shown.Count -lt $T.Rows.Count -and $Shown.Count) { Add-MenuCopy $Menu "Copy the $($Shown.Count) rows shown (for Excel)" (Get-GridRowsText $T $Shown) }
+        [void]$Menu.Items.Add((New-MenuLine))
+    }
     if ($Item.Value) {
         $Short = if ($Item.Value.Length -gt 40) { $Item.Value.Substring(0, 39) + '...' } else { $Item.Value }
         Add-MenuCopy $Menu "Copy `"$Short`"" $Item.Value
@@ -14687,7 +14787,8 @@ function Update-RowMenu($Row, $OpenArgs) {
     # Fields with names of their own (IPv4 address, Build) get an entry each; a list (members, connections) is copied whole.
     $Fields = @($Item.Fields)
     $IsList = $Item.Table -or $Fields.Count -gt 8 -or @($Fields | Where-Object { -not $_.Label }).Count
-    if ($Fields.Count -and -not $IsList) { foreach ($F in $Fields) { Add-MenuCopy $Menu "Copy $($F.Label)" $F.Value } }
+    if ($Item.Grid) { } # (a table: its rows and columns are copied from its own entries, above)
+    elseif ($Fields.Count -and -not $IsList) { foreach ($F in $Fields) { Add-MenuCopy $Menu "Copy $($F.Label)" $F.Value } }
     elseif ($Fields.Count) { Add-MenuCopy $Menu 'Copy the list' (@($Fields | ForEach-Object { if ($_.Label) { "$($_.Label)`t$($_.Value)" } else { $_.Value } }) -join "`r`n") }
     $Commands = @($Fields | Where-Object { $_.Copy } | ForEach-Object { $_.Copy } | Select-Object -Unique) # (program updates)
     if ($Commands) { Add-MenuCopy $Menu 'Copy the commands' ($Commands -join "`r`n") }
@@ -14877,7 +14978,7 @@ function New-DetailGrid($Item) {
     if (-not $script:Det.GridSort.ContainsKey($Item.Name)) {
         $script:Det.GridSort[$Item.Name] = if ($G.Sort) { @{ Key = "$($G.Sort.Key)"; Down = [bool]$G.Sort.Down } } else { @{ Key = $First; Down = $false } }
     }
-    $T = @{ Name = $Item.Name; G = $G; Columns = $Columns; First = $First; SizeKey = $SizeKey; Rows = New-Object System.Collections.ArrayList; Heads = @{}; Query = ''; Only = ''; Pills = @(); Count = $null; Body = $null; Empty = $null; Noun = $Noun; Sum = $null; Local = -not $script:Det.Target }
+    $T = @{ Picked = (New-Object 'System.Collections.Generic.HashSet[string]'); Anchor = ''; Name = $Item.Name; G = $G; Columns = $Columns; First = $First; SizeKey = $SizeKey; Rows = New-Object System.Collections.ArrayList; Heads = @{}; Query = ''; Only = ''; Pills = @(); Count = $null; Body = $null; Empty = $null; Noun = $Noun; Sum = $null; Local = -not $script:Det.Target }
 
     $Records = @(ConvertTo-GridRecords $G $Columns)
     $T.Records = $Records; Measure-GridSizes $T
@@ -15006,6 +15107,41 @@ function Get-GridRowTip($T, $Rec) {
     if ($Rec.Data._Folder -and $T.Local) { $Tip += 'Double-click to open its folder.' }
     if ($Tip) { return ($Tip -join "`n") } else { return $null }
 }
+# Selecting rows, to copy only some (see Update-RowMenu): a click selects one row (again: none), Ctrl+click adds or
+# takes away one, Shift+click selects every row shown from the last one clicked. Rows are picked by their key ($T.Picked), so
+# a pick stays through sorting, filtering and live updates.
+function Select-GridRow($T, $Row, [switch]$Menu) {
+    $Key = "$($Row.Tag.Key)"
+    $Mods = [System.Windows.Input.Keyboard]::Modifiers
+    if ($Menu) { if (-not $T.Picked.Contains($Key)) { $T.Picked.Clear(); [void]$T.Picked.Add($Key); $T.Anchor = $Key } }
+    elseif ($Mods -band [System.Windows.Input.ModifierKeys]::Shift -and $T.Anchor) {
+        $Shown = @($T.Rows | Where-Object { $_.Visibility -eq 'Visible' })
+        $From = -1; $To = -1
+        for ($i = 0; $i -lt $Shown.Count; $i++) { $K = "$($Shown[$i].Tag.Key)"; if ($K -eq $T.Anchor) { $From = $i }; if ($K -eq $Key) { $To = $i } }
+        if ($From -lt 0) { $From = $To }
+        if (-not ($Mods -band [System.Windows.Input.ModifierKeys]::Control)) { $T.Picked.Clear() }
+        foreach ($i in [Math]::Min($From, $To)..[Math]::Max($From, $To)) { [void]$T.Picked.Add("$($Shown[$i].Tag.Key)") }
+    }
+    elseif ($Mods -band [System.Windows.Input.ModifierKeys]::Control) { if (-not $T.Picked.Remove($Key)) { [void]$T.Picked.Add($Key) }; $T.Anchor = $Key }
+    else { $Only = $T.Picked.Count -eq 1 -and $T.Picked.Contains($Key); $T.Picked.Clear(); if (-not $Only) { [void]$T.Picked.Add($Key) }; $T.Anchor = $Key }
+    Update-GridPicks $T
+}
+function Update-GridPicks($T) {
+    foreach ($R in $T.Rows) {
+        $R.Background = if ($T.Picked.Contains("$($R.Tag.Key)")) { New-Brush '#E8F1FB' } elseif ($R.IsMouseOver) { New-Brush '#F3F6FA' } else { [System.Windows.Media.Brushes]::Transparent }
+    }
+}
+# What to copy from a table: rows as lines of tab-separated values under the headings (they paste into Excel as a
+# table), one row as "Heading: value" lines and its tip's other lines, or one column's values.
+function Get-GridRowsText($T, $Rows) {
+    (@(($T.Columns | ForEach-Object { "$($_.Title)" }) -join "`t") + @($Rows | ForEach-Object { $Rec = $_.Tag; ($T.Columns | ForEach-Object { (Get-GridCellText $_ $Rec) -replace '[\t\r\n]+', ' ' }) -join "`t" })) -join "`r`n"
+}
+function Get-GridRowText($T, $Rec) {
+    $Lines = @($T.Columns | ForEach-Object { $V = Get-GridCellText $_ $Rec; if ($V) { "$($_.Title): $V" } })
+    $Name = Get-GridCellText $T.Columns[0] $Rec
+    $Lines += @("$($Rec.Data._Tip)" -split "`n" | Where-Object { $_ -and $_ -ne $Name -and $Lines -notcontains $_ })
+    $Lines -join "`r`n"
+}
 # One row of a table. Its cells are kept with it ($Rec.Cells) so that a live update can change their numbers in place.
 function New-GridRow($T, $Rec) {
     $R = $Rec.Data
@@ -15071,8 +15207,11 @@ function New-GridRow($T, $Rec) {
     }
     $Row.Child = $Grid
     $Row.ToolTip = Get-GridRowTip $T $Rec
-    $Row.Add_MouseEnter({ $this.Background = New-Brush '#F3F6FA' })
-    $Row.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
+    $Row.Resources['Table'] = $T
+    if ($T.Picked.Contains("$($Rec.Key)")) { $Row.Background = New-Brush '#E8F1FB' }
+    $Row.Add_MouseEnter({ if (-not $this.Resources['Table'].Picked.Contains("$($this.Tag.Key)")) { $this.Background = New-Brush '#F3F6FA' } })
+    $Row.Add_MouseLeave({ $this.Background = if ($this.Resources['Table'].Picked.Contains("$($this.Tag.Key)")) { New-Brush '#E8F1FB' } else { [System.Windows.Media.Brushes]::Transparent } })
+    $Row.Add_MouseLeftButtonUp({ Select-GridRow $this.Resources['Table'] $this })
     if ($T.Local -and $R._Folder) {
         $Row.Add_MouseLeftButtonDown({
             param($S, $E)
@@ -15173,6 +15312,7 @@ function Update-DetailGrid($T, [switch]$Sort) {
             $H.Title.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#4B5563' })
         }
     }
+    Update-GridPicks $T
     $Shown = 0; $Of = 0
     foreach ($R in $T.Rows) {
         $Rec = $R.Tag

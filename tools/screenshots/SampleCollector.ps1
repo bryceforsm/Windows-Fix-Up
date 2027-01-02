@@ -87,6 +87,21 @@ $DriverGrid = @{ Noun = 'drivers'; New = 'Installed'; Filter = $true; Sort = @{ 
         @(foreach ($D in $WindowsSample) { @{ Name = $D[0]; Kind = $D[1]; Maker = 'Microsoft'; Version = $D[2]; Date = '2006-06-21'; Installed = ''; _Extra = $true } }) }
 Add-Item 'Drivers' "$($DriverSample.Count) from other makers, $($WindowsSample.Count) of Windows' own" 'Info' 'The drivers from other makers: the ones that go wrong, and the ones the computer maker''s update tool updates. Click a heading to sort by it.' @($DriverSample | ForEach-Object { New-Field $_[0] "$($_[2]), $($_[3])" }) -Grid $DriverGrid
 Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%' 'OK'
+# Sound devices: a generic sample (name, kind, card, status, volume, default: 1 everything, 2 calls; extra: not connected).
+$SoundSample = @(
+    @('Speakers', 'Speakers', 'Realtek(R) Audio', 'On', 45, 1), @('Headphones', 'Headphones', 'Realtek(R) Audio', 'Unplugged', $null, 0), @('Headset', 'Headset', 'Jabra Evolve2 65', 'On', 60, 2),
+    @('Dell P2422H', 'Display (HDMI)', 'Intel(R) Display Audio', 'On', 100, 0), @('Microphone Array', 'Microphone', 'Intel(R) Smart Sound Technology for Digital Microphones', 'On', 80, 1),
+    @('Headset Microphone', 'Headset mic', 'Jabra Evolve2 65', 'On', 72, 2), @('Stereo Mix', 'Input', 'Realtek(R) Audio', 'Turned off', $null, 0),
+    @('LG HDR 4K', 'Display (HDMI)', 'Intel(R) Display Audio', 'Not connected', $null, 0), @('Headphones', 'Headphones', 'WH-1000XM4', 'Not connected', $null, 0))
+$SoundGrid = @{ Noun = 'sound devices'; Filter = $true; Sort = @{ Key = 'Kind' }
+    Extra = @{ Text = 'devices not connected now'; Tip = 'Sound devices Windows remembers that are not connected now.' }
+    Columns = @(@{ Key = 'Name'; Title = 'Device'; Star = 1.6; Min = 160 }, @{ Key = 'Kind'; Title = 'Kind'; Width = 112 }, @{ Key = 'Card'; Title = 'On'; Hint = 'sound card'; Star = 1.4; Min = 110 },
+        @{ Key = 'State'; Title = 'Status'; Width = 112 }, @{ Key = 'Volume'; Title = 'Volume'; Kind = 'Number'; Width = 84; Down = $true })
+    Rows = @(foreach ($S in $SoundSample) { $R = @{ _Key = "$($S[0])|$($S[2])"; Name = $S[0]; Kind = $S[1]; Card = $S[2]; State = $S[3]; _NotNew = $true; _Extra = $S[3] -eq 'Not connected'; _Tip = "$($S[0]) ($($S[2]))" }
+        if ($null -ne $S[4]) { $R.Volume = $S[4]; $R._Text = @{ Volume = "$($S[4])%" } }
+        $R._Badge = @(if ($S[5] -eq 1) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = 'The default.' } }; if ($S[5] -eq 2) { @{ Text = 'Calls'; Pill = 'default for calls'; Level = 'Info'; Tip = 'The default for calls.' } }; if ($S[3] -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off.' } })
+        $R }) }
+Add-Item 'Sound devices' '3 outputs and 2 inputs on, 1 turned off' 'Info' 'Every speaker, headphone and microphone Windows knows. Click a heading to sort by it.' @($SoundSample | Where-Object { $_[3] -eq 'On' } | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $SoundGrid
 # Printers: a generic sample, with a print server's printers for one account and one for another.
 $PrinterSample = @(
     @('HP LaserJet Pro M404', 'Ready', 2, 'USB', 'Everyone', 'HP Universal Printing PCL 6', 1), @('Microsoft Print to PDF', 'Ready', 0, 'Saves a file', 'Everyone', 'Microsoft Print To PDF'),
