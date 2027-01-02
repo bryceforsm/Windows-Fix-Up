@@ -90,7 +90,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.14'
+$ScriptVersion = '2027.01.01.15'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3673,6 +3673,124 @@ function Format-Age([datetime]$When) {
     return "$([Math]::Round($Days / 365.25, 1)) years ago"
 }
 function Get-Events([hashtable]$Filter, [int]$Max = 500) { return @(Get-WinEvent -FilterHashtable $Filter -MaxEvents $Max -ErrorAction SilentlyContinue) }
+# An event's fields by name.
+function Get-EventFields($E) { $H = @{}; try { foreach ($D in ([xml]$E.ToXml()).Event.EventData.Data) { $H["$($D.Name)"] = "$($D.'#text')" } } catch { }; $H }
+# Each start of Windows since $Since, newest first: when the kernel started (When); the kind of start (Kind: 0 a full
+# start, 1 Fast Startup, 2 from hibernation); how long the firmware (BIOS/UEFI) took before Windows (Firmware, s); the
+# wait for a BitLocker PIN (PinWait, s); how long Windows took to load, until its event log was running (Load, s: the
+# kernel, drivers and first services); the computer's Group Policy time (Policy, s); and Windows' own measurement of
+# the whole start where it still makes one (Measured, MainPath, PostBoot: Diagnostics-Performance event 100, which
+# newer versions of Windows no longer write). The kernel and boot events are in the System log, readable by anyone.
+function Get-StartTimings([datetime]$Since) {
+    $Sys = @(Get-WinEvent -MaxEvents 3000 -ErrorAction SilentlyContinue -FilterHashtable @(
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 12; StartTime = $Since }
+        @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Boot'; Id = 27, 30, 32; StartTime = $Since }
+        @{ LogName = 'System'; ProviderName = 'EventLog'; Id = 6005; StartTime = $Since }))
+    $Policy = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-GroupPolicy/Operational'; Id = 8000; StartTime = $Since })
+    $Perf = @(Get-WinEvent -MaxEvents 300 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 100; StartTime = $Since })
+    $Starts = @($Sys | Where-Object { $_.Id -eq 12 -and $_.ProviderName -eq 'Microsoft-Windows-Kernel-General' } | Sort-Object TimeCreated -Descending)
+    $Newer = $null
+    foreach ($S in $Starts) {
+        $F = Get-EventFields $S
+        $Kernel = try { [datetime]::Parse($F['StartTime']).ToLocalTime() } catch { $S.TimeCreated }
+        if ([Math]::Abs(($Kernel - $S.TimeCreated).TotalMinutes) -gt 10) { $Kernel = $S.TimeCreated }
+        $Until = if ($Newer) { $Newer } else { $Kernel.AddHours(1) }
+        $Near = { param([string]$Provider, [int]$Id, [double]$Minutes) @($Sys | Where-Object { $_.ProviderName -eq $Provider -and $_.Id -eq $Id -and $_.TimeCreated -ge $Kernel.AddSeconds(-5) -and $_.TimeCreated -le $Kernel.AddMinutes($Minutes) -and $_.TimeCreated -lt $Until } | Sort-Object TimeCreated | Select-Object -First 1) }
+        $Kind = & $Near 'Microsoft-Windows-Kernel-Boot' 27 2
+        $Fw = & $Near 'Microsoft-Windows-Kernel-Boot' 30 2
+        $Pin = & $Near 'Microsoft-Windows-Kernel-Boot' 32 2
+        $Log = & $Near 'EventLog' 6005 5
+        $Gp = @($Policy | Where-Object { $_.TimeCreated -ge $Kernel -and $_.TimeCreated -le $Kernel.AddMinutes(15) -and $_.TimeCreated -lt $Until } | Sort-Object TimeCreated | Select-Object -First 1)
+        $Pm = @($Perf | Where-Object { $_.TimeCreated -ge $Kernel -and $_.TimeCreated -le $Kernel.AddMinutes(30) -and $_.TimeCreated -lt $Until } | Select-Object -First 1)
+        $FwF = if ($Fw) { Get-EventFields $Fw[0] } else { @{} }
+        $FwMs = [double]"0$($FwF['StartOSImageStart'])"; if (-not $FwMs) { $FwMs = [double]"0$($FwF['LoadOSImageStart'])" }
+        $PmF = if ($Pm) { Get-EventFields $Pm[0] } else { @{} }
+        [pscustomobject]@{
+            When = $Kernel; Logged = $S.TimeCreated
+            Kind = $(if ($Kind) { [int]"0$((Get-EventFields $Kind[0])['BootType'])" } else { -1 })
+            Firmware = $(if ($FwMs -gt 0 -and $FwMs -lt 600000) { [Math]::Round($FwMs / 1000, 1) } else { $null })
+            PinWait = $(if ($Pin) { [Math]::Round([double]"0$((Get-EventFields $Pin[0])['BitlockerUserInputTime'])" / 1000, 1) } else { 0 })
+            Load = $(if ($Log) { [Math]::Round(($Log[0].TimeCreated - $Kernel).TotalSeconds, 1) } else { $null })
+            Policy = $(if ($Gp) { [int]"0$((Get-EventFields $Gp[0])['PolicyElaspedTimeInSeconds'])" } else { $null })
+            Measured = $(if ($PmF['BootTime']) { [Math]::Round([double]$PmF['BootTime'] / 1000) } else { $null })
+            MainPath = $(if ($PmF['MainPathBootTime']) { [Math]::Round([double]$PmF['MainPathBootTime'] / 1000) } else { $null })
+            PostBoot = $(if ($PmF['BootPostBootTime']) { [Math]::Round([double]$PmF['BootPostBootTime'] / 1000) } else { $null })
+        }
+        $Newer = $Kernel
+    }
+}
+# Each sign-in since $Since (the session manager's event 21: an account, at this computer or remotely), newest first,
+# and how long until it was ready: the desktop (Desktop, s: the shell's sign-in tasks, "AllLogonTasks", done), then
+# the startup programs, which Explorer starts one after another (Run keys and the Startup folder, events 9707 and
+# 9708; Store apps that start at sign-in, 62408 and 62409) and when all of them had started (Done, s). Programs: each
+# one's name, when it started (At, s after signing in) and how long starting it took (Took, s). Policy: the person's
+# Group Policy time (event 8001). The shell keeps a few weeks of this; older sign-ins have no times.
+function Get-SignInTimings([datetime]$Since) {
+    $Logons = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21; StartTime = $Since } |
+        Where-Object { "$($_.Properties[0].Value)" -match '\\' } | Sort-Object TimeCreated -Descending)
+    if (-not $Logons) { return }
+    $Shell = @(Get-WinEvent -MaxEvents 20000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-Shell-Core/Operational'; Id = 62171, 9706, 9707, 9708, 62408, 62409; StartTime = $Since.AddMinutes(-1) } | Sort-Object TimeCreated)
+    $Policy = @(Get-WinEvent -MaxEvents 500 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-GroupPolicy/Operational'; Id = 8001; StartTime = $Since })
+    $Newer = $null
+    foreach ($L in $Logons) {
+        $T = $L.TimeCreated
+        $Until = @($T.AddMinutes(10), $(if ($Newer) { $Newer } else { $T.AddMinutes(10) }) | Sort-Object)[0]
+        $Mine = @($Shell | Where-Object { $_.TimeCreated -ge $T.AddSeconds(-5) -and $_.TimeCreated -le $Until })
+        $Desk = @($Mine | Where-Object { $_.Id -eq 62171 -and "$((Get-EventFields $_)['TaskName'])" -eq 'AllLogonTasks' } | Select-Object -First 1)
+        # Each program: its start, paired with the next finish of the same command.
+        $Programs = New-Object System.Collections.Generic.List[object]
+        $Open = @{}
+        foreach ($E in @($Mine | Where-Object { $_.Id -in 9707, 9708, 62408, 62409 })) {
+            $Cmd = "$((Get-EventFields $E)['Command'])".Trim()
+            if ($E.Id -in 9707, 62408) { $Open[$Cmd] = $E.TimeCreated; continue }
+            if (-not $Open.ContainsKey($Cmd)) { continue }
+            # (the shell logs the file name and its arguments; a generic name, setup or update, keeps its arguments)
+            $Words = @(($Cmd -replace '"', '') -split '\s+' | Where-Object { $_ })
+            $Name = [IO.Path]::GetFileNameWithoutExtension((Split-Path -Leaf $Words[0]))
+            if ($Name -match '^(setup|update|updater|install|installer|launcher|run|start|cmd|wscript|cscript|rundll32|powershell|pwsh)$' -and $Words.Count -gt 1) { $Name = ("$Name $($Words[1..([Math]::Min(2, $Words.Count - 1))] -join ' ')") }
+            if ($Name.Length -gt 48) { $Name = $Name.Substring(0, 45) + '...' }
+            $Programs.Add([pscustomobject]@{ Name = $Name; At = [Math]::Round(($Open[$Cmd] - $T).TotalSeconds, 1); Took = [Math]::Round(($E.TimeCreated - $Open[$Cmd]).TotalSeconds, 1) })
+            $Open.Remove($Cmd)
+        }
+        $Last = @($Mine | Where-Object { $_.Id -in 9706, 9708, 62409 } | Sort-Object TimeCreated -Descending | Select-Object -First 1)
+        $Gp = @($Policy | Where-Object { $_.TimeCreated -ge $T.AddSeconds(-30) -and $_.TimeCreated -le $Until -and "$((Get-EventFields $_)['IsMachine'])" -ne '1' } | Sort-Object TimeCreated | Select-Object -First 1)
+        [pscustomobject]@{
+            When = $T; Account = "$($L.Properties[0].Value)"
+            Desktop = $(if ($Desk) { [Math]::Round(($Desk[0].TimeCreated - $T).TotalSeconds, 1) } else { $null })
+            Done = $(if ($Last) { [Math]::Round(($Last[0].TimeCreated - $T).TotalSeconds, 1) } else { $null })
+            Programs = $Programs.ToArray()
+            Policy = $(if ($Gp) { [int]"0$((Get-EventFields $Gp[0])['PolicyElaspedTimeInSeconds'])" } else { $null })
+        }
+        $Newer = $T
+    }
+}
+# A start in words, for the timeline: "A full start. The firmware (BIOS/UEFI) took 16.7 s before Windows, then Windows
+# took 10.4 s to load."
+function Format-StartTiming($S) {
+    if (-not $S) { return '' }
+    $Kind = switch ($S.Kind) { 0 { 'A full start.' } 1 { 'A Fast Startup start (from a copy of Windows saved at shutdown, so not a full restart).' } 2 { 'Resumed from hibernation.' } default { '' } }
+    $Parts = @(
+        $Kind
+        $(if ($S.Firmware -and $S.Load) { "The firmware (BIOS/UEFI) took $($S.Firmware) s before Windows, then Windows took $($S.Load) s to load." } elseif ($S.Firmware) { "The firmware (BIOS/UEFI) took $($S.Firmware) s before Windows." } elseif ($S.Load) { "Windows took $($S.Load) s to load." })
+        $(if ($S.PinWait -ge 1) { "It waited $($S.PinWait) s for the BitLocker PIN." })
+        $(if ($S.Policy -ge 5) { "The computer's Group Policy took $($S.Policy) s." })
+        $(if ($S.Measured) { "Windows timed the whole start at $($S.Measured) s$(if ($S.MainPath -and $S.PostBoot) { " ($($S.MainPath) s to the desktop, then $($S.PostBoot) s for the startup programs)" })." })
+    ) | Where-Object { $_ }
+    return ($Parts -join ' ')
+}
+# A sign-in in words: "The desktop was ready after 2.1 s, and its 12 startup programs had all started after 27.3 s
+# (the slowest: GG 5.3 s, Battle.net 5 s, steam 4.5 s)."
+function Format-SignInTiming($I) {
+    if (-not $I -or ($null -eq $I.Desktop -and $null -eq $I.Done)) { return '' }
+    $Slow = @($I.Programs | Sort-Object Took -Descending | Where-Object { $_.Took -ge 1 } | Select-Object -First 3 | ForEach-Object { "$($_.Name) $($_.Took) s" })
+    $Parts = @(
+        $(if ($null -ne $I.Desktop -and $I.Done -and @($I.Programs).Count) { "The desktop was ready after $($I.Desktop) s, and its $(@($I.Programs).Count) startup program$(if (@($I.Programs).Count -ne 1) { 's' }) had all started after $($I.Done) s$(if ($Slow) { " (the slowest: $($Slow -join ', '))" })." }
+          elseif ($null -ne $I.Desktop) { "The desktop was ready after $($I.Desktop) s." }
+          else { "Its startup programs had all started after $($I.Done) s." })
+        $(if ($I.Policy -ge 5) { "Group Policy took $($I.Policy) s." })
+    ) | Where-Object { $_ }
+    return ($Parts -join ' ')
+}
 function Get-TopList($Groups, [int]$First = 6) { return (($Groups | Sort-Object Count -Descending | Select-Object -First $First | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ') }
 # The program file named in an event (Application Error, Application Hang): its first value that is a full .exe path.
 function Get-EventExePath($Event) { "$(@($Event.Properties | ForEach-Object { "$($_.Value)" } | Where-Object { $_ -match '^[A-Za-z]:\\.+\.exe$' })[0])" }
@@ -4728,8 +4846,14 @@ Invoke-Check 'Timeline' {
         Add-Event $_.TimeCreated 'Power' "$(if ($Type -match 'restart|neu') { 'Restart' } else { 'Shutdown' }) requested by $Who" -Detail ((@($(if ($Why) { "$($Why.TrimEnd('.'))." }), $Up) | Where-Object { $_ }) -join ' ')
         $_.TimeCreated
     })
+    # Each start's timings (the firmware, loading Windows, the kind of start: see Get-StartTimings).
+    $StartTimes = @(Get-StartTimings $Since14)
     foreach ($E in (& $From 'Microsoft-Windows-Kernel-General')) {
-        if ($E.Id -eq 12) { Add-Event $E.TimeCreated 'Power' 'Windows started' -Row 'Startup time' }
+        if ($E.Id -eq 12) {
+            $T = @($StartTimes | Where-Object { [Math]::Abs(($_.Logged - $E.TimeCreated).TotalSeconds) -lt 2 } | Select-Object -First 1)
+            $In = if ($T -and $null -ne $T[0].Firmware -and $null -ne $T[0].Load) { " in $([Math]::Round($T[0].Firmware + $T[0].Load)) s" } else { '' }
+            Add-Event $E.TimeCreated 'Power' "Windows started$In$(if ($T -and $T[0].Kind -eq 1) { ' (Fast Startup)' })" -Row 'Startup time' -Detail $(if ($T) { Format-StartTiming $T[0] } else { '' })
+        }
         elseif (-not @($Asked | Where-Object { $E.TimeCreated -ge $_ -and ($E.TimeCreated - $_).TotalMinutes -lt 10 }).Count) { Add-Event $E.TimeCreated 'Power' 'Windows shut down' -Detail (& $UpFor $E.TimeCreated) }
     }
     $Sleeps = @(@((& $From 'Microsoft-Windows-Kernel-Power') | Where-Object { $_.Id -eq 42 }) + @(& $From 'Microsoft-Windows-Power-Troubleshooter'))
@@ -4747,6 +4871,8 @@ Invoke-Check 'Timeline' {
     # computer below). A lock and its unlock name the account and say
     # how long it stayed locked; the lock Windows makes for a moment while signing in is left out. A day with many locks is
     # one entry. Both logs are readable without administrator rights.
+    # How long each sign-in took until the desktop and the startup programs were ready (see Get-SignInTimings).
+    $SignIns = @(Get-SignInTimings $Since14)
     $Sessions = @(Get-WinEvent -MaxEvents 2000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 23, 24, 25; StartTime = $Since14 })
     foreach ($E in $Sessions) {
         $Who = "$($E.Properties[0].Value)"
@@ -4754,7 +4880,12 @@ Invoke-Check 'Timeline' {
         $Source = if ($E.Properties.Count -gt 2) { "$($E.Properties[2].Value)" } else { '' }
         $Where = if ($Source -and $Source -ne 'LOCAL') { "Remotely, from $Source (Remote Desktop)." } elseif ($Source) { 'At this computer.' } else { '' }
         switch ($E.Id) {
-            21 { Add-Event $E.TimeCreated 'Session' "Signed in: $Who" -Row 'Signed in' -Detail $Where }
+            21 {
+                $R = @($SignIns | Where-Object { $_.Account -eq $Who -and [Math]::Abs(($_.When - $E.TimeCreated).TotalSeconds) -lt 2 } | Select-Object -First 1)
+                $Ready = if ($R -and $null -ne $R[0].Done) { " (ready after $([Math]::Round($R[0].Done)) s)" } elseif ($R -and $null -ne $R[0].Desktop) { " (desktop after $([Math]::Round($R[0].Desktop)) s)" } else { '' }
+                $Level = if ($R -and $R[0].Done -ge 120) { 'Warning' } else { 'Info' }
+                Add-Event $E.TimeCreated 'Session' "Signed in: $Who$Ready" $Level 'Signed in' ((@($Where, $(if ($R) { Format-SignInTiming $R[0] })) | Where-Object { $_ }) -join ' ')
+            }
             23 { Add-Event $E.TimeCreated 'Session' "Signed out: $Who" -Row 'Signed in' }
             25 { Add-Event $E.TimeCreated 'Session' "Reconnected: $Who" -Row 'Signed in' -Detail $Where }
         }
@@ -5930,18 +6061,68 @@ Invoke-Check 'Startup programs' {
     else { Add-Item 'Startup programs' "$($Names.Count)" 'Info' (($Names) -join ', ') $Fields }
 }
 Invoke-Check 'Startup time' {
-    # Windows' own measurement of each start (event 100), from power on to a usable desktop. Needs administrator rights.
-    $Starts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 100 } -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object {
-        $Data = ([xml]$_.ToXml()).Event.EventData.Data
-        $Ms = ($Data | Where-Object { $_.Name -eq 'BootTime' } | Select-Object -First 1).'#text'
-        if ($Ms) { [PSCustomObject]@{ When = $_.TimeCreated; Seconds = [double]$Ms / 1000 } }
+    # How long Windows takes to start, and to be ready after signing in (see Get-StartTimings and Get-SignInTimings):
+    # the last start and sign-in, the averages of the last 30 days, the startup programs that are slow again and again,
+    # and what would help.
+    $Since = (Get-Date).AddDays(-30)
+    $Starts = @(Get-StartTimings $Since)
+    $Ins = @(Get-SignInTimings $Since | Where-Object { $null -ne $_.Done -or $null -ne $_.Desktop })
+    if (-not $Starts -and -not $Ins) { return }
+    $S = if ($Starts) { $Starts[0] } else { $null }
+    $I = if ($Ins) { $Ins[0] } else { $null }
+    $UpTime = { param($X) if ($null -ne $X.Firmware -and $null -ne $X.Load) { [Math]::Round($X.Firmware + $X.Load, 1) } elseif ($null -ne $X.Load) { $X.Load } else { $X.Measured } }
+    $Average = { param($Values) $V = @($Values | Where-Object { $null -ne $_ }); if ($V.Count -ge 2) { $Sum = 0.0; foreach ($X in $V) { $Sum += [double]$X }; [Math]::Round($Sum / $V.Count, 1) } }
+    $Up = if ($S) { & $UpTime $S } else { $null }
+    $Ready = if ($I) { $(if ($null -ne $I.Done) { $I.Done } else { $I.Desktop }) } else { $null }
+    $KindText = { param($K) switch ($K) { 0 { 'a full start' } 1 { 'Fast Startup (from a copy of Windows saved at shutdown)' } 2 { 'from hibernation' } default { '' } } }
+    $Slow = if ($I) { @($I.Programs | Sort-Object Took -Descending | Where-Object { $_.Took -ge 1 } | Select-Object -First 5) } else { @() }
+    # A program among the 3 slowest at most sign-ins (at least 3 of them, and over 3 s each time) is a steady cost.
+    $Often = @(if ($Ins.Count -ge 3) {
+        @($Ins | ForEach-Object { $_.Programs | Sort-Object Took -Descending | Where-Object { $_.Took -ge 3 } | Select-Object -First 3 | ForEach-Object Name }) | Group-Object |
+            Where-Object { $_.Count -ge [Math]::Max(3, [Math]::Ceiling($Ins.Count / 2)) } | Sort-Object Count -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Name) ($($_.Count) of $($Ins.Count) sign-ins)" }
     })
-    if (-not $Starts) { return }
-    $Last = $Starts[0]
-    $Average = ($Starts | Measure-Object Seconds -Average).Average
-    $Level = if ($Last.Seconds -ge 120) { 'Note' } else { 'Info' }
-    $Detail = if ($Level -eq 'Note') { 'Windows takes a long time to start. Fewer startup programs, a solid-state drive instead of a hard drive, and up-to-date drivers help.' } else { '' }
-    Add-Item 'Startup time' "$([int]$Last.Seconds) seconds (on $($Last.When.ToString('yyyy-MM-dd')))" $Level $Detail -Fields @((New-Field "Average of the last $($Starts.Count)" "$([int]$Average) seconds"))
+    $Fast = try { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop).HiberbootEnabled } catch { $null }
+    $AvgUp = & $Average @($Starts | ForEach-Object { & $UpTime $_ })
+    $AvgReady = & $Average @($Ins | ForEach-Object { if ($null -ne $_.Done) { $_.Done } else { $_.Desktop } })
+
+    $Advice = New-Object System.Collections.Generic.List[string]
+    if ($S -and $S.Firmware -ge 25) { $Advice.Add("The firmware (BIOS/UEFI) takes $($S.Firmware) s before Windows even starts. Turning on Fast Boot in its settings, unplugging USB drives the computer does not start from, and putting Windows' drive first in the boot order shorten it.") }
+    if ($S -and $S.Load -ge 45) { $Advice.Add("Windows takes $($S.Load) s to load. That is usually a hard drive instead of a solid-state drive (SSD), or a slow driver; Windows and driver updates help.") }
+    $Gp = @(@($(if ($S) { $S.Policy }), $(if ($I) { $I.Policy })) | Where-Object { $_ -ge 30 } | Sort-Object -Descending)
+    if ($Gp) { $Advice.Add("Group Policy took $($Gp[0]) s. That is usually a slow connection to the organization's network or servers; the IT department can look into it.") }
+    if ($I -and $I.Done -ge 90) {
+        $One = @($I.Programs | Where-Object { $_.Took -ge 30 } | Sort-Object Took -Descending | Select-Object -First 1)
+        $Advice.Add("After signing in, it took $($I.Done) s until all $(@($I.Programs).Count) startup programs had started$(if ($One) { "; $($One[0].Name) alone took $($One[0].Took) s" }). Turning off the ones you do not need (Task Manager > Startup apps) makes the computer ready sooner.")
+    }
+    elseif ($Often -and $AvgReady -ge 60) {
+        $Names = @($Often | ForEach-Object { ($_ -split ' \(')[0] }) -join ', '
+        $Advice.Add("$Names $(if ($Often.Count -eq 1) { 'is' } else { 'are' }) among the slowest startup programs at most sign-ins; turning off the ones you do not need (Task Manager > Startup apps) makes the computer ready sooner.")
+    }
+    if ($S -and $S.Measured -ge 120 -and -not $Advice.Count) { $Advice.Add('Windows takes a long time to start. Fewer startup programs, a solid-state drive instead of a hard drive, and up-to-date drivers help.') }
+    $Level = if ($Advice.Count) { 'Note' } else { 'Info' }
+
+    $Value = (@(
+        $(if ($null -ne $Up) { "Starts in $Up s" })
+        $(if ($null -ne $Ready) { "$(if ($null -ne $Up) { 'ready' } else { 'Ready' }) $Ready s after signing in" })
+    ) | Where-Object { $_ }) -join ', '
+    $Fields = @(
+        $(if ($S) { New-Field 'Last start' "$($S.When.ToString('yyyy-MM-dd HH:mm'))$(if (& $KindText $S.Kind) { ", $(& $KindText $S.Kind)" })" })
+        $(if ($S) { New-Field 'Firmware (BIOS/UEFI)' $(if ($null -ne $S.Firmware) { "$($S.Firmware) s" }) 'From power on until the firmware handed over to Windows.' })
+        $(if ($S) { New-Field 'Windows loading' $(if ($null -ne $S.Load) { "$($S.Load) s" }) "From the firmware until Windows' services were running: the kernel, drivers and first services." })
+        $(if ($S -and $S.PinWait -ge 1) { New-Field 'BitLocker PIN' "$($S.PinWait) s waiting for it" })
+        $(if ($S -and $null -ne $S.Policy) { New-Field 'Computer Group Policy' "$($S.Policy) s" })
+        $(if ($S -and $S.Measured) { New-Field 'Windows measured' "$($S.Measured) s$(if ($S.MainPath -and $S.PostBoot) { " ($($S.MainPath) s to the desktop, then $($S.PostBoot) s for the startup programs)" })" 'Windows timed the whole start itself (Diagnostics-Performance).' })
+        $(if ($I) { New-Field 'Last sign-in' $I.When.ToString('yyyy-MM-dd HH:mm') })
+        $(if ($I) { New-Field 'Desktop ready' $(if ($null -ne $I.Desktop) { "$($I.Desktop) s after signing in" }) })
+        $(if ($I -and @($I.Programs).Count) { New-Field 'Startup programs' "$(@($I.Programs).Count), all started $($I.Done) s after signing in" 'Windows starts them one after another.' })
+        $(if ($Slow) { New-Field 'Slowest to start' (($Slow | ForEach-Object { "$($_.Name) $($_.Took) s" }) -join ', ') })
+        $(if ($I -and $null -ne $I.Policy) { New-Field 'Group Policy at sign-in' "$($I.Policy) s" })
+        $(if ($Often) { New-Field 'Slow again and again' ($Often -join ', ') })
+        $(if ($null -ne $AvgUp) { New-Field 'Average start (30 days)' "$AvgUp s, $($Starts.Count) starts" })
+        $(if ($null -ne $AvgReady) { New-Field 'Average ready after signing in' "$AvgReady s, $($Ins.Count) sign-ins" })
+        $(if ($null -ne $Fast) { New-Field 'Fast Startup' $(if ($Fast -eq 1) { 'On' } else { 'Off' }) 'With Fast Startup, Shut down saves Windows to disk and the next start resumes it; Restart always does a full start.' })
+    )
+    Add-Item 'Startup time' $Value $Level ($Advice -join ' ') $Fields
 }
 Invoke-Check 'Busiest programs' {
     # One line per program, with the processes of a program that runs as many (a browser: one per tab, and helpers)
