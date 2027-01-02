@@ -61,9 +61,10 @@ Swap '''-File'', "`"$MainScript`"", ''-Unattended'', ''-SkipInteractive'')' '''-
 Swap '[void]$Window.ShowDialog()' ". `$env:FIXUP_SHOT_HOOK`n[void]`$Window.ShowDialog()"
 
 if ($Background) {
-    # Every window the copy opens goes through this on its way to Show or ShowDialog: off-screen (not minimized, which
-    # would pause System details' live updates), without taking focus or a taskbar button.
-    $Hide = '(& { param($W) $W.WindowStartupLocation = ''Manual''; $W.Left = -32000; $W.Top = 0; $W.ShowActivated = $false; $W.ShowInTaskbar = $false; $W } $1).$2()'
+    # Every window the copy opens goes through this on its way to Show or ShowDialog: off-screen and not maximized (not
+    # minimized either, which would pause System details' live updates), without taking focus or a taskbar button. (A
+    # maximized window can't open without taking focus.)
+    $Hide = '(& { param($W) $W.WindowStartupLocation = ''Manual''; $W.WindowState = ''Normal''; $W.Left = -32000; $W.Top = 0; $W.ShowActivated = $false; $W.ShowInTaskbar = $false; $W } $1).$2()'
     $Text = [regex]::Replace($Text, '(\$(?:script:)?\w+)\.(Show|ShowDialog)\(\)', $Hide)
 }
 $Work = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "Windows-Fix-Up-screenshots-$([guid]::NewGuid().ToString('N').Substring(0, 8))")).FullName

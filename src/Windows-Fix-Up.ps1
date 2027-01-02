@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.33'
+$ScriptVersion = '2027.01.01.34'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -117,10 +117,13 @@ function Start-FixUpQuick([string]$Script) {
         return
     }
     Request-Elevation {
+        param([bool]$Elevate = $true) # (Check a connection starts without administrator rights: see Request-Elevation)
         $Arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$Script`"")
         if ($script:DetailsOnly) { $Arguments += '-Details' }
         if ($script:Connection) { $Arguments += '-Connection' }
-        Start-Process -FilePath $Exe -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop
+        $Start = @{ FilePath = $Exe; ArgumentList = $Arguments; WindowStyle = 'Hidden'; PassThru = $true; ErrorAction = 'Stop' }
+        if ($Elevate) { $Start.Verb = 'RunAs' }
+        Start-Process @Start
     }
 }
 
@@ -383,7 +386,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
     $PermissionXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows Fix-Up" Width="500" SizeToContent="Height" WindowStartupLocation="CenterScreen"
+        Title="Windows Fix-Up" Width="520" SizeToContent="Height" WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" Topmost="True"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13">
   <Window.Resources>
@@ -402,40 +405,96 @@ function Request-Elevation([scriptblock]$Relaunch) {
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.88"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#1F2328"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- A choice card: an icon, a name and a line about it; lit on hover and keyboard focus. -->
+    <Style x:Key="Choice" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" CornerRadius="6" Padding="12,10">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#EEF4FB"/><Setter TargetName="Bd" Property="BorderBrush" Value="#0067C0"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#0067C0"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.8"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
   </Window.Resources>
-  <Border Margin="18" CornerRadius="8" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1" Padding="22,20">
+  <Border Margin="18" CornerRadius="8" Background="#FFFFFF" BorderBrush="#D0D7DE" BorderThickness="1">
     <Border.Effect>
       <DropShadowEffect BlurRadius="18" ShadowDepth="2" Opacity="0.28"/>
     </Border.Effect>
-    <DockPanel>
-      <Border DockPanel.Dock="Left" Width="46" Height="46" CornerRadius="10" Background="#ACCENT" VerticalAlignment="Top" Margin="0,2,16,0">
-        <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24" Foreground="White"
-                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <StackPanel>
+      <!-- The header: a band of the accent color with the icon and what is asked. -->
+      <Border x:Name="PermHeader" CornerRadius="7,7,0,0" Padding="22,18">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#ACCENT" Offset="0"/>
+            <GradientStop Color="#HEADEND" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <DockPanel>
+          <Border DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="10" Background="#33FFFFFF" Margin="0,0,14,0" VerticalAlignment="Center">
+            <TextBlock x:Name="PermIcon" Text="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="22" Foreground="White"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="PermTitle" FontFamily="Segoe UI Variable Display, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="19" FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        </DockPanel>
       </Border>
-      <StackPanel>
-        <TextBlock x:Name="PermTitle" FontFamily="Segoe UI Variable Display, Segoe UI" Text="Windows Fix-Up needs your permission" FontSize="17" FontWeight="SemiBold" Foreground="#1F2328" TextWrapping="Wrap"/>
-        <TextBlock x:Name="PermBody" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
+      <StackPanel Margin="22,16,22,20">
+        <TextBlock x:Name="PermBody" Foreground="#1F2328" TextWrapping="Wrap"
                    Text="To repair Windows it fixes system files, services and settings, which only an administrator can change."/>
-        <TextBlock x:Name="PermHint" Margin="0,8,0,0" Foreground="#3D444D" TextWrapping="Wrap"
-                   Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell: that is the program Windows Fix-Up runs in. Click Yes there. If it asks for a password, an administrator of this computer needs to type it."/>
-        <!-- Only System details, or only its Check a connection tab: the same permission prompt, then that window
-             instead of the repairs. -->
-        <TextBlock x:Name="PermDetailsLine" Margin="0,10,0,0" Foreground="#3D444D" TextWrapping="Wrap">
-          <Run Text="Only want to look? Open "/><Hyperlink x:Name="PermDetails" Foreground="#0067C0">System details</Hyperlink><Run Text=" or "/><Hyperlink x:Name="PermConnection" Foreground="#0067C0">Check&#xA0;a&#xA0;connection</Hyperlink><Run Text=" instead. They only read, and change nothing."/>
-        </TextBlock>
+        <Border x:Name="PermHintBox" Margin="0,12,0,0" Background="#F6F8FA" CornerRadius="6" Padding="12,10">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="#0067C0" Margin="0,1,10,0" VerticalAlignment="Top"/>
+            <TextBlock x:Name="PermHint" Foreground="#3D444D" TextWrapping="Wrap" FontSize="12"
+                       Text="When you click Continue, Windows asks &#x201C;Do you want to allow this app to make changes to your device?&#x201D; It names PowerShell, the program Windows Fix-Up runs in: click Yes. If it asks for a password, an administrator of this computer needs to type it."/>
+          </DockPanel>
+        </Border>
+        <!-- Only System details (the same permission prompt, then that window instead of the repairs), or only its Check
+             a connection tab, which starts without administrator rights and so without the prompt. -->
+        <StackPanel x:Name="PermDetailsLine" Margin="0,16,0,0">
+          <TextBlock Text="Only want to look? These change nothing." Foreground="#3D444D" FontSize="12" Margin="0,0,0,8"/>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Button x:Name="PermDetails" Style="{StaticResource Choice}" ToolTip="A read-only look at crashes, disk health, failed updates, drivers and more">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Foreground="#0067C0" Margin="0,2,10,0" VerticalAlignment="Top"/>
+                <StackPanel>
+                  <TextBlock Text="System details" FontWeight="SemiBold" Foreground="#1F2328"/>
+                  <TextBlock Text="What may be wrong. Asks for permission too." FontSize="12" Foreground="#3D444D" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Button>
+            <Button x:Name="PermConnection" Grid.Column="2" Style="{StaticResource Choice}" ToolTip="Whether this computer can reach a server, an address or a web address, and what blocks it">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="&#xE703;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Foreground="#0067C0" Margin="0,2,10,0" VerticalAlignment="Top"/>
+                <StackPanel>
+                  <TextBlock Text="Check a connection" FontWeight="SemiBold" Foreground="#1F2328"/>
+                  <TextBlock Text="Reach a server or website. No permission needed." FontSize="12" Foreground="#3D444D" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Button>
+          </Grid>
+        </StackPanel>
         <ProgressBar x:Name="PermProgress" Height="4" IsIndeterminate="True" Foreground="#0067C0" Background="#E5E7EB" BorderThickness="0" Margin="0,16,0,4" Visibility="Collapsed"/>
-        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+        <StackPanel x:Name="PermButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
           <Button x:Name="PermClose" Content="Cancel" Padding="16,6" Margin="0,0,8,0" MinWidth="80" IsCancel="True"/>
           <Button x:Name="PermRetry" Content="Continue" Padding="16,6" MinWidth="96" IsDefault="True"
                   Background="#ACCENT" Foreground="White" BorderBrush="#ACCENT"/>
         </StackPanel>
       </StackPanel>
-    </DockPanel>
+    </StackPanel>
   </Border>
 </Window>
 '@
@@ -449,13 +508,24 @@ function Request-Elevation([scriptblock]$Relaunch) {
     # The light colors written above, and their dark ones (the same as the rest of Windows Fix-Up's dark theme).
     # (The accent last: its light value is also a color of its own, which would change it again.)
     $Colors = [ordered]@{ FFFFFF = @('FFFFFF', '26292E'); D0D7DE = @('D0D7DE', '42474E'); C9CED6 = @('C9CED6', '4A4F57'); '1F2328' = @('1F2328', 'E6E8EB')
-        '3D444D' = @('3D444D', 'C5CAD1'); '0067C0' = @('0067C0', '5AAEF0'); E5E7EB = @('E5E7EB', '3A3E45'); ACCENT = @('0067C0', '2A7BC6') }
+        '3D444D' = @('3D444D', 'C5CAD1'); '0067C0' = @('0067C0', '5AAEF0'); E5E7EB = @('E5E7EB', '3A3E45'); F6F8FA = @('F6F8FA', '2E3238')
+        EEF4FB = @('EEF4FB', '2F3A46'); HEADEND = @('2B88D8', '1C5E9E'); ACCENT = @('0067C0', '2A7BC6') }
     foreach ($Key in $Colors.Keys) { $PermissionXaml = $PermissionXaml.Replace("`"#$Key`"", "`"#$($Colors[$Key][[int]$Dark])`"") }
-    Register-GlyphAlignment
     $Perm = [Windows.Markup.XamlReader]::Parse($PermissionXaml)
-    $Perm.Icon = New-AppIcon
+    # Once the window shows: its icon (in the taskbar), and its glyphs lined up with their words (Register-GlyphAlignment).
+    # Both before it shows would take half the time it takes to appear.
+    $Perm.Add_ContentRendered({
+        try { $this.Icon = New-AppIcon } catch { }
+        Register-GlyphAlignment
+        $Stack = New-Object System.Collections.Stack; $Stack.Push($this)
+        while ($Stack.Count) {
+            $Node = $Stack.Pop()
+            if ($Node -is [System.Windows.Controls.TextBlock] -and $Node.FontFamily.Source -eq $GlyphFont) { Set-GlyphPlace $Node }
+            for ($k = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Node) - 1; $k -ge 0; $k--) { $Stack.Push([System.Windows.Media.VisualTreeHelper]::GetChild($Node, $k)) }
+        }
+    })
     $El = @{}
-    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHint', 'PermDetailsLine', 'PermDetails', 'PermConnection', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
+    foreach ($Name in 'PermIcon', 'PermTitle', 'PermBody', 'PermHeader', 'PermHint', 'PermHintBox', 'PermDetailsLine', 'PermDetails', 'PermConnection', 'PermProgress', 'PermButtons', 'PermClose', 'PermRetry') { $El[$Name] = $Perm.FindName($Name) }
     if ($DetailsOnly) { $El.PermDetailsLine.Visibility = 'Collapsed' } # Already on the way to System details
     $State = @{ Choice = $null; Frame = $null }
     $Perm.Add_MouseLeftButtonDown({ try { $Perm.DragMove() } catch { } }.GetNewClosure())
@@ -481,11 +551,30 @@ function Request-Elevation([scriptblock]$Relaunch) {
             $El.PermTitle.Text = 'Open System details'
             $El.PermBody.Text = 'System details reads how this computer is set up and what may be wrong. Some of it, such as BitLocker and restore points, only an administrator can read.'
         }
+        # Check a connection: started right away without administrator rights (it reads only what any account can), so
+        # no Windows prompt. Its Details and Timeline tabs ask for them if they are picked (see Show-DetailView).
         if ($State.Choice -eq 'Connection') {
             $script:DetailsOnly = $true
             $script:Connection = $true
-            $El.PermTitle.Text = 'Open Check a connection'
-            $El.PermBody.Text = 'Check a connection sees whether this computer can reach a server, an address or a web address, and what blocks it. Some of it, such as the Windows Firewall''s record of blocked connections, only an administrator can read.'
+            $El.PermButtons.Visibility = 'Collapsed'
+            $El.PermDetailsLine.Visibility = 'Collapsed'
+            try {
+                $Started = & $Relaunch $false
+                Wait-ForMainWindow $Started $Perm $El
+                break
+            } catch {
+                $script:DetailsOnly = $false; $script:Connection = $false
+                $El.PermIcon.Text = [string][char]0xE7BA # Warning
+                $El.PermHeader.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
+                $El.PermTitle.Text = 'Windows Fix-Up could not open Check a connection'
+                $El.PermBody.Text = $_.Exception.Message
+                $El.PermHint.Text = 'Click Continue to ask for permission and open Windows Fix-Up instead.'
+                $El.PermHintBox.Visibility = 'Visible'
+                $El.PermProgress.Visibility = 'Collapsed'
+                $El.PermButtons.Visibility = 'Visible'
+                [void]$Perm.Activate()
+                continue
+            }
         }
 
         $El.PermButtons.Visibility = 'Collapsed'
@@ -501,7 +590,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
             while ($Inner.InnerException) { $Inner = $Inner.InnerException }
             $Declined = $Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223
             $El.PermIcon.Text = [string][char]0xE7BA # Warning
-            $El.PermIcon.Parent.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
+            $El.PermHeader.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($(if ($Dark) { '#C27803' } else { '#B54708' })))
             if ($Declined) {
                 $El.PermTitle.Text = 'Windows Fix-Up can''t start without permission'
                 $El.PermBody.Text = if ($script:Connection) { 'Without administrator rights it can''t open Check a connection.' } elseif ($DetailsOnly) { 'Without administrator rights it can''t open System details.' } else { 'Without administrator rights it can''t repair anything, and nothing has been changed.' }
@@ -528,7 +617,7 @@ function Request-Elevation([scriptblock]$Relaunch) {
 function Wait-ForMainWindow($Process, $Perm, $El) {
     $El.PermTitle.Text = 'Starting Windows Fix-Up...'
     $El.PermBody.Text = 'This takes a few seconds.'
-    $El.PermHint.Visibility = 'Collapsed'
+    $El.PermHintBox.Visibility = 'Collapsed'
     $El.PermProgress.Visibility = 'Visible'
     if (-not $Process) { return }
     $Wait = @{ Frame = New-Object System.Windows.Threading.DispatcherFrame; Process = $Process; Until = (Get-Date).AddSeconds(60) }
@@ -1711,11 +1800,11 @@ function Get-HeadlessHost {
 }
 
 function Start-Relaunch {
-    param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell)
+    param([string]$Exe, [switch]$Elevate, [switch]$ForceWindowsPowerShell, [switch]$NoConnection)
     $RelaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
     if ($UseWindowsPowerShell -or $ForceWindowsPowerShell) { $RelaunchArgs += '-UseWindowsPowerShell' }
     if ($DetailsOnly) { $RelaunchArgs += '-Details' }
-    if ($Connection) { $RelaunchArgs += '-Connection' }
+    if ($Connection -and -not $NoConnection) { $RelaunchArgs += '-Connection' }
     if ($ComputerName) { $RelaunchArgs += '-ComputerName', $ComputerName } # (checked to be a plain name above)
     $StartArgs = @{ FilePath = $Exe; ArgumentList = $RelaunchArgs; WindowStyle = 'Hidden'; ErrorAction = 'Stop' }
     $Headless = if (-not $Elevate) { Get-HeadlessHost }
@@ -2294,18 +2383,20 @@ function Show-Message {
 # --- Elevation: relaunch as admin (STA is required for WPF) ---
 $IsSta = [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA'
 $IsSupportedEngine = (-not $IsCore -or $PSVersionTable.PSVersion.Major -ge 7) -and (-not $UseWindowsPowerShell -or -not $IsCore)
-if (-not $IsAdmin -or -not $IsSta -or -not $IsSupportedEngine) {
+# Check a connection alone (-Connection) runs without administrator rights: what it reads, any account can, and its
+# Details and Timeline tabs ask for them when they are picked (see Show-DetailView).
+if ((-not $IsAdmin -and -not $Connection) -or -not $IsSta -or -not $IsSupportedEngine) {
     if (-not $PSCommandPath) {
         Show-Message 'Please start it by double-clicking Windows-Fix-Up.bat.' -Icon Warning | Out-Null
         exit 1
     }
     # Stay in this PowerShell if it is a supported one; otherwise pick the best one installed.
     $Target = if ($IsSupportedEngine) { $CurrentExe } else { Get-PreferredPowerShell }
-    if ($IsAdmin) {
+    if ($IsAdmin -or $Connection) {
         try { [void](Start-Relaunch -Exe $Target) } catch { Show-Message $_.Exception.Message -Icon Error -Title 'Windows Fix-Up could not start' | Out-Null }
         exit
     }
-    Request-Elevation { Start-Relaunch -Exe $Target -Elevate }
+    Request-Elevation { param([bool]$Elevate = $true) Start-Relaunch -Exe $Target -Elevate:$Elevate } # ($false: Check a connection, which needs no administrator rights)
     exit
 }
 $EngineLabel = if ($IsCore) { "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" } else { 'Windows PowerShell 5.1' }
@@ -15067,6 +15158,22 @@ function Test-TimelineKind($Event, [string]$Filter) {
 function Show-DetailView([string]$View) {
     $D = $script:Det
     if ($D.View -eq $View) { return }
+    # Opened for Check a connection without administrator rights (from the permission window, or -Connection): the
+    # details need them, so this asks for them and opens System details in a copy that has them, and this one closes.
+    # (Another computer's details need only an account of that computer.)
+    if ($D.Waiting -and $View -ne 'Connection' -and -not $IsAdmin -and -not $D.Target) {
+        foreach ($Tab in @(@($D.ViewDetails, 'Details'), @($D.ViewTimeline, 'Timeline'), @($D.ViewConnection, 'Connection'))) { if ($Tab[0].IsChecked -ne ($Tab[1] -eq $D.View)) { $Tab[0].IsChecked = $Tab[1] -eq $D.View } }
+        $Owner = $D.Window # (Show-Message centers on it)
+        $Answer = Show-Message "System details reads how this computer is set up, and some of it only an administrator can read. When you click Continue, Windows asks for permission: it names PowerShell, the program Windows Fix-Up runs in.`n`nCheck a connection closes when System details opens." -Buttons YesNo -Icon Question -Title 'Open System details' -YesText 'Continue' -NoText 'Not now'
+        if ($Answer -ne 'Yes') { return }
+        try { [void](Start-Relaunch -Exe $CurrentExe -Elevate -NoConnection) } catch {
+            $Inner = $_.Exception; while ($Inner.InnerException) { $Inner = $Inner.InnerException }
+            if (-not ($Inner -is [System.ComponentModel.Win32Exception] -and $Inner.NativeErrorCode -eq 1223)) { Show-Message $Inner.Message -Icon Error -Title 'Windows Fix-Up could not ask for permission' | Out-Null }
+            return # (No on the Windows prompt: this window stays as it is)
+        }
+        $D.Window.Close()
+        return
+    }
     # Opened for Check a connection: the details are read the first time they are wanted.
     if ($D.Waiting -and $View -ne 'Connection') {
         $D.Waiting = $false
