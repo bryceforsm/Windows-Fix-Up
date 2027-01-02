@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.45'
+$ScriptVersion = '2027.01.01.46'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5257,11 +5257,14 @@ Start-Section 'Updates and recent changes'
 # network drops; restore points and Windows Fix-Up's runs.
 # Crashes of one program on one day, and the times it slept on one day, are one entry each. Each entry names the row
 # with its details (Row), where a click on it goes. Newest first, at most 400 (each one costs the window time to draw).
-# The browser extensions of the user (Edge, Chrome, Firefox), with where each came from and when it was added: for the
-# Browser extensions rows and the timeline.
-function Get-BrowserExtensionList {
-    if (-not $UserProfile) { return }
-    $Local = Join-Path $UserProfile 'AppData\Local'
+# The browser extensions of an account (the signed-in user's unless -ProfileDir names another's profile folder): Edge,
+# Chrome, Brave and Firefox, with where each came from, when it was added, whether a policy forced it, and whether it
+# may read and change every site (its manifest asks for all of them): for the Browser extensions table and the timeline.
+function Get-BrowserExtensionList([string]$ProfileDir = $UserProfile, [string]$Account = '') {
+    if (-not $ProfileDir) { return }
+    $Local = Join-Path $ProfileDir 'AppData\Local'
+    # Patterns that match every site.
+    $Everywhere = '^(<all_urls>|\*://\*/\*|https?://\*/\*|\*://\*/|https?://\*/|file:///\*)$'
     function Read-Json([string]$Path) { try { $S = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $S).ReadToEnd() | ConvertFrom-Json } finally { $S.Close() } } catch { $null } }
     # A name like __MSG_appName__ is looked up in the extension's own translations.
     function Get-LocalName($Name, [string]$Folder, [string]$Locale) {
@@ -5302,15 +5305,17 @@ function Get-BrowserExtensionList {
                     default { if ($Defaults -contains $Id) { "added by $($B.Name) itself" } else { 'added by another program' } }
                 }
                 $Added = try { [datetime]::FromFileTimeUtc([int64]$X.first_install_time * 10).ToLocalTime() } catch { $null }
+                $Sites = @(@($Manifest.permissions) + @($Manifest.host_permissions) + @($Manifest.content_scripts | ForEach-Object { $_.matches }) | Where-Object { "$_" -match $Everywhere })
                 $Found.Add([PSCustomObject]@{
                     Browser = $B.Name; Profile = $ProfileName; Name = $(if ($Name) { $Name } else { $Id }); Id = $Id; Version = "$($Manifest.version)"
                     On = -not @($X.disable_reasons | Where-Object { $_ }).Count -and "$($X.state)" -ne '0'; Source = $Source; Added = $Added
                     Flag = $(if ($Where -eq 4) { 'Folder' } elseif ($Source -eq 'added by another program') { 'Program' } else { '' })
+                    Forced = ($Where -in @(7, 9)); AllSites = [bool]$Sites.Count; Account = $Account
                 })
             }
         }
     }
-    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $UserProfile 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
+    foreach ($Dir in @(Get-ChildItem -LiteralPath (Join-Path $ProfileDir 'AppData\Roaming\Mozilla\Firefox\Profiles') -Directory -ErrorAction SilentlyContinue)) {
         $Addons = @((Read-Json (Join-Path $Dir.FullName 'extensions.json')).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notlike 'app-builtin*' -and "$($_.location)" -notlike 'app-system-*' })
         foreach ($A in $Addons) {
             $Other = $A.foreignInstall -eq $true -or "$($A.location)" -ne 'app-profile'
@@ -5319,6 +5324,7 @@ function Get-BrowserExtensionList {
                 On = $A.active -eq $true; Source = $(if ($Other) { 'added by another program' } else { 'Firefox Add-ons' })
                 Added = $(if ($A.installDate) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$A.installDate).LocalDateTime } else { $null })
                 Flag = $(if ($Other) { 'Program' } elseif ([int]$A.signedState -lt 0) { 'Unsigned' } else { '' })
+                Forced = "$($A.location)" -match '(?i)policy|enterprise'; AllSites = [bool]@(@($A.userPermissions.origins) | Where-Object { "$_" -match $Everywhere }).Count; Account = $Account
             })
         }
     }
@@ -6337,7 +6343,7 @@ Invoke-Check 'Timeline' {
     # Browser extensions added (the Browser extensions rows, by when each was added). One not from the store is flagged.
     foreach ($X in @(Get-BrowserExtensionList | Where-Object { $_.Added -and $_.Added -ge $Since14 })) {
         $From3 = "$($X.Source)"; $From3 = $From3.Substring(0, 1).ToUpper() + $From3.Substring(1)
-        Add-Event $X.Added 'Security' "Browser extension added: $($X.Name) ($($X.Browser))" $(if ($X.Flag) { 'Warning' } else { 'Info' }) "$($X.Browser) extensions" "$(if ($From3 -match '^(Chrome|Edge|Firefox)') { "From the $From3" } else { $From3 }).$(if ($X.Flag) { ' Programs add extensions like this to show ads or follow your browsing: remove it (Menu > Extensions) unless you know it.' } else { ' It can read the pages you visit: keep it only if you know it.' })"
+        Add-Event $X.Added 'Security' "Browser extension added: $($X.Name) ($($X.Browser))" $(if ($X.Flag) { 'Warning' } else { 'Info' }) 'Browser extensions' "$(if ($From3 -match '^(Chrome|Edge|Firefox)') { "From the $From3" } else { $From3 }).$(if ($X.Flag) { ' Programs add extensions like this to show ads or follow your browsing: remove it (Menu > Extensions) unless you know it.' } else { ' It can read the pages you visit: keep it only if you know it.' })"
     }
 
     # Windows updates paused (in Settings, or by the organization), from when and until when.
@@ -9381,49 +9387,58 @@ Invoke-Check 'Scheduled tasks' {
 # Browser policies: settings that an organization, or a program that hijacks the browser, forces on Edge, Chrome, Brave
 # and Firefox: extensions that cannot be removed, the search engine, the home page and the pages opened at start. The
 # browser then says "Managed by your organization". Extension names come from the user's own browser profile.
-# Browser extensions of the signed-in user, in each profile of Edge, Chrome, Brave and Firefox: on or off, where each
-# came from, and when it was added. Adware and "search helpers" usually arrive as an extension that another program
-# added, not from the browser's store, or one loaded from a folder (developer mode). Chromium browsers keep each
-# extension's record (with its manifest) in a profile's Secure Preferences; Firefox in extensions.json. Built-in parts
-# of the browser are left out.
+# Browser extensions of every account signed in now (and the signed-in user), in each profile of Edge, Chrome, Brave
+# and Firefox, as one table (see New-DetailGrid): on or off, where each came from, when it was added, and marks for the
+# ones not from the browser's store, forced by a policy, or allowed to read and change every site. Adware and "search
+# helpers" usually arrive as an extension that another program added, not from the browser's store, or one loaded from
+# a folder (developer mode). Chromium browsers keep each extension's record (with its manifest) in a profile's Secure
+# Preferences; Firefox in extensions.json. Built-in parts of the browser are left out. Another account's folder needs
+# administrator rights; without them only the signed-in user's are read.
 Invoke-Check 'Browser extensions' {
-    if (-not $UserProfile) { return }
-    $Found = @(Get-BrowserExtensionList)
-    foreach ($G in @($Found | Group-Object Browser)) {
-        $List = @($G.Group | Sort-Object @{ Expression = { -not $_.On } }, Name)
-        $Profiles = @($List | ForEach-Object Profile | Select-Object -Unique)
-        $Fields = @(foreach ($E in $List) {
-            $Label = if ($Profiles.Count -gt 1) { "$($E.Name) ($($E.Profile))" } else { $E.Name }
-            New-Field $Label "$(if ($E.On) { 'On' } else { 'Off' }), $($E.Source)$(if ($E.Added) { ", added $($E.Added.ToString('d'))" })$(if ($E.Version) { ", version $($E.Version)" })" "ID: $($E.Id)"
-        })
-        $On = @($List | Where-Object On)
-        $Value = "$($On.Count) on$(if ($List.Count -gt $On.Count) { ", $($List.Count - $On.Count) off" })"
-        $Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.2 })
-        if ($Profiles.Count -gt 1) { $Columns += @{ Key = 'Profile'; Title = 'Profile'; Width = 130 } }
-        $Columns += @(
-            @{ Key = 'State'; Title = 'State'; Width = 76; Tip = 'Sort by on or off' }
-            @{ Key = 'Source'; Title = 'Came from'; Star = 1.2 }
-            @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was added, newest first' }
-            @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 110; Down = $true })
-        $Grid = @{ Noun = 'extensions'; New = 'Added'; Columns = $Columns; Sort = @{ Key = 'State'; Down = $true }
-            Rows = @(foreach ($E in $List) {
-                @{ Name = $E.Name; Profile = $E.Profile; State = $(if ($E.On) { 'On' } else { 'Off' }); Source = $E.Source; Added = $(if ($E.Added) { $E.Added.ToString('yyyy-MM-dd') } else { '' }); Version = $E.Version
-                   _Dim = -not $E.On; _Tip = "ID: $($E.Id)"
-                   _Badge = $(if ($E.On -and $E.Flag) { @{ Text = 'Not from the store'; Level = 'Warning'; Tip = $(switch ($E.Flag) { 'Folder' { 'Loaded from a folder (developer mode)' } 'Unsigned' { 'Not signed by Mozilla' } default { 'Added by another program, not from the browser''s store' } }) } }) }
-            }) }
-        $Odd = @($On | Where-Object Flag)
-        $Name = "$($G.Name) extensions"
-        if ($Odd) {
-            Add-Item $Name "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields -Grid $Grid
-        } elseif ($On.Count -ge 15) {
-            Add-Item $Name $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields -Grid $Grid
-        } else {
-            Add-Item $Name $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know.' $Fields -Grid $Grid
-        }
+    $Homes = [ordered]@{}
+    if ($UserProfile) { $Homes[$UserProfile.ToLowerInvariant()] = @{ Dir = $UserProfile; Who = $(if ($UserSid) { try { (([Security.Principal.SecurityIdentifier]$UserSid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { Split-Path $UserProfile -Leaf } } else { Split-Path $UserProfile -Leaf }) } }
+    foreach ($Sid in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' })) {
+        $Dir = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" -ErrorAction SilentlyContinue).ProfileImagePath)")
+        if (-not $Dir -or $Homes.Contains($Dir.ToLowerInvariant()) -or -not (Test-Path -LiteralPath $Dir)) { continue }
+        $Homes[$Dir.ToLowerInvariant()] = @{ Dir = $Dir; Who = $(try { (([Security.Principal.SecurityIdentifier]$Sid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { Split-Path $Dir -Leaf }) }
     }
-    if (-not $Found.Count) { Add-Item 'Browser extensions' 'None' 'OK' }
-}
-Invoke-Check 'Browser policies' {
+    $Found = @(foreach ($H in $Homes.Values) { Get-BrowserExtensionList $H.Dir $H.Who })
+    if (-not $Found.Count) { Add-Item 'Browser extensions' 'None' 'OK'; return }
+    $List = @($Found | Sort-Object @{ Expression = { -not $_.On } }, Browser, Name)
+    $ManyProfiles = [bool]@($Found | Group-Object { "$($_.Account)|$($_.Browser)" } | Where-Object { @($_.Group | ForEach-Object Profile | Select-Object -Unique).Count -gt 1 }).Count
+    $ManyAccounts = @($Found | ForEach-Object Account | Select-Object -Unique).Count -gt 1
+    $Managed = (Get-Management).Managed
+    $Fields = @(foreach ($E in $List) {
+        New-Field "$($E.Name) ($($E.Browser)$(if ($ManyProfiles) { ", $($E.Profile)" })$(if ($ManyAccounts) { ", $($E.Account)" }))" "$(if ($E.On) { 'On' } else { 'Off' }), $($E.Source)$(if ($E.Added) { ", added $($E.Added.ToString('d'))" })$(if ($E.Version) { ", version $($E.Version)" })" "ID: $($E.Id)"
+    })
+    $Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.0; Min = 150 }, @{ Key = 'Browser'; Title = 'Browser'; Width = 74 })
+    if ($ManyProfiles) { $Columns += @{ Key = 'Profile'; Title = 'Profile'; Width = 100 } }
+    if ($ManyAccounts) { $Columns += @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 } }
+    $Columns += @(
+        @{ Key = 'Source'; Title = 'Came from'; Star = 1.2; Min = 100 }
+        @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 96; Down = $true; Tip = 'Sort by when it was added, newest first' })
+    $Grid = @{ Noun = 'extensions'; New = 'Added'; Filter = $true; Columns = $Columns; Sort = @{ Key = 'Name' }
+        Rows = @(foreach ($E in $List) {
+            @{ Name = $E.Name; Browser = $E.Browser; Profile = $E.Profile; For = $E.Account; Source = $E.Source; Added = $(if ($E.Added) { $E.Added.ToString('yyyy-MM-dd') } else { '' }); Version = $E.Version
+               _Dim = -not $E.On; _Tip = (@($E.Name, "$($E.Browser), profile $($E.Profile)$(if ($E.Account) { ", account $($E.Account)" })", $(if ($E.Version) { "Version $($E.Version)" }), $(if (-not $E.On) { 'Turned off in the browser' }), "ID: $($E.Id)") | Where-Object { $_ }) -join "`n"
+               _Badge = @(
+                   if (-not $E.On) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in the browser: it does nothing until turned on again. Remove it if it is not needed.' } }
+                   if ($E.On -and $E.Flag) { @{ Text = 'Not from the store'; Pill = 'not from the store'; Level = 'Warning'; Tip = $(switch ($E.Flag) { 'Folder' { 'Loaded from a folder (developer mode)' } 'Unsigned' { 'Not signed by Mozilla' } default { 'Added by another program, not from the browser''s store' } }) } }
+                   if ($E.Forced) { @{ Text = 'Forced'; Pill = 'forced by policy'; Level = $(if ($Managed) { 'Info' } else { 'Warning' }); Tip = "Installed by a policy, so it cannot be removed in the browser.$(if ($Managed) { ' This computer is managed by an organization, which usually sets this.' } else { ' On a home computer that is often a program that hijacks the browser: see Browser policies.' })" } }
+                   if ($E.On -and $E.AllSites) { @{ Text = 'All sites'; Pill = 'can read every site'; Level = 'Info'; Tip = 'It may read and change every page you open, passwords and forms included. Fine for one you trust (a password manager, an ad blocker); remove one you do not know.' } }
+               ) }
+        }) }
+    $On = @($List | Where-Object On)
+    $Value = "$($On.Count) on$(if ($List.Count -gt $On.Count) { ", $($List.Count - $On.Count) off" })$(if ($ManyAccounts) { " for $(@($Found | ForEach-Object Account | Select-Object -Unique).Count) accounts" })"
+    $Odd = @($On | Where-Object Flag)
+    if ($Odd) {
+        Add-Item 'Browser extensions' "$Value; not from the store: $(($Odd | ForEach-Object Name | Select-Object -Unique) -join ', ')" 'Warning' 'These did not come from the browser''s store. Some programs add a useful one (a password manager, an antivirus), but adware and "search helpers" arrive the same way, and change the home page, the search engine or the ads you see. Remove any you do not recognize: in the browser, open the extensions page (Menu > Extensions).' $Fields -Grid $Grid
+    } elseif ($On.Count -ge 15) {
+        Add-Item 'Browser extensions' $Value 'Note' 'Many extensions slow the browser down and each one can read the pages you visit: remove the ones you no longer use (Menu > Extensions).' $Fields -Grid $Grid
+    } else {
+        Add-Item 'Browser extensions' $Value $(if ($On) { 'OK' } else { 'Info' }) 'Each one can read the pages you visit: keep only ones you know. Click a heading to sort by it.' $Fields -Grid $Grid
+    }
+}Invoke-Check 'Browser policies' {
     $Roots = @('HKLM:\SOFTWARE\Policies') + @(if ($UserHive) { "$UserHive\Software\Policies" })
     $LocalApp = if ($UserProfile) { Join-Path $UserProfile 'AppData\Local' } else { $null }
     function Get-ExtensionName($Id, $DataDir) {
