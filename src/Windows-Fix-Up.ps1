@@ -90,7 +90,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.18'
+$ScriptVersion = '2027.01.01.19'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4302,7 +4302,10 @@ Invoke-Check 'Windows' {
     $Up = (Get-Date) - $Os.LastBootUpTime
     # Fast Startup works only with hibernation on; with hibernation off its switch stays on but does nothing.
     $FastStartup = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 1 -and (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction SilentlyContinue).HibernateEnabled -ne 0
-    $UpText = '{0} days {1} hours (since {2})' -f [int][Math]::Floor($Up.TotalDays), $Up.Hours, $Os.LastBootUpTime.ToString('g')
+    # "1 day 3 hours", "23 days 4 hours", or under a day "5 hours" (the tile at the top shows the first two words).
+    $D = [int][Math]::Floor($Up.TotalDays); $H = $Up.Hours
+    $HourText = "$H hour$(if ($H -ne 1) { 's' })"
+    $UpText = "$(if ($D -ge 1) { "$D day$(if ($D -ne 1) { 's' }) $HourText" } else { $HourText }) (since $($Os.LastBootUpTime.ToString('g')))"
     if ($Up.TotalDays -ge 14) {
         Add-Item 'Time since restart' $UpText 'Warning' ('Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down' + $(if ($FastStartup) { ': with Fast Startup on, shutting down does not fully restart Windows.' } else { '.' }))
     } else {
@@ -5096,7 +5099,7 @@ Invoke-Check 'Timeline' {
         $At = $E.TimeCreated
         $Apps = @($Application | Where-Object { $_.ProviderName -in 'Application Error', 'Application Hang' -and [Math]::Abs(($_.TimeCreated - $At).TotalSeconds) -le 120 } | ForEach-Object { "$($_.Properties[0].Value)" -replace '(?i)\.exe$', '' } | Where-Object { $_ } | Select-Object -Unique -First 3)
         $After = @($GfxCards | Where-Object { $_.Installed -and $_.Installed -le $At -and ($At - $_.Installed).TotalDays -le 7 } | Sort-Object Installed -Descending | Select-Object -First 1)
-        $Span = if ($After) { $H = ($At - $After[0].Installed).TotalHours; if ($H -lt 48) { "$([int][Math]::Max(1, [Math]::Round($H))) hours" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
+        $Span = if ($After) { $H = ($At - $After[0].Installed).TotalHours; if ($H -lt 48) { $N = [int][Math]::Max(1, [Math]::Round($H)); "$N hour$(if ($N -ne 1) { 's' })" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
         Add-Event $At 'Problem' "Display driver reset$(if ($Maker) { ": $Maker" })" 'Warning' 'Display driver resets (30 days)' "The graphics driver$(if ($Driver) { " ($Driver)" }) stopped responding and Windows restarted it.$(if ($Apps) { " $($Apps -join ', ') crashed or froze at the same time." })$(if ($Span) { " It happened $Span after a graphics driver was installed." }) An updated driver from the computer or graphics card maker usually helps."
     }
     foreach ($Kind in @(@{ Provider = 'Application Error'; Text = 'Crashed' }, @{ Provider = 'Application Hang'; Text = 'Stopped responding' })) {
@@ -6930,7 +6933,7 @@ Invoke-Check 'Display driver resets (30 days)' {
         $Driver = if ($E) { "$($E[0].Properties[0].Value)" } else { '' }
         $Apps = @($Crashes | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 120 } | ForEach-Object { "$($_.Properties[0].Value)" -replace '(?i)\.exe$', '' } | Where-Object { $_ } | Select-Object -Unique -First 3)
         $After = @($Installed | Where-Object { $_.Installed -le $T -and ($T - $_.Installed).TotalDays -le 7 } | Select-Object -First 1)
-        $Span = if ($After) { $H = ($T - $After[0].Installed).TotalHours; if ($H -lt 48) { "$([int][Math]::Max(1, [Math]::Round($H))) hours" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
+        $Span = if ($After) { $H = ($T - $After[0].Installed).TotalHours; if ($H -lt 48) { $N = [int][Math]::Max(1, [Math]::Round($H)); "$N hour$(if ($N -ne 1) { 's' })" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
         $Text = (@($(if ($Driver) { "driver $Driver" }), $(if ($Apps) { "$($Apps -join ', ') crashed or froze at the same time" }), $(if ($Span) { "$Span after a graphics driver was installed" })) | Where-Object { $_ }) -join '; '
         New-Field $T.ToString('g') $(if ($Text) { $Text } else { 'reset' })
     })
