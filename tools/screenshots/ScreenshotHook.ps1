@@ -5,6 +5,8 @@ $ShotWork = $env:FIXUP_SHOT_WORK
 $ShotOut = $env:FIXUP_SHOT_OUT
 $env:COMPUTERNAME = 'DESKTOP-7Q2M4KD'
 function Log($M) { Add-Content (Join-Path $ShotWork 'log.txt') $M }
+# Where a window goes across: where it is asked to, or off-screen with -Background (see New-Screenshots.ps1).
+function Get-ShotLeft([double]$Left) { if ($env:FIXUP_SHOT_BACKGROUND) { -32000 } else { $Left } }
 function Show-Message { param($Text, $Buttons, $Icon, $Title, $YesText, $NoText) Log "MESSAGE [$Title]: $Text"; if ($Buttons -eq 'YesNo') { 'Yes' } else { 'OK' } }
 function Wait-Ui([double]$Seconds) {
     $Frame = New-Object System.Windows.Threading.DispatcherFrame
@@ -57,7 +59,7 @@ function Set-Generic {
     $Ui.WarningsPanel.Visibility = 'Collapsed'
 }
 $script:ThemeChoice = 'Light'; Set-Theme 'Light'
-$Window.WindowStartupLocation = 'Manual'; $Window.Left = 40; $Window.Top = 20; $Window.Width = 920; $Window.Height = 800
+$Window.WindowStartupLocation = 'Manual'; $Window.Left = Get-ShotLeft 40; $Window.Top = 20; $Window.Width = 920; $Window.Height = 800
 $Window.Add_ContentRendered({
     try {
         Wait-Ui 2.5
@@ -72,7 +74,7 @@ $Window.Add_ContentRendered({
             $this.Stop()
             try {
                 $Pw = @($Window.OwnedWindows | Where-Object { $_.Title -like '*Choose steps' })[0]
-                $Pw.Left = 60; $Pw.Top = 10; $Pw.Width = 856; $Pw.Height = 1032
+                $Pw.Left = Get-ShotLeft 60; $Pw.Top = 10; $Pw.Width = 856; $Pw.Height = 1032
                 Wait-Ui 0.8
                 $Boxes = @(Find-Children $Pw ([System.Windows.Controls.CheckBox]))
                 foreach ($B in $Boxes) { if ($B.Tag.Step.Text -match '^(Checking for a pending restart|Clearing browser caches|Running SFC again)') { $B.IsChecked = $true } }
@@ -89,7 +91,7 @@ $Window.Add_ContentRendered({
         # System details.
         Show-SystemDetails
         $Dw = $script:Det.Window
-        $Dw.Left = 60; $Dw.Top = 10; $Dw.Width = 1096; $Dw.Height = 1032
+        $Dw.Left = Get-ShotLeft 60; $Dw.Top = 10; $Dw.Width = 1096; $Dw.Height = 1032
         $script:Det.AttentionFolded = $false; $script:Det.GlanceFolded = $false; Update-GlanceFold
         $Deadline = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $Deadline -and $script:Det.DetailsStatus.Text -notlike 'Collected*') { Wait-Ui 0.5 }

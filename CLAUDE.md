@@ -19,9 +19,10 @@ build turns it into `Windows-Fix-Up.bat`, a file that is both a batch file and a
 
 - `pwsh -NoProfile -STA -File tools\screenshots\New-Screenshots.ps1 -OutputFolder <folder>` runs a copy of the app
   with the sample data from `tools\screenshots\SampleCollector.ps1` and saves pictures.
-- Run GUI tests in the background: open their windows off-screen (Left -32000), with ShowActivated off and no taskbar
-  button, so nothing appears in front of the user. The pictures come out anyway, because they are drawn from the
-  window itself. Don't minimize the windows: that pauses live updates.
+- Run GUI tests in the background, so nothing appears in front of the user: add `-Background` to New-Screenshots.ps1.
+  It opens every window off-screen (Left -32000), without focus or a taskbar button. The pictures are the same,
+  because they are drawn from the window itself. A test of your own does the same. Don't minimize the windows: that
+  pauses live updates.
 - Sample data and screenshots use generic data only: DESKTOP-7Q2M4KD, CONTOSO, AzureAD\MariaGarcia,
   MariaGarcia@contoso.com, PC-0142, and documentation IP addresses (192.0.2.x, 198.51.100.x, 203.0.113.x).
 - A test on real data logs counts only. Take no pictures of real data, and delete its logs once you have read them.
