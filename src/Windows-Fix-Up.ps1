@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.2'
+$ScriptVersion = '2027.01.02.3'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -6048,17 +6048,17 @@ Invoke-Check 'Timeline' {
         if ($Off) {
             # (Turned back on within half an hour, such as during a repair: one entry, a note.)
             $Back = @($Later | Where-Object { "$($_.Properties[1].Value)" -match 'disabled' -and ($_.TimeCreated - $At).TotalMinutes -le 30 })[0]
-            if ($Back) { $Brief += @($Back); Add-Event $At 'Setting' "Service disabled for a moment: $Shown" -Row 'Services not running' -Detail "Turned back on $([Math]::Max(1, [int]($Back.TimeCreated - $At).TotalMinutes)) min later. Repairs and installers do this while they work."; continue }
+            if ($Back) { $Brief += @($Back); Add-Event $At 'Setting' "Service disabled for a moment: $Shown" -Row 'Services' -Detail "Turned back on $([Math]::Max(1, [int]($Back.TimeCreated - $At).TotalMinutes)) min later. Repairs and installers do this while they work."; continue }
             # (A part of Windows: its program is Microsoft's. Some makers put theirs in the Windows folder too.)
             $Image = "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Key" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath)"
             $Exe = [Environment]::ExpandEnvironmentVariables($(if ($Image -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($Image -match '^\s*(.+?\.(exe|sys))\b') { $Matches[1] } else { $Image })) -replace '^\\SystemRoot\\', "$env:SystemRoot\" -replace '^\\\?\?\\', ''
             if ($Exe -match '^(system32|SysWOW64)\\') { $Exe = Join-Path $env:SystemRoot $Exe }
             $Image = if ($Exe -and (Test-Path -LiteralPath $Exe)) { "$((Get-Item -LiteralPath $Exe).VersionInfo.CompanyName)" } else { '' }
-            if ($Vital[$Key]) { Add-Event $At 'Setting' "Service disabled: $Shown" 'Warning' 'Services not running' "Windows needs it for $($Vital[$Key]). A tweak or cleanup tool may have turned it off, or malware did. Set it back to Automatic in Services, or run Windows Fix-Up." }
-            elseif ($Image -match '^Microsoft') { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services not running' -Detail 'A part of Windows, turned off by hand or by a tweak or cleanup tool. The feature it runs stops working until it is set back to Automatic or Manual in Services.' }
-            else { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services not running' -Detail 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.' }
+            if ($Vital[$Key]) { Add-Event $At 'Setting' "Service disabled: $Shown" 'Warning' 'Services' "Windows needs it for $($Vital[$Key]). A tweak or cleanup tool may have turned it off, or malware did. Set it back to Automatic in Services, or run Windows Fix-Up." }
+            elseif ($Image -match '^Microsoft') { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services' -Detail 'A part of Windows, turned off by hand or by a tweak or cleanup tool. The feature it runs stops working until it is set back to Automatic or Manual in Services.' }
+            else { Add-Event $At 'Setting' "Service disabled: $Shown" -Row 'Services' -Detail 'A program''s service, such as its updater: it will not start any more. Usually turned off on purpose, by the program or by hand.' }
         } elseif ($Was -match 'disabled' -and $E -notin $Brief) {
-            Add-Event $E.TimeCreated 'Setting' "Service turned back on: $Shown" -Row 'Services not running' -Detail "It was disabled; now it starts $(if ($Now -match 'auto') { 'with Windows' } else { 'when needed' })."
+            Add-Event $E.TimeCreated 'Setting' "Service turned back on: $Shown" -Row 'Services' -Detail "It was disabled; now it starts $(if ($Now -match 'auto') { 'with Windows' } else { 'when needed' })."
         }
     }
 
@@ -6156,7 +6156,7 @@ Invoke-Check 'Timeline' {
     foreach ($G in @($Failed | Group-Object { "$($_.Name)|$($_.When.ToString('yyyyMMdd'))" })) {
         $Last = @($G.Group | Sort-Object When -Descending)[0]
         $Needed = $Last.Key -and $Vital[$Last.Key]
-        Add-Event -At $G.Group $Last.When 'Problem' "Service could not start$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" }): $($Last.Name)" $(if ($Needed) { 'Warning' } else { 'Info' }) 'Services not running' "$($Last.Why.TrimEnd('.')).$(if ($Needed) { " Windows needs it for $($Vital[$Last.Key]): restart the computer, then run Windows Fix-Up if it still fails." } else { ' The program it belongs to may not work properly: restart the computer, or reinstall the program if it keeps happening.' })"
+        Add-Event -At $G.Group $Last.When 'Problem' "Service could not start$(if ($G.Count -gt 1) { " ($($G.Count) times that day)" }): $($Last.Name)" $(if ($Needed) { 'Warning' } else { 'Info' }) 'Services' "$($Last.Why.TrimEnd('.')).$(if ($Needed) { " Windows needs it for $($Vital[$Last.Key]): restart the computer, then run Windows Fix-Up if it still fails." } else { ' The program it belongs to may not work properly: restart the computer, or reinstall the program if it keeps happening.' })"
     }
 
     # The camera failing to start for an app (Windows reports each one), a day at a time, with what the code means.
@@ -7077,19 +7077,105 @@ Invoke-Check 'Busiest programs' {
         Add-Item 'Programs running now' "$($Programs.Count) programs, $Processes processes" 'Info' 'Updated every few seconds while this window is open. Click a heading to sort by it, as in Task Manager; right-click to copy them as a table.' $Lines -Table ($TableLines -join "`r`n") -Grid $Grid -Section 'Startup and running programs' -After 'Startup time'
     }
 }
-Invoke-Check 'Services not running' {
+# Services, as a table (see New-DetailGrid): the services programs added, each with its maker, how it starts, whether it
+# runs and as whom; Windows' own on request. Marks: set to start automatically but not running (a stopped Windows
+# service, such as Windows Audio, DHCP Client or the Print Spooler, breaks the feature that needs it; services that
+# start when needed, or stop by design, are left out), stopped unexpectedly or could not start in the last 7 days (not
+# while Windows Fix-Up ran: it stops some on purpose), its program gone (left by a removed program), its program in a
+# user or temporary folder (as malware does) or of unknown maker. Those marked always show, Windows' own included.
+Invoke-Check 'Services' {
     $Skip = 'sppsvc', 'RemoteRegistry', 'MapsBroker', 'gupdate', 'gupdatem', 'edgeupdate', 'edgeupdatem', 'MicrosoftEdgeElevationService', 'BITS', 'wuauserv', 'UsoSvc', 'WbioSrvc', 'DoSvc', 'TrustedInstaller', 'CDPSvc', 'tiledatamodelsvc', 'ShellHWDetection', 'sedsvc', 'WaaSMedicSvc', 'TabletInputService', 'IntelAudioService'
-    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
-    $Stopped = @(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" | Where-Object {
-        $Name = $_.Name
-        $Name -notin $Skip -and $Name -notlike 'GoogleUpdater*' -and $Name -notlike 'clr_optimization*' -and
-            -not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Name\TriggerInfo") -and
-            -not ($Uptime.TotalMinutes -lt 10 -and (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Name").DelayedAutostart -eq 1)
-    })
-    if (-not $Stopped) { Add-Item 'Services not running' 'None' 'OK'; return }
     $Core = 'Winmgmt', 'EventLog', 'Dhcp', 'Dnscache', 'LanmanWorkstation', 'AudioSrv', 'Audiosrv', 'Spooler', 'Schedule', 'CryptSvc', 'BFE', 'mpssvc', 'WSearch', 'ProfSvc', 'Themes', 'nsi', 'Power', 'PlugPlay', 'RpcSs', 'Wcmsvc', 'WlanSvc', 'netprofm', 'NlaSvc', 'SENS', 'UserManager', 'StateRepository'
-    $IsCore = @($Stopped | Where-Object { $Core -contains $_.Name }).Count -gt 0
-    Add-Item 'Services not running' (($Stopped | Select-Object -First 10 | ForEach-Object { $_.DisplayName }) -join ', ') $(if ($IsCore) { 'Warning' } else { 'Note' }) 'Set to start automatically but not running. A stopped Windows service (for example Windows Audio, DHCP Client or the Print Spooler) breaks the feature that needs it; the standard repairs restart the core ones.'
+    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\'
+    $Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
+    $All = @(Get-CimInstance Win32_Service -Property Name, DisplayName, State, StartMode, PathName, StartName, ProcessId, Description, DelayedAutoStart)
+    # Stopped unexpectedly (7031, 7034) or could not start (7000, 7009, 7011, 7022, 7023, 7024), by display name.
+    $Crashed = @{}; $Failed = @{}
+    foreach ($E in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7031, 7034, 7000, 7009, 7011, 7022, 7023, 7024; StartTime = $Since7 } -MaxEvents 2000 -ErrorAction SilentlyContinue)) {
+        if (Test-DuringFixUp $E.TimeCreated) { continue }
+        $Shown = "$($E.Properties[$(if ($E.Id -in 7009, 7011) { 1 } else { 0 })].Value)"
+        if ($E.Id -in 7031, 7034) { $Crashed[$Shown] = 1 + [int]$Crashed[$Shown] } else { $Failed[$Shown] = 1 + [int]$Failed[$Shown] }
+    }
+    $Makers = @{}
+    function Get-ServiceMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Makers.ContainsKey($File)) { return $Makers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Makers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }) }
+        $Makers[$File]
+    }
+    $Keys = [Microsoft.Win32.Registry]::LocalMachine
+    $Accounts = @{ 'localsystem' = 'System'; 'nt authority\localservice' = 'Local service'; 'nt authority\local service' = 'Local service'; 'nt authority\networkservice' = 'Network service'; 'nt authority\network service' = 'Network service' }
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $Stopped = New-Object System.Collections.Generic.List[object]
+    foreach ($Svc in $All) {
+        $Name = "$($Svc.Name)"; $Shown = if ($Svc.DisplayName) { "$($Svc.DisplayName)" } else { $Name }
+        $Image = "$($Svc.PathName)"
+        $File = if ($Image -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($Image -match '^\s*(.+?\.(exe|sys|dll))(\s|$)') { $Matches[1] } else { $Image.Trim() }
+        $File = [Environment]::ExpandEnvironmentVariables($File) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:SystemRoot\"
+        if ($File -match '^(?i)(system32|SysWOW64)\\') { $File = Join-Path $env:SystemRoot $File }
+        $Key = try { $Keys.OpenSubKey("SYSTEM\CurrentControlSet\Services\$Name") } catch { $null }
+        $Trigger = $false; $Dll = ''
+        if ($Key) {
+            $Trigger = [bool]@($Key.GetSubKeyNames() | Where-Object { $_ -eq 'TriggerInfo' }).Count
+            if ($File -match '(?i)\\svchost\.exe$') { # (the DLL svchost runs for it: some keys need administrator rights)
+                $P = try { $Key.OpenSubKey('Parameters') } catch { $null }
+                if ($P) { $Dll = [Environment]::ExpandEnvironmentVariables("$($P.GetValue('ServiceDll'))"); $P.Close() }
+            }
+            $Key.Close()
+        }
+        $Made = Get-ServiceMaker $(if ($Dll) { $Dll } else { $File })
+        $Windows = $Made.Maker -like 'Microsoft*'
+        $Auto = "$($Svc.StartMode)" -eq 'Auto'
+        $Start = switch ("$($Svc.StartMode)") { 'Auto' { if ($Svc.DelayedAutoStart) { 'Automatic (delayed)' } elseif ($Trigger) { 'Automatic (when needed)' } else { 'Automatic' } } 'Manual' { if ($Trigger) { 'Manual (when needed)' } else { 'Manual' } } 'Disabled' { 'Disabled' } default { "$($Svc.StartMode)" } }
+        $Status = switch ("$($Svc.State)") { 'Running' { 'Running' } 'Stopped' { 'Stopped' } 'Start Pending' { 'Starting' } 'Stop Pending' { 'Stopping' } 'Paused' { 'Paused' } default { "$($Svc.State)" } }
+        $As = "$($Svc.StartName)"; $As = if ($Accounts.ContainsKey($As.ToLowerInvariant())) { $Accounts[$As.ToLowerInvariant()] } else { $As -replace '^\.\\', '' }
+        $NotRunning = $Auto -and "$($Svc.State)" -ne 'Running' -and $Name -notin $Skip -and $Name -notlike 'GoogleUpdater*' -and $Name -notlike 'clr_optimization*' -and -not $Trigger -and
+            -not ($Uptime.TotalMinutes -lt 10 -and $Svc.DelayedAutoStart)
+        if ($NotRunning) { $Stopped.Add($Svc) }
+        $Gone = if ($File -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $File)) { $File } else { '' }
+        # (a signed program in a user folder is normal for some updaters; an unsigned one there is what malware does)
+        $Odd = $File -match $UserPlace -and -not $Gone -and "$((Get-AuthenticodeSignature -LiteralPath $File -ErrorAction SilentlyContinue).Status)" -ne 'Valid'
+        $Unknown = -not $Gone -and -not $Windows -and $Made.Signed -eq $false -and -not $Made.Maker
+        $Crash = [int]$Crashed[$Shown]; $Fail = if ($Name -eq 'MapsBroker') { 0 } else { [int]$Failed[$Shown] }
+        $Core1 = $Name -in $Core
+        $Badges = @(
+            if ($NotRunning) { @{ Text = 'Not running'; Pill = 'not running'; Level = $(if ($Core1) { 'Warning' } else { 'Info' }); Tip = "Set to start automatically, but not running.$(if ($Core1) { ' Windows needs it: the feature it runs does not work until it starts again. The standard repairs restart it.' } else { ' The feature or program it is for may not work. Start it in Services, or restart the computer.' })" } }
+            if ($Crash) { @{ Text = 'Crashed'; Pill = 'crashed|crashed'; Level = 'Warning'; Tip = "Stopped unexpectedly $Crash time$(if ($Crash -ne 1) { 's' }) in the last 7 days.$(if ($Windows) { ' When Windows'' own services crash, damaged system files are a common cause (the standard repairs fix those).' } else { ' Updating or reinstalling its program often helps.' })" } }
+            if ($Fail) { @{ Text = 'Failed to start'; Pill = 'failed to start|failed to start'; Level = $(if ($Core1) { 'Warning' } else { 'Info' }); Tip = "Could not start $Fail time$(if ($Fail -ne 1) { 's' }) in the last 7 days. The timeline says why." } }
+            if ($Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = $(if ($Auto) { 'Warning' } else { 'Info' }); Tip = "Its program is gone ($Gone): left behind by a program that was removed. It fails whenever Windows tries to start it." } }
+            if ($Odd) { @{ Text = 'Odd place'; Pill = 'in an odd place|in odd places'; Level = 'Warning'; Tip = "Its program runs from a user or temporary folder ($File) and is not signed: malware does this. If you do not know it, run a full antivirus scan." } }
+            if ($Unknown) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Its program is neither named nor signed by its maker: check that you know what it is.' } }
+        )
+        $Rows.Add(@{ Name = $Shown; Maker = $Made.Maker; Start = $Start; Status = $Status; As = $As
+            _Key = $Name; _Dim = "$($Svc.StartMode)" -eq 'Disabled'; _Extra = $Windows -and -not $Badges; _Badge = $Badges
+            _Copy = $(if ($Image.Trim()) { @{ Label = 'the command'; Value = $Image.Trim() } })
+            _Tip = (@("Service name: $Name", $(if ($Image.Trim()) { "Runs: $(if ($Image.Length -gt 180) { $Image.Substring(0, 180) + '...' } else { $Image.Trim() })" }), $(if ($Dll) { "In: $Dll" }), $(if ($Svc.ProcessId) { "Process ID: $($Svc.ProcessId)" }), $(if ($Svc.Description -and "$($Svc.Description)" -notlike '@*') { "$($Svc.Description)" })) | Where-Object { $_ }) -join "`n" })
+    }
+    $Mine = @($Rows | Where-Object { -not $_._Extra })
+    $Fields = @(foreach ($R in @($Mine | Sort-Object { -not $_._Badge }, Name)) {
+        New-Field $R.Name "$($R.Start), $($R.Status.ToLowerInvariant())$(if ($R.Maker) { ", $($R.Maker)" })$(if ($R._Badge) { "; $((@($R._Badge) | ForEach-Object { $_.Text }) -join ', ')" })"
+    })
+    $Grid = @{ Noun = 'services'; Filter = $true; Sort = @{ Key = 'Name' }
+        Extra = @{ Text = "Windows' own services"; Tip = 'The services that come with Windows, from Microsoft. Ones that need a look (not running, crashed) show anyway.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.6; Min = 140 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'Start'; Title = 'Starts'; Width = 150 }
+            @{ Key = 'Status'; Title = 'Status'; Width = 76 }
+            @{ Key = 'As'; Title = 'Runs as'; Hint = 'account'; Width = 108 })
+        Rows = [object[]]$Rows.ToArray() }
+    $Running = @($All | Where-Object { "$($_.State)" -eq 'Running' }).Count
+    $Bad = @($Rows | Where-Object { @($_._Badge | Where-Object { $_.Level -eq 'Warning' }).Count })
+    $Value = if ($Stopped.Count) { "$($Stopped.Count) not running: $((@($Stopped | Select-Object -First 5 | ForEach-Object { $_.DisplayName })) -join ', ')$(if ($Stopped.Count -gt 5) { ', ...' })" } else { "$Running running, $($Mine.Count) from programs" }
+    $Level = if ($Bad) { 'Warning' } elseif ($Stopped.Count -or @($Rows | Where-Object { $_._Badge }).Count) { 'Note' } else { 'OK' }
+    $Detail = if ($Stopped.Count) { 'Set to start automatically but not running. A stopped Windows service (for example Windows Audio, DHCP Client or the Print Spooler) breaks the feature that needs it; the standard repairs restart the core ones. The marked rows say more.' }
+              elseif ($Bad) { 'The marked services need a look: hover over a mark to see why.' }
+              else { 'Services that programs added, such as updaters and drivers'' helpers. Click Show Windows'' own services for the rest.' }
+    Add-Item 'Services' $Value $Level $Detail $Fields -Grid $Grid
 }
 Invoke-Check 'Temporary files' {
     $Total = 0
@@ -10764,7 +10850,7 @@ $RowTools = @(
     @{ Row = '^(Installed programs|App installs|Program updates|Remote access programs|Built-in apps|Start menu and built-in apps)'; Label = 'Open Installed apps'; Target = 'ms-settings:appsfeatures' }
     @{ Row = '^Startup (programs|time)$'; Label = 'Open Startup apps'; Target = 'ms-settings:startupapps' }
     @{ Row = '^Scheduled tasks$'; Label = 'Open Task Scheduler'; Target = 'taskschd.msc' }
-    @{ Row = '^(Services not running|Services that crashed|Update services)'; Label = 'Open Services'; Target = 'services.msc' }
+    @{ Row = '^(Services$|Services that crashed|Update services)'; Label = 'Open Services'; Target = 'services.msc' }
     @{ Row = '^File associations$'; Label = 'Open Default apps'; Target = 'ms-settings:defaultapps' }
     @{ Row = '^(Failed updates|Last update installed)'; Label = 'Open Update history'; Target = 'ms-settings:windowsupdate-history' }
     @{ Row = "^(Pending restart|Update policies|Windows Update's check)"; Label = 'Open Windows Update'; Target = 'ms-settings:windowsupdate' }
