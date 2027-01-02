@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.44'
+$ScriptVersion = '2027.01.01.45'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -6788,29 +6788,86 @@ Invoke-Check 'Startup programs' {
     $Names = @($Commands | ForEach-Object Name | Select-Object -Unique)
     # What each one runs, so an entry with a vague name (or a look-alike of a real program) can be checked.
     $Fields = @($Commands | Group-Object Name | Select-Object -First 25 | ForEach-Object { New-Field $_.Name ((@($_.Group | ForEach-Object { "$($_.Command)" } | Select-Object -Unique)) -join '; ') })
-    # As a table: every one, whether Task Manager has it on, what it runs and where it is set.
+    # As a table: every one, whether Task Manager has it on, who made it, what it runs, where it is set and for whom.
+    # The program it runs: the command's file (in quotes, or up to its extension), or a Startup folder shortcut's
+    # target. Its maker is the file's company name, else whoever signed it; a file that is not there is marked.
+    $Shell = try { New-Object -ComObject WScript.Shell } catch { $null }
+    $Folders = @{}
+    function Get-StartupFile([string]$Command, [string]$Folder) {
+        $Cmd = [Environment]::ExpandEnvironmentVariables("$Command".Trim())
+        if ($Folder) {
+            $Link = Join-Path $Folder $Cmd
+            if ($Shell -and $Cmd -match '\.lnk$' -and (Test-Path -LiteralPath $Link)) { try { $Target = "$($Shell.CreateShortcut($Link).TargetPath)"; if ($Target) { return $Target } } catch { } }
+            return $Link
+        }
+        $File = if ($Cmd -match '^"([^"]+)"') { $Matches[1] } elseif ($Cmd -match '^(.+?\.(exe|com|bat|cmd|vbs|js|ps1|lnk))(\s|$)') { $Matches[1] } else { ($Cmd -split '\s+')[0] }
+        if ($File -and -not [IO.Path]::IsPathRooted($File)) {
+            $Found = Get-Command -Name $File -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($Found) { $File = $Found.Source }
+        }
+        $File
+    }
+    # Who made each file, asked once per file.
+    $Signers = @{}
+    function Get-StartupMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Signers.ContainsKey($File)) { return $Signers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Signers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }); By = $By }
+        $Signers[$File]
+    }
+    # Programs that are among the slowest to start at most sign-ins in the last 30 days (see Get-SignInTimings and
+    # Startup time): by the name the shell logs, the file name without its extension.
+    $Ins = @(try { Get-SignInTimings (Get-Date).AddDays(-30) | Where-Object { $null -ne $_.Done -or $null -ne $_.Desktop } } catch { })
+    $Slow = @{}
+    if ($Ins.Count -ge 3) {
+        foreach ($G in @(@($Ins | ForEach-Object { $_.Programs | Sort-Object Took -Descending | Where-Object { $_.Took -ge 3 } | Select-Object -First 3 }) | Group-Object Name)) {
+            if ($G.Count -ge [Math]::Max(3, [Math]::Ceiling($Ins.Count / 2))) { $Slow[$G.Name] = "Among the slowest at $($G.Count) of the last $($Ins.Count) sign-ins (up to $(($G.Group | Measure-Object Took -Maximum).Maximum) s)" }
+        }
+    }
     $Rows = @(foreach ($C in $Commands) {
-        $Where = "$($C.Location)"; $Key = ''; $Value = "$($C.Name)"
+        $Where = "$($C.Location)"; $Key = ''; $Value = "$($C.Name)"; $Folder = ''
+        $For = if ($C.User -and $C.User -notmatch '^(Public|All Users|NT AUTHORITY\\SYSTEM|\.DEFAULT)$') { ("$($C.User)" -split '\\')[-1] } else { 'Everyone' }
         if ($Where -match '^(HKLM|HKU\\([^\\]+))\\SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Run$') {
             $Root = if ($Matches[1] -eq 'HKLM') { 'HKLM:' } else { "Registry::HKEY_USERS\$($Matches[2])" }
             $Key = "$Root\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\$(if ($Matches[3]) { 'Run32' } else { 'Run' })"
-            $Place = if ($Matches[1] -eq 'HKLM') { 'Registry, everyone' } else { "Registry, $($C.User)" }
+            $Place = 'Registry'; if ($Matches[1] -eq 'HKLM') { $For = 'Everyone' }
         } elseif ($Where -in 'Startup', 'Common Startup') {
             $Key = if ($Where -eq 'Common Startup') { 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder' } elseif ($C.UserSID) { "Registry::HKEY_USERS\$($C.UserSID)\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder" } else { '' }
             $Value = [IO.Path]::GetFileName("$($C.Command)".Trim('"'))
-            $Place = if ($Where -eq 'Common Startup') { 'Startup folder, everyone' } else { "Startup folder, $($C.User)" }
-        } else { $Place = "$Where$(if ($C.User) { ", $($C.User)" })" }
+            $Place = 'Startup folder'
+            if ($Where -eq 'Common Startup') { $For = 'Everyone'; $Folder = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp' }
+            elseif ($C.UserSID) {
+                if (-not $Folders.ContainsKey("$($C.UserSID)")) { $Folders["$($C.UserSID)"] = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($C.UserSID)" -ErrorAction SilentlyContinue).ProfileImagePath)") }
+                if ($Folders["$($C.UserSID)"]) { $Folder = Join-Path $Folders["$($C.UserSID)"] 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' }
+            }
+        } else { $Place = $Where }
         $Flag = if ($Key) { (Get-ItemProperty -LiteralPath $Key -Name $Value -ErrorAction SilentlyContinue).$Value }
         $Off = $Flag -is [byte[]] -and $Flag.Count -gt 0 -and ($Flag[0] -band 1)
-        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Command = "$($C.Command)"; Where = $Place; _Dim = [bool]$Off; _Tip = "$($C.Command)`nSet in: $Where" }
+        $File = Get-StartupFile "$($C.Command)" $(if ($Place -eq 'Startup folder') { $(if ($Folder) { $Folder } else { '.' }) } else { '' })
+        $Missing = $File -and [IO.Path]::IsPathRooted($File) -and -not (Test-Path -LiteralPath $File)
+        $Made = Get-StartupMaker $File
+        $SlowNote = if ($File) { $Slow[[IO.Path]::GetFileNameWithoutExtension($File)] } else { $null }
+        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Maker = $Made.Maker; Command = "$($C.Command)"; Where = $Place; For = $For; _Dim = [bool]$Off
+            _Tip = (@("$($C.Command)", $(if ($Off) { 'Turned off in Task Manager > Startup apps' }), $(if ($File -and $File -ne "$($C.Command)".Trim('"')) { "Program: $File" }), $(if ($Made.By) { "Signed by $($Made.By)$(if ($Made.Signed -eq $false) { ' (not valid)' })" } elseif ($Made.Signed -eq $false) { 'Not signed' }), "Set in: $Where", $SlowNote) | Where-Object { $_ }) -join "`n"
+            _Badge = @(
+                if ($Off) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Manager > Startup apps: it does not start with Windows.' } }
+                if ($SlowNote -and -not $Off) { @{ Text = 'Slow at sign-in'; Pill = 'slow at sign-in'; Level = 'Warning'; Tip = "$SlowNote. Turning it off in Task Manager > Startup apps makes the computer ready sooner, if it is not needed right away." } }
+                if ($Missing) { @{ Text = 'Missing'; Pill = 'missing'; Level = 'Warning'; Tip = "The program it runs is not there any more ($File): left behind by a program that was removed. Turn it off in Task Manager > Startup apps." } }
+                if (-not $Missing -and $Made.Signed -eq $false -and -not $Made.Maker) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Neither named nor signed by its maker: check that you know what it is.' } }
+            ) }
     })
     $OnCount = @($Rows | Where-Object { $_.State -eq 'On' }).Count
-    $Grid = @{ Noun = 'startup programs'; Sort = @{ Key = 'State'; Down = $true }
+    $Grid = @{ Noun = 'startup programs'; Filter = $true; Sort = @{ Key = 'Name' }
         Columns = @(
-            @{ Key = 'Name'; Title = 'Name'; Star = 1.2 }
-            @{ Key = 'State'; Title = 'State'; Width = 76; Down = $true; Tip = 'Sort by whether it starts (Task Manager > Startup apps turns them on and off)' }
-            @{ Key = 'Command'; Title = 'Runs'; Star = 2.4 }
-            @{ Key = 'Where'; Title = 'Set in'; Star = 1.2 })
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.2; Min = 150 }
+            @{ Key = 'Maker'; Title = 'Publisher'; Star = 1.0; Min = 90; Tip = 'Sort by who made it (the file''s company, else who signed it)' }
+            @{ Key = 'Command'; Title = 'Runs'; Star = 1.8; Min = 100 }
+            @{ Key = 'Where'; Title = 'Set in'; Width = 100 }
+            @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 })
         Rows = $Rows }
     if ($Names.Count -gt 15) { Add-Item 'Startup programs' "$($Names.Count)$(if ($OnCount -lt $Rows.Count) { ", $OnCount on" })" 'Note' ('Many programs start with Windows, which slows down signing in. Turn off the ones you do not need in Task Manager > Startup apps. ' + (($Names | Select-Object -First 25) -join ', ')) $Fields -Grid $Grid }
     else { Add-Item 'Startup programs' "$($Names.Count)$(if ($OnCount -lt $Rows.Count) { ", $OnCount on" })" 'Info' (($Names) -join ', ') $Fields -Grid $Grid }
