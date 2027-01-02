@@ -144,6 +144,26 @@ Add-Item 'Failed sign-ins (7 days)' '4 failed sign-ins' 'Note' 'A few failed sig
 Start-Section 'Accounts and groups'
 Add-Item 'Signed in' 'AzureAD\MariaGarcia' 'Info'
 Add-Item 'Administrators' 'AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info'
+# Local groups: a generic sample (group, member, kind, about).
+$GroupSample = @(
+    @('Administrators', 'Administrator', 'Local account', 'Administrators have complete and unrestricted access to the computer/domain'),
+    @('Administrators', 'AzureAD\MariaGarcia', 'Microsoft Entra', 'Administrators have complete and unrestricted access to the computer/domain'),
+    @('Administrators', 'CONTOSO\it-admin', 'Domain', 'Administrators have complete and unrestricted access to the computer/domain'),
+    @('Administrators', 'Unknown account (S-1-5-21-1004336348-1177238915-682003330-1105), probably deleted', 'Deleted account', 'Administrators have complete and unrestricted access to the computer/domain'),
+    @('Remote Desktop Users', 'CONTOSO\Helpdesk', 'Domain', 'Members in this group are granted the right to logon remotely'),
+    @('Users', 'Authenticated Users', 'Built-in', 'Users are prevented from making accidental or intentional system-wide changes'),
+    @('Users', 'INTERACTIVE', 'Built-in', 'Users are prevented from making accidental or intentional system-wide changes'),
+    @('Guests', 'Guest', 'Local account', 'Guests have the same access as members of the Users group by default'),
+    @('Backup Operators', '', '', 'Backup Operators can override security restrictions for the sole purpose of backing up or restoring files'),
+    @('Hyper-V Administrators', '', '', 'Members of this group have complete and unrestricted access to all features of Hyper-V.'))
+$GroupGrid = @{ Noun = 'memberships'; Filter = $true; Sort = @{ Key = 'Group' }
+    Extra = @{ Text = 'groups with no members'; Tip = 'The groups Windows makes that nobody is in.' }
+    Columns = @(@{ Key = 'Member'; Title = 'Member'; Star = 1.5; Min = 160 }, @{ Key = 'Group'; Title = 'Group'; Star = 1.1; Min = 120 }, @{ Key = 'Kind'; Title = 'Kind'; Width = 124 }, @{ Key = 'About'; Title = 'About the group'; Hint = 'description'; Star = 1.6; Min = 100 })
+    Rows = @(foreach ($G in $GroupSample) { $Empty = -not $G[1]
+        $R = @{ Group = $G[0]; Member = $(if ($Empty) { '(no members)' } else { $G[1] }); Kind = $G[2]; About = $G[3]; _NotNew = $true; _Extra = $Empty; _Dim = $Empty; _Tip = "$($G[0]): $($G[1])" }
+        $R._Badge = @(if ($G[0] -eq 'Administrators') { @{ Text = 'Administrator'; Pill = 'in Administrators'; Level = 'Warning'; Tip = 'It can change anything on this computer.' } }; if ($G[0] -eq 'Remote Desktop Users') { @{ Text = 'Remote Desktop'; Pill = 'in Remote Desktop Users'; Level = 'Info'; Tip = 'It can sign in with Remote Desktop.' } }; if ($G[2] -eq 'Deleted account') { @{ Text = 'Deleted account'; Pill = 'deleted account|deleted accounts'; Level = 'Warning'; Tip = 'An account that no longer exists.' } })
+        $R }) }
+Add-Item 'Local groups' '4 groups with members, 8 memberships; Administrators: Administrator, AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info' 'Who is in each group on this computer. Click a heading to sort by it, or type a group''s name in the filter to see who is in it.' @($GroupSample | Where-Object { $_[1] } | ForEach-Object { New-Field $_[0] $_[1] }) -Grid $GroupGrid
 $ProfRows = @(
     @{ User = 'AzureAD\MariaGarcia'; Type = 'Microsoft Entra'; Email = 'MariaGarcia@contoso.com'; Used = (Get-Date).Date.ToString('yyyy-MM-dd'); Notes = 'in use now'; _Folder = 'C:\Users\MariaGarcia'; _Tip = 'Folder: C:\Users\MariaGarcia'; _Badge = @{ Text = 'In use'; Pill = 'in use now'; Level = 'Ok'; Tip = 'Signed in now.' } }
     @{ User = 'CONTOSO\it-admin'; Type = 'Domain'; Email = ''; Used = (Get-Date).Date.AddDays(-12).ToString('yyyy-MM-dd'); Notes = ''; _Folder = 'C:\Users\it-admin'; _Tip = 'Folder: C:\Users\it-admin' }

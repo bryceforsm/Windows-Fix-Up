@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.43'
+$ScriptVersion = '2027.01.01.44'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5783,8 +5783,8 @@ Invoke-Check 'Timeline' {
                 $MemberSid = "$($Data['MemberSid'])"
                 if ($MemberSid -and -not $SidName.ContainsKey($MemberSid)) { $SidName[$MemberSid] = try { ([Security.Principal.SecurityIdentifier]$MemberSid).Translate([Security.Principal.NTAccount]).Value } catch { $MemberSid } }
                 $Member = if ($Data['MemberName'] -and $Data['MemberName'] -ne '-') { ($Data['MemberName'] -split ',')[0] -replace '^CN=', '' } elseif ($MemberSid) { $SidName[$MemberSid] } else { 'an account' }
-                if ($E.Id -eq 4732) { Add-Event $E.TimeCreated 'Security' "Added to $($Group): $Member" 'Warning' "Group $Group" "$(if ($GroupSid -eq 'S-1-5-32-544') { 'It can now change anything on this computer.' } else { 'It can now sign in from another computer with Remote Desktop.' })$By Check that this was meant." }
-                else { Add-Event $E.TimeCreated 'Security' "Removed from $($Group): $Member" -Row "Group $Group" -Detail "$($By.Trim())" }
+                if ($E.Id -eq 4732) { Add-Event $E.TimeCreated 'Security' "Added to $($Group): $Member" 'Warning' 'Local groups' "$(if ($GroupSid -eq 'S-1-5-32-544') { 'It can now change anything on this computer.' } else { 'It can now sign in from another computer with Remote Desktop.' })$By Check that this was meant." }
+                else { Add-Event $E.TimeCreated 'Security' "Removed from $($Group): $Member" -Row 'Local groups' -Detail "$($By.Trim())" }
             }
         }
     }
@@ -9748,15 +9748,42 @@ Invoke-Check 'Local groups' {
     }
     if ($Off.Count) { Add-Item 'Built-in accounts' "Turned off: $($Off -join ', ')" 'OK' 'Windows creates these and keeps them off.' }
 
-    # Groups with members, Administrators first. Who is in Administrators can change everything on the computer.
-    $Empty = New-Object System.Collections.Generic.List[string]
-    foreach ($G in @($Groups | Sort-Object { if ($_.Sid -eq 'S-1-5-32-544') { 0 } else { 1 } }, Name)) {
-        if (-not $G.Members) { $Empty.Add($G.Name); continue }
-        $Detail = $G.Description
-        if ($G.Sid -eq 'S-1-5-32-544') { $Detail = "These accounts can change anything on this computer, and approve the permission prompt. $Detail" }
-        Add-Item "Group $($G.Name)" "$($G.Members.Count) member$(if ($G.Members.Count -ne 1) { 's' })" 'Info' $Detail -Fields @($G.Members | ForEach-Object { New-Field '' $_ })
-    }
-    if ($Empty.Count) { Add-Item 'Groups with no members' ($Empty -join ', ') 'Info' }
+    # The groups as one table (see New-DetailGrid): a row for each member of each group, so that a filter on a group
+    # shows its members and a column copies on its own. Who is in Administrators can change everything on the computer;
+    # who is in Remote Desktop Users can sign in from another computer. Groups with no members are kept out of sight
+    # until asked for.
+    $UserNames = @($Children | Where-Object { $_.SchemaClassName -eq 'User' } | ForEach-Object { [string]$_.Properties['Name'][0] })
+    $GroupNames = @($Groups | ForEach-Object Name)
+    $Memberships = @(foreach ($G in $Groups) {
+        $Admin = $G.Sid -eq 'S-1-5-32-544'; $Remote = $G.Sid -eq 'S-1-5-32-555'
+        if (-not $G.Members) { [pscustomobject]@{ Group = $G.Name; Member = ''; Kind = ''; About = $G.Description; Admin = $false; Remote = $false; Gone = $false; Empty = $true }; continue }
+        foreach ($M in $G.Members) {
+            $Kind = if ($M -like 'Unknown account*') { 'Deleted account' } elseif ($M -like 'AzureAD\*' -or $M -like 'Microsoft Entra ID*') { 'Microsoft Entra' }
+                elseif ($M -like '*\*') { 'Domain' } elseif ($UserNames -contains $M) { 'Local account' } elseif ($GroupNames -contains $M) { 'Local group' } else { 'Built-in' }
+            [pscustomobject]@{ Group = $G.Name; Member = $M; Kind = $Kind; About = $G.Description; Admin = $Admin; Remote = $Remote; Gone = $Kind -eq 'Deleted account'; Empty = $false }
+        }
+    })
+    $GroupGrid = @{ Noun = 'memberships'; Filter = $true; Sort = @{ Key = 'Group' }
+        Extra = @{ Text = 'groups with no members'; Tip = 'The groups Windows makes that nobody is in.' }
+        Columns = @(
+            @{ Key = 'Member'; Title = 'Member'; Star = 1.5; Min = 160 }
+            @{ Key = 'Group'; Title = 'Group'; Star = 1.1; Min = 120 }
+            @{ Key = 'Kind'; Title = 'Kind'; Width = 124 }
+            @{ Key = 'About'; Title = 'About the group'; Hint = 'description'; Star = 1.6; Min = 100 })
+        Rows = @(foreach ($M in $Memberships) {
+            $Row = @{ Group = $M.Group; Member = $(if ($M.Empty) { '(no members)' } else { $M.Member }); Kind = $M.Kind; About = $M.About; _NotNew = $true; _Extra = $M.Empty; _Dim = $M.Empty
+                _Tip = (@("$($M.Group)$(if (-not $M.Empty) { ": $($M.Member)" })", $M.About) | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($M.Admin -and -not $M.Empty) { @{ Text = 'Administrator'; Pill = 'in Administrators'; Level = 'Warning'; Tip = 'It can change anything on this computer, and approve the permission prompt.' } }
+                if ($M.Remote -and -not $M.Empty) { @{ Text = 'Remote Desktop'; Pill = 'in Remote Desktop Users'; Level = 'Info'; Tip = 'It can sign in to this computer from another one with Remote Desktop.' } }
+                if ($M.Gone) { @{ Text = 'Deleted account'; Pill = 'deleted account|deleted accounts'; Level = 'Warning'; Tip = 'An account that no longer exists: it can be removed from the group (Local Users and Groups, or Computer Management).' } }
+            )
+            $Row
+        }) }
+    $WithMembers = @($Groups | Where-Object { $_.Members }).Count
+    $GroupTable = (@("Group`tMember`tKind`tAbout the group") + @($Memberships | ForEach-Object { "$($_.Group)`t$($_.Member)`t$($_.Kind)`t$($_.About)" })) -join "`r`n"
+    $GroupFields = @($Memberships | Where-Object { -not $_.Empty } | ForEach-Object { New-Field $_.Group $_.Member })
+    Add-Item 'Local groups' "$WithMembers group$(if ($WithMembers -ne 1) { 's' }) with members, $(@($Memberships | Where-Object { -not $_.Empty }).Count) memberships$(if ($Admins) { "; Administrators: $($Admins -join ', ')" })" 'Info' 'Who is in each group on this computer. Administrators can change anything on it and approve the permission prompt; Remote Desktop Users can sign in from another computer. Click a heading to sort by it, or type a group''s name in the filter to see who is in it.' $GroupFields -Table $GroupTable -Grid $GroupGrid
 }
 # Local accounts' passwords: when each was last changed, whether it ever expires, and accounts that need none. An
 # administrator's password unchanged for years, or not needed at all, is worth changing. Accounts that sign in with a
@@ -10510,7 +10537,7 @@ $RowTools = @(
     @{ Row = '^Windows Hello$'; Label = 'Open Sign-in options'; Target = 'ms-settings:signinoptions' }
     @{ Row = '^Failed sign-ins'; Label = 'Open the security log'; Target = 'eventvwr.exe'; Arguments = '/c:Security' }
     @{ Row = '^(User |Built-in accounts$|Local account passwords$)'; Label = 'Open Other users'; Target = 'ms-settings:otherusers' }
-    @{ Row = '^(Group |Groups with no members$)'; Label = 'Open Local Users and Groups'; Target = 'lusrmgr.msc' }
+    @{ Row = '^Local groups$'; Label = 'Open Local Users and Groups'; Target = 'lusrmgr.msc' }
     @{ Row = '^User profiles$'; Label = 'Open Advanced system settings'; Target = 'SystemPropertiesAdvanced.exe' }
     @{ Row = '^(Blue screens|Unexpected shutdowns|Reliability index|Program crashes|Programs not responding)'; Label = 'Open Reliability Monitor'; Target = 'perfmon.exe'; Arguments = '/rel' }
     @{ Row = '^(System errors|Hardware errors|Display driver resets)'; Label = 'Open Event Viewer'; Target = 'eventvwr.exe'; Arguments = '/c:System' }
@@ -16302,6 +16329,7 @@ function Hide-PrivateDetail([string]$Text) {
             '^Serial number$' { & $Add 'Serial' $I.Value }
             '^(Signed in|Administrators)$' { foreach ($A in ("$($I.Value)" -split ',\s*')) { & $Account ($A -replace '\s*\(.*$', '') } }
             '^User (.+)$' { & $Account $Matches[1] }
+            '^Local groups$' { foreach ($F in @($I.Fields)) { & $Account $F.Value } } # (each member: see Invoke-Check 'Local groups')
         }
         foreach ($F in @($I.Fields)) {
             switch -Regex ($F.Label) {
