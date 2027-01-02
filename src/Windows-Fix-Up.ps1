@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.35'
+$ScriptVersion = '2027.01.01.36'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4210,7 +4210,7 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # "Busiest programs" puts "Using the processor now" under Processor, after the Processor row. -Grid: a list drawn as a
 # table that sorts by each column (New-DetailGrid): @{ Noun = 'programs'; Columns = @(@{ Key; Title; Kind = Text (the
 # default), Date (yyyy-MM-dd, or yyyy-MM-dd HH:mm), Size (bytes), Number or Version; Width (pixels) or Star (a share
-# of the rest, with Min its least width); Down = the first click sorts biggest or newest first; Tip }); Rows = @(@{ <Key> = value; _Tip = shown on
+# of the rest, with Min its least width); Down = the first click sorts biggest or newest first; Tip; Hint = its word in the filter's hint }); Rows = @(@{ <Key> = value; _Tip = shown on
 # hover; _Folder = opened by a double-click; _Badge = @{ Text; Level = Ok, Info, Warning or Problem; Tip; Pill = its words in the
 # summary's count, when not its text }, or several;
 # _Dim = $true for one that is off; _Key = what makes it the same row in a live update, when not all its values; _Text =
@@ -7116,6 +7116,12 @@ Invoke-Check 'Program updates' {
 # Every installed program (for all users and the signed-in user), as Settings > Apps lists the desktop programs: not
 # Windows' own components and updates. Store apps are not included.
 Invoke-Check 'Installed programs' {
+    # Who each is installed for: everyone, or accounts by name (the part after the domain; the full name in the tip).
+    function Get-AccountName([string]$Sid, [string]$Name = '') {
+        if (-not $Name) { $Name = try { ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value } catch { $Sid } }
+        return $Name
+    }
+    $UserName = if ($UserSid) { Get-AccountName $UserSid } else { '' }
     $Keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') +
         @(if ($UserHive) { "$UserHive\Software\Microsoft\Windows\CurrentVersion\Uninstall" } else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' })
     $Seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -7127,7 +7133,8 @@ Invoke-Check 'Installed programs' {
             if (-not $Seen.Add("$Name|$($I.DisplayVersion)")) { continue }
             $Date = if ("$($I.InstallDate)" -match '^(\d{4})(\d{2})(\d{2})$') { try { Get-Date -Year $Matches[1] -Month $Matches[2] -Day $Matches[3] } catch { $null } } else { $null }
             [PSCustomObject]@{ Name = $Name; Version = "$($I.DisplayVersion)".Trim(); Publisher = "$($I.Publisher)".Trim(); Date = $Date
-                               Size = $(if ($I.EstimatedSize -gt 0) { [double]$I.EstimatedSize * 1KB } else { 0 }); Folder = "$($I.InstallLocation)".Trim('"', ' ') }
+                               Size = $(if ($I.EstimatedSize -gt 0) { [double]$I.EstimatedSize * 1KB } else { 0 }); Folder = "$($I.InstallLocation)".Trim('"', ' ')
+                               For = $(if ($K -like 'HKLM:*') { @() } else { @($(if ($UserName) { $UserName } else { 'this account' })) }); Mine = $true }
         }
     })
     # Store apps (packaged apps) of the signed-in account, as Settings > Apps lists them: not Windows' own parts (signed
@@ -7148,9 +7155,21 @@ Invoke-Check 'Installed programs' {
         }
         return ''
     }
-    $Packages = @(try { if ($UserSid) { Get-AppxPackage -User $UserSid -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop } } catch { })
+    # Each account registers its own Store apps (the files are shared), so with an administrator's rights every
+    # account's are listed, with the accounts each is installed for; otherwise only the signed-in account's.
+    $AllUsers = $false
+    $Packages = @(try { Get-AppxPackage -AllUsers -ErrorAction Stop; $AllUsers = $true } catch { })
+    if (-not $AllUsers) { $Packages = @(try { if ($UserSid) { Get-AppxPackage -User $UserSid -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop } } catch { }) }
     $Apps += @(foreach ($P in $Packages) {
         if ($P.IsFramework -or $P.IsResourcePackage -or "$($P.SignatureKind)" -eq 'System' -or -not $P.InstallLocation -or $P.Name -match 'WinAppRuntime|^Microsoft\.Winget\.Source$') { continue }
+        $For = @($(if ($UserName) { $UserName } else { 'this account' })); $Mine = $true
+        if ($AllUsers) {
+            # (installed, not only staged or provisioned for accounts to come; not the system's own registration)
+            $Owners = @($P.PackageUserInformation | Where-Object { "$($_.InstallState)" -eq 'Installed' -and $_.UserSecurityId -and "$($_.UserSecurityId.Sid)" -notin 'S-1-5-18', '' })
+            if (-not $Owners) { continue }
+            $For = @($Owners | ForEach-Object { Get-AccountName "$($_.UserSecurityId.Sid)" "$($_.UserSecurityId.Username)" } | Sort-Object -Unique)
+            $Mine = -not $UserSid -or @($Owners | Where-Object { "$($_.UserSecurityId.Sid)" -eq $UserSid }).Count -gt 0
+        }
         $Manifest = try { [IO.File]::ReadAllText((Join-Path $P.InstallLocation 'AppxManifest.xml')) } catch { '' }
         if ($Manifest -match '<(\w+:)?AllowExternalContent>\s*true') { continue }
         $Name = if ($Manifest -match '<Properties>[\s\S]*?<DisplayName>([^<]+)</DisplayName>') { Get-PackageText $Matches[1].Trim() $P } else { '' }
@@ -7159,26 +7178,30 @@ Invoke-Check 'Installed programs' {
         $Publisher = if ($Manifest -match '<PublisherDisplayName>([^<]+)</PublisherDisplayName>') { Get-PackageText $Matches[1].Trim() $P } else { '' }
         # (its folder is made when it is installed or updated, as Store apps are every few weeks)
         $Date = try { (Get-Item -LiteralPath $P.InstallLocation -ErrorAction Stop).CreationTime } catch { $null }
-        [PSCustomObject]@{ Name = $Name; Version = "$($P.Version)"; Publisher = $Publisher; Date = $Date; Size = 0; Folder = ''; Store = $(if ("$($P.SignatureKind)" -eq 'Store') { 'Store' } else { 'Packaged' }); Package = "$($P.Name)" }
+        [PSCustomObject]@{ Name = $Name; Version = "$($P.Version)"; Publisher = $Publisher; Date = $Date; Size = 0; Folder = ''; Store = $(if ("$($P.SignatureKind)" -eq 'Store') { 'Store' } else { 'Packaged' }); Package = "$($P.Name)"; For = $For; Mine = $Mine }
     })
     if (-not $Apps) { return }
     $Apps = @($Apps | Sort-Object Name)
     $StoreCount = @($Apps | Where-Object { $_.Store }).Count
+    $OthersCount = @($Apps | Where-Object { -not $_.Mine }).Count
+    # "For" in the table: Everyone, or the accounts by their short names (AzureAD\MariaGarcia: MariaGarcia).
+    function Format-For($A) { if (-not @($A.For).Count) { 'Everyone' } else { (@($A.For) | ForEach-Object { ($_ -split '\\')[-1] }) -join ', ' } }
     $Fields = @(foreach ($A in $Apps) {
-        $Parts = @($(if ($A.Store -eq 'Store') { 'Store app' } elseif ($A.Store) { 'packaged app' }), $A.Version, $A.Publisher, $(if ($A.Date) { "$(if ($A.Store) { 'updated' } else { 'installed' }) $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
+        $Parts = @($(if ($A.Store -eq 'Store') { 'Store app' } elseif ($A.Store) { 'packaged app' }), "for $(Format-For $A)", $A.Version, $A.Publisher, $(if ($A.Date) { "$(if ($A.Store) { 'updated' } else { 'installed' }) $($A.Date.ToString('yyyy-MM-dd'))" }), $(if ($A.Size -ge 1MB) { Format-Size $A.Size })) | Where-Object { $_ }
         New-Field $A.Name ($Parts -join ', ') $(if ($A.Folder) { "Folder: $($A.Folder)" } else { '' })
     })
-    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder`tKind") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)`t$(if ($_.Store -eq 'Store') { 'Store app' } elseif ($_.Store) { 'Packaged app' } else { 'Desktop program' })" })) -join "`r`n"
+    $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder`tKind`tFor") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)`t$(if ($_.Store -eq 'Store') { 'Store app' } elseif ($_.Store) { 'Packaged app' } else { 'Desktop program' })`t$(if (@($_.For).Count) { @($_.For) -join '; ' } else { 'Everyone' })" })) -join "`r`n"
     $Grid = @{ Noun = 'programs'; New = 'Date'
         Columns = @(
             @{ Key = 'Name'; Title = 'Name'; Star = 2.2 }
             @{ Key = 'Publisher'; Title = 'Publisher'; Star = 1.4 }
+            @{ Key = 'For'; Title = 'For'; Hint = 'account'; Star = 1.0; Min = 90; Tip = 'Sort by who it is installed for: everyone on this computer, or only some accounts (each account installs its own Store apps)' }
             @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 124; Down = $true }
             @{ Key = 'Date'; Title = 'Installed'; Kind = 'Date'; Width = 104; Down = $true; Tip = 'Sort by when it was installed or last updated, newest first' }
             @{ Key = 'Size'; Title = 'Size'; Kind = 'Size'; Width = 132; Down = $true; Tip = 'Sort by size, biggest first' })
         Rows = @(foreach ($A in $Apps) {
-            $Row = @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
-               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), $(if ($A.Folder) { "Folder: $($A.Folder)" }), $(if ($A.Package) { "Package: $($A.Package)" })) | Where-Object { $_ }) -join "`n" }
+            $Row = @{ Name = $A.Name; Version = $A.Version; Publisher = $A.Publisher; For = (Format-For $A); Date = $(if ($A.Date) { $A.Date.ToString('yyyy-MM-dd') } else { '' }); Size = [double]$A.Size
+               _Folder = $A.Folder; _Tip = (@($A.Name, $(if ($A.Version) { "Version $($A.Version)" }), $(if ($A.Publisher) { "By $($A.Publisher)" }), "For: $(if (@($A.For).Count) { @($A.For) -join ', ' } else { 'everyone on this computer' })$(if (-not $A.Mine) { ' (not the signed-in account)' })", $(if ($A.Folder) { "Folder: $($A.Folder)" }), $(if ($A.Package) { "Package: $($A.Package)" })) | Where-Object { $_ }) -join "`n" }
             if ($A.Store) {
                 # (Store apps update themselves every few weeks: the date is the last update, not when it came)
                 $Row._NotNew = $true
@@ -7186,7 +7209,8 @@ Invoke-Check 'Installed programs' {
             }
             $Row
         }) }
-    Add-Item 'Installed programs' "$($Apps.Count) programs$(if ($StoreCount) { ", $StoreCount of them Store apps" })" 'Info' 'The desktop programs installed for everyone and for the signed-in account, and the signed-in account''s Store apps, as Settings > Apps lists them. Click a heading to sort by it; right-click to copy them as a table for Excel.' $Fields -Table $Table -Grid $Grid
+    $Whose = if ($AllUsers) { 'the Store apps of every account (each account installs its own: For says whose)' } else { 'the signed-in account''s Store apps' }
+    Add-Item 'Installed programs' "$($Apps.Count) programs$(if ($StoreCount) { ", $StoreCount of them Store apps" })$(if ($OthersCount) { ", $OthersCount only for other accounts" })" 'Info' "The desktop programs installed for everyone and for the signed-in account, and $Whose, as Settings > Apps lists them. Click a heading to sort by it; right-click to copy them as a table for Excel." $Fields -Table $Table -Grid $Grid
 }
 # ---------------------------------------------------------------------------
 # The processor, the memory and the graphics card: each a section of its own, with what it is, what is using it now
@@ -14650,7 +14674,7 @@ function New-DetailGrid($Item) {
     $Bar = New-Object System.Windows.Controls.DockPanel
     $Bar.Margin = New-Object System.Windows.Thickness 0, 4, 0, 8
     if ($Records.Count -gt 8 -or $G.Filter) {
-        $Words = @($Columns | Where-Object { $_.Kind -notin 'Date', 'Size', 'Number' } | ForEach-Object { "$($_.Title)".ToLowerInvariant() })
+        $Words = @($Columns | Where-Object { $_.Kind -notin 'Date', 'Size', 'Number' } | ForEach-Object { if ($_.Hint) { "$($_.Hint)" } else { "$($_.Title)".ToLowerInvariant() } }) # (Hint: the word for it in the filter's hint, when not its title)
         $Hint = if ($Words.Count -gt 1) { "Filter by $(($Words[0..($Words.Count - 2)]) -join ', ') or $($Words[-1])" } else { "Filter by $($Words[0])" }
         $Filter = New-EndpointInput 0xE71C $Hint
         $Filter.Frame.Width = 340
