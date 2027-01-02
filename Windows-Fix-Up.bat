@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.48'
+$ScriptVersion = '2027.01.01.49'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -2316,6 +2316,54 @@ try {
 function Get-ChosenTheme { if ($script:ThemeChoice -eq 'System') { return Get-SystemTheme } else { return $script:ThemeChoice } }
 Set-Theme (Get-ChosenTheme)
 
+# Scrolling with the middle mouse button, as in a browser, in every window: press it over a list that scrolls and move
+# the mouse up or down; the further from where it was pressed, the faster it goes. Held down, it stops on release; a
+# short click keeps it going until the next click or Esc. The outermost list that can scroll takes it (the press
+# reaches the outer one first), so System details scrolls as a whole, not the table under the pointer.
+$script:AutoScroll = $null
+function Stop-AutoScroll {
+    $A = $script:AutoScroll
+    if (-not $A) { return }
+    $script:AutoScroll = $null
+    $A.Timer.Stop()
+    $A.View.ClearValue([System.Windows.FrameworkElement]::CursorProperty)
+    if ($A.View.IsMouseCaptured) { $A.View.ReleaseMouseCapture() }
+}
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::PreviewMouseDownEvent, [System.Windows.Input.MouseButtonEventHandler]{
+    param($View, $Press)
+    if ($script:AutoScroll) { Stop-AutoScroll; $Press.Handled = $true; return } # (any click ends it)
+    if ($Press.ChangedButton -ne [System.Windows.Input.MouseButton]::Middle -or $View.ScrollableHeight -le 0) { return }
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(15)
+    $script:AutoScroll = @{ View = $View; From = $Press.GetPosition($View).Y; Moved = $false; Since = [DateTime]::UtcNow; Timer = $Timer }
+    $Timer.Add_Tick({
+        $A = $script:AutoScroll
+        if (-not $A) { $this.Stop(); return }
+        $Off = [System.Windows.Input.Mouse]::GetPosition($A.View).Y - $A.From
+        $Far = [Math]::Abs($Off) - 10 # (a still zone around where it was pressed)
+        if ($Far -le 0) { $A.View.Cursor = [System.Windows.Input.Cursors]::ScrollNS; return }
+        $A.Moved = $true
+        $A.View.ScrollToVerticalOffset($A.View.VerticalOffset + [Math]::Sign($Off) * [Math]::Min(200, $Far / 6 + $Far * $Far / 2000))
+        $A.View.Cursor = if ($Off -gt 0) { [System.Windows.Input.Cursors]::ScrollS } else { [System.Windows.Input.Cursors]::ScrollN }
+    })
+    [void]$View.CaptureMouse()
+    $View.Cursor = [System.Windows.Input.Cursors]::ScrollNS
+    $Timer.Start()
+    $Press.Handled = $true
+})
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::PreviewMouseUpEvent, [System.Windows.Input.MouseButtonEventHandler]{
+    param($View, $Release)
+    $A = $script:AutoScroll
+    if ($A -and $Release.ChangedButton -eq [System.Windows.Input.MouseButton]::Middle -and ($A.Moved -or ([DateTime]::UtcNow - $A.Since).TotalMilliseconds -gt 500)) { Stop-AutoScroll; $Release.Handled = $true }
+})
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::PreviewKeyDownEvent, [System.Windows.Input.KeyEventHandler]{
+    param($View, $Key)
+    if ($script:AutoScroll -and $Key.Key -eq [System.Windows.Input.Key]::Escape) { Stop-AutoScroll; $Key.Handled = $true }
+})
+[System.Windows.EventManager]::RegisterClassHandler([System.Windows.Controls.ScrollViewer], [System.Windows.UIElement]::LostMouseCaptureEvent, [System.Windows.Input.MouseEventHandler]{
+    param($View, $Lost)
+    if ($script:AutoScroll -and $script:AutoScroll.View -eq $View) { Stop-AutoScroll } # (another window took the mouse)
+})
 # Keeps a window on the screen. On a small screen (a 1366 x 768 laptop at 125% scaling leaves about 1090 x 570 for
 # windows) the window, and the smallest size it can be dragged to, are made to fit the work area: the screen without
 # the taskbar. A window that sizes itself to its content gets a cap instead.
@@ -6857,7 +6905,7 @@ Invoke-Check 'Startup programs' {
         $Missing = $File -and [IO.Path]::IsPathRooted($File) -and -not (Test-Path -LiteralPath $File)
         $Made = Get-StartupMaker $File
         $SlowNote = if ($File) { $Slow[[IO.Path]::GetFileNameWithoutExtension($File)] } else { $null }
-        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Maker = $Made.Maker; Command = "$($C.Command)"; Where = $Place; For = $For; _Dim = [bool]$Off
+        @{ Name = "$($C.Name)"; State = $(if ($Off) { 'Off' } else { 'On' }); Maker = $Made.Maker; Command = "$($C.Command)"; Where = $Place; For = $For; _Dim = [bool]$Off; _Copy = $(if ("$($C.Command)".Trim()) { @{ Label = 'the command'; Value = "$($C.Command)".Trim() } })
             _Tip = (@("$($C.Command)", $(if ($Off) { 'Turned off in Task Manager > Startup apps' }), $(if ($File -and $File -ne "$($C.Command)".Trim('"')) { "Program: $File" }), $(if ($Made.By) { "Signed by $($Made.By)$(if ($Made.Signed -eq $false) { ' (not valid)' })" } elseif ($Made.Signed -eq $false) { 'Not signed' }), "Set in: $Where", $SlowNote) | Where-Object { $_ }) -join "`n"
             _Badge = @(
                 if ($Off) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Manager > Startup apps: it does not start with Windows.' } }
@@ -9455,7 +9503,7 @@ Invoke-Check 'Scheduled tasks' {
         if (-not $D) { continue }
         $Path = "$($T.Path)"; $Windows = $Path -like '\Microsoft\*'; $Enabled = [bool]$T.Enabled
         if ($Enabled) { $On++ }
-        $Why = ''; $Gone = ''; $File = ''; $Command = ''
+        $Why = ''; $Gone = ''; $File = ''; $Command = ''; $Commands = @()
         foreach ($A in @($D.Actions)) {
             if ($A.Type -eq 5) { # a COM handler: the DLL its class loads
                 if (-not $File) {
@@ -9463,6 +9511,7 @@ Invoke-Check 'Scheduled tasks' {
                     if (-not $Dlls.ContainsKey($Id)) { $Key = try { [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey("CLSID\$Id\InprocServer32") } catch { $null }; $Dlls[$Id] = if ($Key) { [Environment]::ExpandEnvironmentVariables("$($Key.GetValue(''))".Trim('"')); $Key.Close() } else { '' } }
                     $File = $Dlls[$Id]; $Command = "COM handler $Id$(if ($File) { " ($File)" })"
                 }
+                $Commands += "COM handler $($A.ClassId)$(if ($A.Data) { " $($A.Data)" })"
                 continue
             }
             if ($A.Type -ne 0 -or -not $A.Path) { continue }
@@ -9470,7 +9519,10 @@ Invoke-Check 'Scheduled tasks' {
             $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
             $Name = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
             if ($Exe -notmatch '\\' -and $Exe) { $Found = Get-Command $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($Found) { $Exe = $Found.Source } }
-            if (-not $Command) { $Command = "$Exe $Arguments".Trim(); if ($Command.Length -gt 180) { $Command = $Command.Substring(0, 180) + '...' }; $File = $Exe }
+            $Program = "$($A.Path)".Trim(); if ($Program -match '\s' -and $Program -notmatch '^"') { $Program = '"' + $Program + '"' }
+            $Full = "$Program $($A.Arguments)".Trim() # (as Task Scheduler has it, with %variables%)
+            $Commands += $(if ($A.WorkingDirectory) { "$Full   (in $($A.WorkingDirectory))" } else { $Full })
+            if (-not $Command) { $Command = "$Exe $Arguments".Trim(); $File = $Exe }
             # The script or DLL it runs, when it is a file.
             $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
             if ($Why) { continue }
@@ -9502,9 +9554,11 @@ Invoke-Check 'Scheduled tasks' {
         $As = "$(if ($D.Principal.UserId) { $D.Principal.UserId } elseif ($D.Principal.GroupId) { $D.Principal.GroupId })"
         if ($Enabled -and $Why) { $Odd++ }
         if ($Enabled -and $Gone) { $Missing++ }
-        $Rows.Add(@{ Name = "$($T.Name)"; Maker = $Maker; When = ($When -join ', '); Ran = $(if ($Ran) { $Ran.ToString('yyyy-MM-dd HH:mm') } else { '' }); Result = $Result; Path = $Path; Why = $Why; Gone = $Gone; Command = $Command
+        $Short = if ($Command.Length -gt 180) { $Command.Substring(0, 180) + '...' } else { $Command }
+        $Rows.Add(@{ Name = "$($T.Name)"; Maker = $Maker; When = ($When -join ', '); Ran = $(if ($Ran) { $Ran.ToString('yyyy-MM-dd HH:mm') } else { '' }); Result = $Result; Path = $Path; Why = $Why; Gone = $Gone; Command = ($Commands -join "`r`n")
             _Key = $Path; _Dim = -not $Enabled; _Extra = $Windows -and -not ($Enabled -and $Why)
-            _Tip = (@($Path, $(if ($Command) { "Runs: $Command" }), $(if ($As) { "As: $As" }), $(if ($Next -and $Enabled) { "Next run: $Next" }), $(if ($D.RegistrationInfo.Description -and "$($D.RegistrationInfo.Description)" -notlike '$(*') { "$($D.RegistrationInfo.Description)" })) | Where-Object { $_ }) -join "`n"
+            _Copy = $(if ($Commands) { @{ Label = $(if ($Commands.Count -gt 1) { "its $($Commands.Count) commands" } else { 'the command' }); Value = ($Commands -join "`r`n"); Row = "Runs: $($Commands -join ' ; ')" } })
+            _Tip = (@($Path, $(if ($Short) { "Runs: $Short$(if ($Commands.Count -gt 1) { " (and $($Commands.Count - 1) more)" })" }), $(if ($As) { "As: $As" }), $(if ($Next -and $Enabled) { "Next run: $Next" }), $(if ($D.RegistrationInfo.Description -and "$($D.RegistrationInfo.Description)" -notlike '$(*') { "$($D.RegistrationInfo.Description)" })) | Where-Object { $_ }) -join "`n"
             _Badge = @(
                 if ($Enabled -and $Why) { @{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = "It $Why, as adware and malware do to come back after being removed. If you do not recognize it, run a full antivirus scan (or Malwarebytes), then delete it in Task Scheduler." } }
                 if ($Enabled -and $Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = "Its program is gone ($Gone): left behind by a program that was removed, so it fails each time it runs. Harmless; it can be deleted in Task Scheduler." } }
@@ -15118,18 +15172,28 @@ function Update-RowMenu($Row, $OpenArgs) {
         $C = $T.Columns[[Math]::Min($k, $T.Columns.Count - 1)]
         $V = Get-GridCellText $C $Rec
         if ($V) { Add-MenuCopy $Menu "Copy $($C.Title): $(if ($V.Length -gt 40) { $V.Substring(0, 39) + '...' } else { $V })" $V }
+        while ($script:GridBacklog.Contains($T)) { [void]$script:GridBacklog.Remove($T); Update-DetailGrid $T } # (rows still to make: all of them, to copy)
         $Shown = @($T.Rows | Where-Object { $_.Visibility -eq 'Visible' })
         $Picked = @($Shown | Where-Object { $T.Picked.Contains("$($_.Tag.Key)") })
         if ($Picked.Count -gt 1) { Add-MenuCopy $Menu "Copy the $($Picked.Count) selected rows (for Excel)" (Get-GridRowsText $T $Picked) }
         else { Add-MenuCopy $Menu 'Copy this row' (Get-GridRowText $T $Rec) }
+        if ($Shown.Count -lt $T.Records.Count -and $Shown.Count) { Add-MenuCopy $Menu "Copy the $($Shown.Count) rows shown (for Excel)" (Get-GridRowsText $T $Shown) }
+        # What the row itself offers to copy whole (a scheduled task's command, in full): @{ Label; Value } each.
+        foreach ($Extra in @($Rec.Data._Copy | Where-Object { $_ -and $_.Value })) { Add-MenuCopy $Menu "Copy $($Extra.Label)" "$($Extra.Value)" }
+        # One column, of the rows selected or shown: the columns are listed in the menu itself, under a heading, not in
+        # a submenu (a submenu closes as the pointer crosses the entry under it on its way there).
         $From = if ($Picked.Count -gt 1) { $Picked } else { $Shown }
-        $Column = New-Object System.Windows.Controls.MenuItem
+        [void]$Menu.Items.Add((New-MenuLine))
+        $Head = New-Object System.Windows.Controls.MenuItem
         $Words = New-Object System.Windows.Controls.TextBlock
-        $Words.Text = "Copy a column ($(if ($Picked.Count -gt 1) { "the $($Picked.Count) selected rows" } else { "the $($Shown.Count) rows shown" }))"
-        $Column.Header = $Words
-        foreach ($Each in $T.Columns) { Add-MenuCopy $Column "$($Each.Title)" (@($From | ForEach-Object { Get-GridCellText $Each $_.Tag }) -join "`r`n") }
-        [void]$Menu.Items.Add($Column)
-        if ($Shown.Count -lt $T.Rows.Count -and $Shown.Count) { Add-MenuCopy $Menu "Copy the $($Shown.Count) rows shown (for Excel)" (Get-GridRowsText $T $Shown) }
+        $Words.Text = "Copy a column ($(if ($Picked.Count -gt 1) { "of the $($Picked.Count) selected rows" } else { "of the $($Shown.Count) rows shown" })):"
+        $Words.Foreground = New-Brush '#6B7280'; $Words.FontSize = 11.5
+        $Head.Header = $Words; $Head.IsHitTestVisible = $false; $Head.Focusable = $false
+        [void]$Menu.Items.Add($Head)
+        foreach ($Each in $T.Columns) {
+            Add-MenuCopy $Menu "$($Each.Title)" (@($From | ForEach-Object { Get-GridCellText $Each $_.Tag }) -join "`r`n")
+            $Menu.Items[$Menu.Items.Count - 1].Header.Margin = '12,0,0,0'
+        }
         [void]$Menu.Items.Add((New-MenuLine))
     }
     if ($Item.Value) {
@@ -15169,9 +15233,10 @@ $GridBadgeLook = @{
     Warning = @{ Back = '#FEF0C7'; Color = '#B54708' }
     Problem = @{ Back = '#FECDCA'; Color = '#B42318' }
 }
-# The columns of a heading or a row. -Badges: a column for the badges after the first one, as wide as the widest (the
-# same in every row: a shared size), so that they line up and do not take the name's room.
-function Add-GridColumns($Grid, $Columns, [switch]$Badges) {
+# The columns of a heading or a row. -Badges: a column for the badges after the first one, as wide as the widest
+# ($BadgeWidth, the same in every row: see Measure-GridBadgeWidth), so that they line up and do not take the name's
+# room. (Not a shared size: with one, each row added made every row of the table measure itself again.)
+function Add-GridColumns($Grid, $Columns, [switch]$Badges, [double]$BadgeWidth = 0) {
     $k = 0
     foreach ($C in $Columns) {
         $D = New-Object System.Windows.Controls.ColumnDefinition
@@ -15180,8 +15245,8 @@ function Add-GridColumns($Grid, $Columns, [switch]$Badges) {
         [void]$Grid.ColumnDefinitions.Add($D)
         if ($k -eq 0 -and $Badges) {
             $B = New-Object System.Windows.Controls.ColumnDefinition
-            $B.Width = [System.Windows.GridLength]::Auto
-            $B.SharedSizeGroup = 'Badges'
+            if ($BadgeWidth -gt 0) { $B.Width = New-Object System.Windows.GridLength $BadgeWidth }
+            else { $B.Width = [System.Windows.GridLength]::Auto; $B.SharedSizeGroup = 'Badges' }
             [void]$Grid.ColumnDefinitions.Add($B)
         }
         $k++
@@ -15257,7 +15322,7 @@ function ConvertTo-GridRecords($G, $Columns) {
         $Badges = @(@($R._Badge) | Where-Object { $_ })
         $Look = ($Values + @($Badges | ForEach-Object { "$($_.Text)" }) + @("$($R._Tip)", "$([bool]$R._Dim)") + @(if ($R._Text) { foreach ($C in $Columns) { "$($R._Text[$C.Key])" } })) -join "`t"
         $Key = if ($R._Key) { "$($R._Key)" } else { $Look }
-        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges; Key = $Key; Look = $Look; Cells = $null }
+        @{ Data = $R; Sort = $Sort; Words = ($Words -join ' '); New = $New; Badges = $Badges; Key = $Key; Look = $Look; Cells = $null; Row = $null; Show = $false }
     }
 }
 # The biggest and the total of a Size column, for its bars and the summary.
@@ -15343,6 +15408,7 @@ function New-DetailGrid($Item) {
     [System.Windows.Controls.Grid]::SetIsSharedSizeScope($Box, $true)
 
     $T.HasBadges = $HasBadges
+    $T.BadgeWidth = if ($HasBadges) { Measure-GridBadgeWidth $T } else { 0 }
     $T.Sum = New-Object System.Windows.Controls.WrapPanel
     [void]$Box.Children.Add($T.Sum)
     Update-GridSummary $T
@@ -15382,7 +15448,7 @@ function New-DetailGrid($Item) {
     $Head.CornerRadius = New-Object System.Windows.CornerRadius 8, 8, 0, 0
     $Head.Padding = New-Object System.Windows.Thickness 12, 0, 12, 0
     $HeadGrid = New-Object System.Windows.Controls.Grid
-    Add-GridColumns $HeadGrid $Columns -Badges:$HasBadges
+    Add-GridColumns $HeadGrid $Columns -Badges:$HasBadges -BadgeWidth $T.BadgeWidth
     for ($k = 0; $k -lt $Columns.Count; $k++) {
         $C = $Columns[$k]
         $Cell = New-Object System.Windows.Controls.Border
@@ -15429,7 +15495,6 @@ function New-DetailGrid($Item) {
     $T.Body = $Body
     [void]$Box.Children.Add($Frame)
 
-    foreach ($Rec in $Records) { [void]$T.Rows.Add((New-GridRow $T $Rec)) }
     $T.Empty = New-DetailText "Nothing matches." '#6B7280' 'Normal' 12
     $T.Empty.Margin = New-Object System.Windows.Thickness 8, 8, 8, 8
     $Box.Tag = $T # (for the live updates: Update-DetailGridData)
@@ -15493,8 +15558,34 @@ function Get-GridRowsText($T, $Rows) {
 function Get-GridRowText($T, $Rec) {
     $Lines = @($T.Columns | ForEach-Object { $V = Get-GridCellText $_ $Rec; if ($V) { "$($_.Title): $V" } })
     $Name = Get-GridCellText $T.Columns[0] $Rec
-    $Lines += @("$($Rec.Data._Tip)" -split "`n" | Where-Object { $_ -and $_ -ne $Name -and $Lines -notcontains $_ })
+    $Whole = @($Rec.Data._Copy | Where-Object { $_ -and $_.Row }) # (a line the tooltip shortens, in full: "Runs: ...")
+    $Lines += @("$($Rec.Data._Tip)" -split "`n" | Where-Object { $Tip = $_; $_ -and $_ -ne $Name -and $Lines -notcontains $_ -and -not @($Whole | Where-Object { $Tip.StartsWith((("$($_.Row)" -split ': ')[0]) + ': ') }).Count })
+    $Lines += @($Whole | ForEach-Object { "$($_.Row)" })
     $Lines -join "`r`n"
+}
+# A row's badges (and New), side by side.
+function New-GridMarks($T, $Rec) {
+    $Marks = New-Object System.Windows.Controls.StackPanel
+    $Marks.Orientation = 'Horizontal'
+    $Marks.Margin = New-Object System.Windows.Thickness 0, 0, 4, 0
+    foreach ($B in $Rec.Badges) { [void]$Marks.Children.Add((New-GridBadge "$($B.Text)" "$($B.Level)" "$($B.Tip)")) }
+    if ($Rec.New) { [void]$Marks.Children.Add((New-GridBadge 'New' 'Ok' "From $(Format-GridAgo $Rec.Sort[$T.G.New])")) }
+    return $Marks
+}
+# The width of the widest badges of a table's rows: each different set measured once, in the window's font.
+function Measure-GridBadgeWidth($T) {
+    $Widest = 0.0; $Seen = @{}
+    foreach ($Rec in $T.Records) {
+        if (-not ($Rec.New -or $Rec.Badges)) { continue }
+        $Set = (@($Rec.Badges | ForEach-Object { "$($_.Text)" }) -join '|') + "|$([bool]$Rec.New)"
+        if ($Seen.ContainsKey($Set)) { continue }
+        $Seen[$Set] = $true
+        $Marks = New-GridMarks $T $Rec
+        if ($script:Det.Window) { $Marks.SetValue([System.Windows.Documents.TextElement]::FontFamilyProperty, $script:Det.Window.FontFamily) }
+        $Marks.Measure((New-Object System.Windows.Size ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
+        if ($Marks.DesiredSize.Width -gt $Widest) { $Widest = $Marks.DesiredSize.Width }
+    }
+    return $(if ($Widest -gt 0) { [Math]::Ceiling($Widest) + 1 } else { 0 })
 }
 # One row of a table. Its cells are kept with it ($Rec.Cells) so that a live update can change their numbers in place.
 function New-GridRow($T, $Rec) {
@@ -15504,10 +15595,10 @@ function New-GridRow($T, $Rec) {
     $Row.CornerRadius = New-Object System.Windows.CornerRadius 4
     $Row.Padding = New-Object System.Windows.Thickness 8, 6, 8, 6
     $Row.Background = [System.Windows.Media.Brushes]::Transparent
-    $Row.Tag = $Rec
+    $Row.Tag = $Rec; $Rec.Row = $Row
     $Rec.Cells = @{}
     $Grid = New-Object System.Windows.Controls.Grid
-    Add-GridColumns $Grid $T.Columns -Badges:$T.HasBadges
+    Add-GridColumns $Grid $T.Columns -Badges:$T.HasBadges -BadgeWidth $T.BadgeWidth
     for ($k = 0; $k -lt $T.Columns.Count; $k++) {
         $C = $T.Columns[$k]; $V = $R[$C.Key]
         $Color = if ($Dim) { '#8A9099' } elseif ($k -eq 0) { '#1F2328' } else { '#4B5563' }
@@ -15550,11 +15641,7 @@ function New-GridRow($T, $Rec) {
         [void]$Grid.Children.Add($Cell)
         if ($k -eq 0 -and ($Rec.New -or $Rec.Badges)) {
             # Its badges (and New), in their column after the first.
-            $Marks = New-Object System.Windows.Controls.StackPanel
-            $Marks.Orientation = 'Horizontal'
-            $Marks.Margin = New-Object System.Windows.Thickness 0, 0, 4, 0
-            foreach ($B in $Rec.Badges) { [void]$Marks.Children.Add((New-GridBadge "$($B.Text)" "$($B.Level)" "$($B.Tip)")) }
-            if ($Rec.New) { [void]$Marks.Children.Add((New-GridBadge 'New' 'Ok' "From $(Format-GridAgo $Rec.Sort[$T.G.New])")) }
+            $Marks = New-GridMarks $T $Rec
             [System.Windows.Controls.Grid]::SetColumn($Marks, 1)
             [void]$Grid.Children.Add($Marks)
         }
@@ -15603,7 +15690,7 @@ function Update-GridRowCells($T, $Row, $Rec) {
     $Tip = Get-GridRowTip $T $Rec
     if ("$($Row.ToolTip)" -cne "$Tip") { $Row.ToolTip = $Tip }
     $Rec.Cells = $Was.Cells
-    $Row.Tag = $Rec
+    $Row.Tag = $Rec; $Rec.Row = $Row
     return $true
 }
 # A live table's new rows, in place: a row whose key is the same as before keeps its place in the page (making rows is
@@ -15616,13 +15703,15 @@ function Update-DetailGridData($T, $G) {
     if ([bool]@($Records | Where-Object { $_.New -or $_.Badges }).Count -ne $T.HasBadges) { return $false }
     $Old = @{}
     foreach ($R in $T.Rows) { if (-not $Old.ContainsKey($R.Tag.Key)) { $Old[$R.Tag.Key] = New-Object System.Collections.Generic.Queue[object] }; $Old[$R.Tag.Key].Enqueue($R) }
-    $T.G = $G; $T.Records = $Records
+    $Was = $T.Records; $T.Records = $Records
+    if ($T.HasBadges -and (Measure-GridBadgeWidth $T) -ne $T.BadgeWidth) { $T.Records = $Was; return $false } # (the badges' column has to change)
+    $T.G = $G
     $Sizes = "$($T.Biggest)"; Measure-GridSizes $T
     $Same = "$($T.Biggest)" -eq $Sizes # (a new biggest changes every bar)
     $Rows = New-Object System.Collections.ArrayList
     foreach ($Rec in $Records) {
         $R = if ($Old.ContainsKey($Rec.Key) -and $Old[$Rec.Key].Count) { $Old[$Rec.Key].Dequeue() } else { $null }
-        if ($R -and $Same -and $R.Tag.Look -ceq $Rec.Look) { $Rec.Cells = $R.Tag.Cells; $R.Tag = $Rec; [void]$Rows.Add($R) }
+        if ($R -and $Same -and $R.Tag.Look -ceq $Rec.Look) { $Rec.Cells = $R.Tag.Cells; $R.Tag = $Rec; $Rec.Row = $R; [void]$Rows.Add($R) }
         elseif ($R -and (Update-GridRowCells $T $R $Rec)) { [void]$Rows.Add($R) }
         else { [void]$Rows.Add((New-GridRow $T $Rec)) }
     }
@@ -15641,6 +15730,11 @@ function Get-WheelTable($Element, $Page) {
     return $null
 }
 
+# A table's rows are made only when shown (making one costs a few milliseconds, and a table of drivers or devices has
+# hundreds, most of them Windows' own, out of sight until asked for), about 80 ms of them at a time: the rest are made
+# a part at a time when the window has nothing else to do (see $GridBacklog), so a big table never freezes it.
+$script:GridBacklog = New-Object System.Collections.ArrayList
+$script:GridFill = $null
 # Puts the rows in the chosen order (-Sort) and shows the ones the filter and the summary's choice let through.
 function Update-DetailGrid($T, [switch]$Sort) {
     $State = $script:Det.GridSort[$T.Name]
@@ -15649,16 +15743,7 @@ function Update-DetailGrid($T, [switch]$Sort) {
     if ($Sort) {
         # Rows without a value in the column go last, whichever way; then by the first column.
         $First = $T.First
-        $Sorted = @($T.Rows | Sort-Object @{ Expression = { $null -eq $_.Tag.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Tag.Sort[$Key] }; Descending = $Down }, @{ Expression = { $_.Tag.Sort[$First] }; Descending = $false })
-        $T.Rows.Clear(); foreach ($R in $Sorted) { [void]$T.Rows.Add($R) }
-        # (the page again only when the order changed: a live table is sorted again every few seconds)
-        $InOrder = $T.Body.Children.Count -eq $T.Rows.Count + 1
-        for ($i = 0; $InOrder -and $i -lt $T.Rows.Count; $i++) { if (-not [object]::ReferenceEquals($T.Body.Children[$i], $T.Rows[$i])) { $InOrder = $false } }
-        if (-not $InOrder) {
-            $T.Body.Children.Clear()
-            foreach ($R in $T.Rows) { [void]$T.Body.Children.Add($R) }
-            [void]$T.Body.Children.Add($T.Empty)
-        }
+        $T.Records = @($T.Records | Sort-Object @{ Expression = { $null -eq $_.Sort[$Key] }; Descending = $false }, @{ Expression = { $_.Sort[$Key] }; Descending = $Down }, @{ Expression = { $_.Sort[$First] }; Descending = $false })
         foreach ($C in $T.Columns) {
             $H = $T.Heads[$C.Key]
             $On = $C.Key -eq $Key
@@ -15666,21 +15751,47 @@ function Update-DetailGrid($T, [switch]$Sort) {
             $H.Title.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#4B5563' })
         }
     }
-    Update-GridPicks $T
-    $Shown = 0; $Of = 0
-    foreach ($R in $T.Rows) {
-        $Rec = $R.Tag
+    # Which rows show; the ones not made yet are made, for up to 80 ms.
+    $Shown = 0; $Of = 0; $Left = $false
+    $Budget = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($Rec in $T.Records) {
         $Pass = switch -Wildcard ($T.Only) { '' { $true } 'New' { $Rec.New } 'Badge:*' { [bool]@($Rec.Badges | Where-Object { "Badge:$($_.Text)" -eq $T.Only }).Count } default { $true } }
         $Out = $Rec.Data._Extra -and -not $T.ShowExtra # (kept out of sight: see Update-GridSummary)
         if (-not $Out) { $Of++ }
-        $Match = $Pass -and -not $Out -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
-        $R.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
-        if ($Match) { $Shown++ }
+        $Rec.Show = $Pass -and -not $Out -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
+        if (-not $Rec.Show) { continue }
+        $Shown++
+        if (-not $Rec.Row) { if ($Budget.ElapsedMilliseconds -lt 80) { [void](New-GridRow $T $Rec) } else { $Left = $true } }
     }
+    # The rows made, in order (the page again only when the order changed: a live table is sorted every few seconds).
+    $Rows = New-Object System.Collections.ArrayList
+    foreach ($Rec in $T.Records) { if ($Rec.Row) { [void]$Rows.Add($Rec.Row) } }
+    $T.Rows = $Rows
+    $InOrder = $T.Body.Children.Count -eq $Rows.Count + 1
+    for ($i = 0; $InOrder -and $i -lt $Rows.Count; $i++) { if (-not [object]::ReferenceEquals($T.Body.Children[$i], $Rows[$i])) { $InOrder = $false } }
+    if (-not $InOrder) {
+        $T.Body.Children.Clear()
+        foreach ($R in $Rows) { [void]$T.Body.Children.Add($R) }
+        [void]$T.Body.Children.Add($T.Empty)
+    }
+    foreach ($R in $Rows) { $V = if ($R.Tag.Show) { 'Visible' } else { 'Collapsed' }; if ($R.Visibility -ne $V) { $R.Visibility = $V } }
+    Update-GridPicks $T
     $T.Empty.Visibility = if ($Shown) { 'Collapsed' } else { 'Visible' }
     if ($T.Count) { $T.Count.Text = if ($Shown -eq $Of) { "$Of $($T.Noun)" } else { "Showing $Shown of $Of" } }
+    if ($Left) {
+        if (-not $script:GridBacklog.Contains($T)) { [void]$script:GridBacklog.Add($T) }
+        if (-not $script:GridFill) {
+            $script:GridFill = New-Object System.Windows.Threading.DispatcherTimer ([System.Windows.Threading.DispatcherPriority]::Background)
+            $script:GridFill.Interval = [TimeSpan]::FromMilliseconds(10)
+            $script:GridFill.Add_Tick({
+                if (-not $script:GridBacklog.Count) { $this.Stop(); return }
+                $Next = $script:GridBacklog[0]; $script:GridBacklog.RemoveAt(0)
+                Update-DetailGrid $Next # (it puts itself back while rows are left to make)
+            })
+        }
+        $script:GridFill.Start()
+    }
 }
-
 function Add-DetailRow($Item) {
     $Stack = Get-DetailSection $Item.Section
     $Row = New-Object System.Windows.Controls.Grid
