@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.3'
+$ScriptVersion = '2027.01.02.4'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -5073,7 +5073,6 @@ Invoke-Check 'Windows 11 compatibility' {
 
     $NeedsAttention = @($Rows | Where-Object { $_[2] -ne 'OK' })
     if ($NeedsAttention.Count) {
-        Start-Section 'Windows 11 compatibility'
         foreach ($Row in $Rows) {
             # Passing requirements are left out, except the summary line (always last).
             if (($Row[2] -ne 'OK' -or $Row[0] -eq 'Windows 11 requirements') -and $Row[0] -notin 'Secure Boot', 'TPM') { & $EmitItem $Row[0] $Row[1] $Row[2] $Row[3] }
@@ -5222,7 +5221,7 @@ Invoke-Check 'Services that crashed (7 days)' {
     $Ev = @($All | Where-Object { -not (Test-DuringFixUp $_.TimeCreated) })
     $Skipped = $All.Count - $Ev.Count
     $Note = if ($Skipped) { "$Skipped more while Windows Fix-Up was running are not counted: it stops services such as Windows Search on purpose." } else { '' }
-    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' ("Background services that stopped unexpectedly. When Windows' own services crash, damaged system files are a common cause (the standard repairs fix those). $Note") }
+    if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' ("Background services that stopped unexpectedly: they are marked Crashed in Services (under Startup and running programs), with how they start and what runs them. When Windows' own services crash, damaged system files are a common cause (the standard repairs fix those). $Note") }
     else { Add-Item 'Services that crashed (7 days)' 'None' 'OK' $Note }
 }
 # System files: the last system file check (sfc /scannow, which the standard repairs run) as Windows logged it in
@@ -6368,7 +6367,7 @@ Invoke-Check 'Timeline' {
             $Odd = $X.Run -match $Suspicious
             # (An account's ID in a task's name, as per-user tasks have, is left out of the title; the details keep it.)
             $Own = "$($X.More)" -match 'Description: Windows Fix-Up:'
-            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $(($X.Name -replace '^[^:]+: ', '') -replace '[-_ ]?S-1-5-21(-\d+){4}', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } elseif ($Own) { 'Windows Fix-Up''s own watch, set up with the Watch for this button under Network ports in use.' } else { 'Usually added by a program when it was installed.' })"
+            Add-Event -Open $X.Open -Items $X.More -ItemsLabel $(if ($X.Name -like 'Startup*') { 'details' } else { 'task details' }) $X.When 'Setting' "Set to start by itself: $(($X.Name -replace '^[^:]+: ', '') -replace '[-_ ]?S-1-5-21(-\d+){4}', '')" $(if ($Odd) { 'Warning' } else { 'Info' }) $(if ($X.Name -like 'Startup*') { 'Startup programs' } else { 'Scheduled tasks' }) "$(if ($X.Name -like 'Startup*') { 'In the Startup folder' } else { 'A scheduled task' })$(if ($X.Run) { ": $($X.Run)" }). $(if ($Odd) { 'It runs a script or from a temporary or public folder, as malware does: remove it unless you know it.' } elseif ($Own) { 'Windows Fix-Up''s own watch, set up with the Watch for this button under Network ports.' } else { 'Usually added by a program when it was installed.' })"
         }
     }
 
@@ -6520,7 +6519,7 @@ Invoke-Check 'Timeline' {
         @($Sessions | Where-Object { $_.Id -eq 23 } | ForEach-Object TimeCreated))
     $NetLog = @(Get-WinEvent -MaxEvents 4000 -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Microsoft-Windows-NetworkProfile/Operational'; Id = 10000, 10001; StartTime = $Since14 })
     $Drops = @($NetLog | Where-Object { $_.Id -eq 10001 } | Where-Object { $At = $_.TimeCreated; -not @($Quiet | Where-Object { [Math]::Abs(($_ - $At).TotalMinutes) -le 3 }).Count })
-    # What Windows Fix-Up's watch recorded (the button under "Network ports in use"): who held the network ports when
+    # What Windows Fix-Up's watch recorded (the button under "Network ports"): who held the network ports when
     # they ran out (event 100), and the address this computer got when it connected to a network (event 101). Each
     # message is lines of "Name: value".
     # (Windows refuses the query, rather than finding nothing, until the watch has set up its event source.)
@@ -6599,8 +6598,8 @@ Invoke-Check 'Timeline' {
             $Names = @($W.Pairs['Program'] | Where-Object { $_ -notlike 'closed*' } | Select-Object -First 3 | ForEach-Object { if ($_ -match '^(.+?) \(PID \d+\): (\d+) TCP, (\d+) UDP') { "$($Matches[1]) ($($Matches[2]) TCP, $($Matches[3]) UDP)" } })
             if ($Names) { "Held the most ports at $($W.When.ToString('t')): $($Names -join '; ')."; break }
         }
-        $Advice = if ($HeldBy) { 'If the same program shows up each time, it is leaking connections: update it, or ask its maker.' } else { 'If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software). Watch for this (under Network ports in use) records which program held them next time.' }
-        Add-Event -At $G.Group $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Network ports in use' "$(if ($HeldBy) { "$HeldBy " })A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. $Advice"
+        $Advice = if ($HeldBy) { 'If the same program shows up each time, it is leaking connections: update it, or ask its maker.' } else { 'If it keeps happening, a program is leaking connections (often a VPN, a game launcher, a download or torrent program, or security software). Watch for this (under Network ports) records which program held them next time.' }
+        Add-Event -At $G.Group $Last.TimeCreated 'Network' "Ran out of network ports ($Which)$(if ($G.Count -gt 1) { ", $($G.Count) times that day" })" 'Warning' 'Network ports' "$(if ($HeldBy) { "$HeldBy " })A program opened more connections than Windows allows at once, so new connections (web pages, apps) failed for a while: it feels like the internet stopped. Restarting the computer clears it. $Advice"
     }
     # A new address on a network the watch saw before (the router gave out another, or it was changed by hand).
     $Before = @{}
@@ -7177,13 +7176,128 @@ Invoke-Check 'Services' {
               else { 'Services that programs added, such as updaters and drivers'' helpers. Click Show Windows'' own services for the rest.' }
     Add-Item 'Services' $Value $Level $Detail $Fields -Grid $Grid
 }
-Invoke-Check 'Temporary files' {
-    $Total = 0
-    foreach ($Folder in @($env:TEMP, "$env:windir\Temp") | Select-Object -Unique) { $Total += [double](Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
-    if ($Total -ge 5GB) { Add-Item 'Temporary files' (Format-Size $Total) 'Note' '"Clean up junk files" removes them.' }
-    else { Add-Item 'Temporary files' (Format-Size $Total) 'Info' }
+# Scheduled tasks, as a table (see New-DetailGrid): the tasks programs added, each with its maker, when it runs, when
+# it last ran and how that went; Windows' own tasks (in \Microsoft\) on request. Marks: tasks that look like adware or
+# malware coming back (hidden or encoded PowerShell, script hosts running scripts from outside Windows and Program
+# Files, a DLL run from a user folder, or an unsigned program in a user or temporary folder; signed programs in user
+# folders, such as OneDrive, Teams and many updaters, are normal), tasks whose program no longer exists (leftovers of
+# uninstalled programs: harmless, but they fail each time), tasks turned off, tasks whose last run failed, hidden tasks
+# and programs of unknown maker. Read through the Task Scheduler's COM object: much quicker than Get-ScheduledTask.
+Invoke-Check 'Scheduled tasks' {
+    $Safe = '^(?i)(' + ((@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\\'
+    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\|^[a-z]:\\ProgramData\\[^\\]+\.(exe|dll|vbs|js|ps1|bat|cmd)$'
+    $Service = New-Object -ComObject Schedule.Service; $Service.Connect()
+    $Tasks = New-Object System.Collections.Generic.List[object]
+    $Folders = New-Object System.Collections.Stack; $Folders.Push($Service.GetFolder('\'))
+    while ($Folders.Count) { $F = $Folders.Pop(); foreach ($T in @($F.GetTasks(1))) { $Tasks.Add($T) }; foreach ($Sub in @($F.GetFolders(0))) { $Folders.Push($Sub) } }
+    $Makers = @{}; $Signed = @{}; $Dlls = @{}
+    function Get-TaskMaker([string]$File) {
+        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
+        if ($Makers.ContainsKey($File)) { return $Makers[$File] }
+        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
+        # (the signature only when the file names no company: checking one takes a while)
+        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
+        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
+        $Makers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }) }
+        $Makers[$File]
+    }
+    $Every = { param($Span) if ("$Span" -match '^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$') { $M = [int]$Matches[1] * 1440 + [int]$Matches[2] * 60 + [int]$Matches[3]
+        if ($M -eq 1440) { 'daily' } elseif ($M -ge 1440 -and -not ($M % 1440)) { "every $($M / 1440) days" } elseif ($M -ge 60 -and -not ($M % 60)) { "every $(if ($M -eq 60) { 'hour' } else { "$($M / 60) hours" })" } elseif ($M) { "every $M minutes" } } }
+    $Kinds = @{ 0 = 'on an event'; 1 = 'at a set time'; 2 = 'daily'; 3 = 'weekly'; 4 = 'monthly'; 5 = 'monthly'; 6 = 'when idle'; 7 = 'when created'; 8 = 'at startup'; 9 = 'at sign-in'; 11 = 'on lock or unlock'; 12 = 'on a system event' }
+    $Quiet = @(0x41301, 0x41303, 0x41325, 0x41306, 0x800710E0) # running, not run yet, queued, stopped, skipped (its conditions were not met)
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $Odd = 0; $Missing = 0; $On = 0
+    foreach ($T in $Tasks) {
+        $D = try { $T.Definition } catch { $null }
+        if (-not $D) { continue }
+        $Path = "$($T.Path)"; $Windows = $Path -like '\Microsoft\*'; $Enabled = [bool]$T.Enabled
+        if ($Enabled) { $On++ }
+        $Why = ''; $Gone = ''; $File = ''; $Command = ''; $Commands = @()
+        foreach ($A in @($D.Actions)) {
+            if ($A.Type -eq 5) { # a COM handler: the DLL its class loads
+                if (-not $File) {
+                    $Id = "$($A.ClassId)"
+                    if (-not $Dlls.ContainsKey($Id)) { $Key = try { [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey("CLSID\$Id\InprocServer32") } catch { $null }; $Dlls[$Id] = if ($Key) { [Environment]::ExpandEnvironmentVariables("$($Key.GetValue(''))".Trim('"')); $Key.Close() } else { '' } }
+                    $File = $Dlls[$Id]; $Command = "COM handler $Id$(if ($File) { " ($File)" })"
+                }
+                $Commands += "COM handler $($A.ClassId)$(if ($A.Data) { " $($A.Data)" })"
+                continue
+            }
+            if ($A.Type -ne 0 -or -not $A.Path) { continue }
+            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Path)".Trim().Trim('"'))
+            $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
+            $Name = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
+            if ($Exe -notmatch '\\' -and $Exe) { $Found = Get-Command $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($Found) { $Exe = $Found.Source } }
+            $Program = "$($A.Path)".Trim(); if ($Program -match '\s' -and $Program -notmatch '^"') { $Program = '"' + $Program + '"' }
+            $Full = "$Program $($A.Arguments)".Trim() # (as Task Scheduler has it, with %variables%)
+            $Commands += $(if ($A.WorkingDirectory) { "$Full   (in $($A.WorkingDirectory))" } else { $Full })
+            if (-not $Command) { $Command = "$Exe $Arguments".Trim(); $File = $Exe }
+            # The script or DLL it runs, when it is a file.
+            $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
+            if ($Why) { continue }
+            if ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
+            elseif ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
+            elseif ($Name -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $Name" }
+            elseif ($Name -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
+            elseif ($Name -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
+            elseif ($Exe -match '^[a-zA-Z]:\\' -and $Exe -match $UserPlace -and (Test-Path -LiteralPath $Exe)) {
+                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -LiteralPath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
+                if (-not $Signed[$Exe]) { $Why = 'runs an unsigned program from a user or temporary folder' }
+            }
+            if (-not $Windows -and -not $Gone -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Gone = $Exe }
+        }
+        $Made = Get-TaskMaker $File
+        $Maker = if ($Made.Maker) { $Made.Maker } elseif ("$($D.RegistrationInfo.Author)" -and "$($D.RegistrationInfo.Author)" -notlike '$(*') { "$($D.RegistrationInfo.Author)" -replace '^.*\\', '' } else { '' }
+        $When = @(foreach ($Tr in @($D.Triggers)) {
+            if (-not $Tr.Enabled) { continue }
+            $K = if ($Kinds.ContainsKey([int]$Tr.Type)) { $Kinds[[int]$Tr.Type] } else { 'other' }
+            $R = try { & $Every $Tr.Repetition.Interval } catch { $null }
+            if ($R -and $K -in 'at a set time', 'daily') { $R } elseif ($R) { "$K, then $R" } else { $K }
+        }) | Select-Object -Unique
+        $Ran = if ($T.LastRunTime -and $T.LastRunTime.Year -ge 2000) { [datetime]$T.LastRunTime } else { $null }
+        $Code = [int64]$T.LastTaskResult -band 0xFFFFFFFFL
+        $Result = if (-not $Ran -or $Code -eq 0x41303) { 'Not run yet' } elseif ($Code -eq 0) { 'OK' } elseif ($Code -eq 0x41301) { 'Running' } elseif ($Code -eq 0x41325) { 'Queued' } elseif ($Code -eq 0x41306) { 'Stopped' } elseif ($Code -eq 0x800710E0) { 'Skipped' }
+                  elseif ($Code -eq 0x80070002) { 'File not found' } elseif ($Code -eq 0x8007010B) { 'Folder not found' } elseif ($Code -lt 0x10000) { "Failed (code $Code)" } else { 'Failed (0x{0:X8})' -f $Code }
+        $Failed = $Enabled -and $Ran -and $Code -ne 0 -and $Code -notin $Quiet
+        $Next = if ($T.NextRunTime -and $T.NextRunTime.Year -ge 2000) { ([datetime]$T.NextRunTime).ToString('g') } else { '' }
+        $As = "$(if ($D.Principal.UserId) { $D.Principal.UserId } elseif ($D.Principal.GroupId) { $D.Principal.GroupId })"
+        if ($Enabled -and $Why) { $Odd++ }
+        if ($Enabled -and $Gone) { $Missing++ }
+        $Short = if ($Command.Length -gt 180) { $Command.Substring(0, 180) + '...' } else { $Command }
+        $Rows.Add(@{ Name = "$($T.Name)"; Maker = $Maker; When = ($When -join ', '); Ran = $(if ($Ran) { $Ran.ToString('yyyy-MM-dd HH:mm') } else { '' }); Result = $Result; Path = $Path; Why = $Why; Gone = $Gone; Command = ($Commands -join "`r`n")
+            _Key = $Path; _Dim = -not $Enabled; _Extra = $Windows -and -not ($Enabled -and $Why)
+            _Copy = $(if ($Commands) { @{ Label = $(if ($Commands.Count -gt 1) { "its $($Commands.Count) commands" } else { 'the command' }); Value = ($Commands -join "`r`n"); Row = "Runs: $($Commands -join ' ; ')" } })
+            _Tip = (@($Path, $(if ($Short) { "Runs: $Short$(if ($Commands.Count -gt 1) { " (and $($Commands.Count - 1) more)" })" }), $(if ($As) { "As: $As" }), $(if ($Next -and $Enabled) { "Next run: $Next" }), $(if ($D.RegistrationInfo.Description -and "$($D.RegistrationInfo.Description)" -notlike '$(*') { "$($D.RegistrationInfo.Description)" })) | Where-Object { $_ }) -join "`n"
+            _Badge = @(
+                if ($Enabled -and $Why) { @{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = "It $Why, as adware and malware do to come back after being removed. If you do not recognize it, run a full antivirus scan (or Malwarebytes), then delete it in Task Scheduler." } }
+                if ($Enabled -and $Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = "Its program is gone ($Gone): left behind by a program that was removed, so it fails each time it runs. Harmless; it can be deleted in Task Scheduler." } }
+                if ($Failed -and -not $Gone) { @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = "Its last run, $($Ran.ToString('g')), ended with an error ($Result). Once is often nothing; every time means the program it runs has a problem." } }
+                if ("$($D.Settings.Hidden)" -eq 'True' -and -not $Windows) { @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list (shown only with View > Show Hidden Tasks). Some programs do this; so does adware.' } }
+                if ($Made.Signed -eq $false -and -not $Made.Maker -and -not $Windows) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Its program is neither named nor signed by its maker: check that you know what it is.' } }
+                if (-not $Enabled) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
+            ) })
+    }
+    $Mine = @($Rows | Where-Object { -not $_._Extra })
+    $Fields = @(foreach ($R in @($Mine | Sort-Object { -not $_.Why }, { -not $_.Gone }, Name)) {
+        New-Field $R.Path "$(if ($R._Dim) { 'Off, ' })$(if ($R.Why -and -not $R._Dim) { "$($R.Why): " } elseif ($R.Gone -and -not $R._Dim) { "program missing: $($R.Gone); " })$(if ($R.Maker) { "$($R.Maker), " })$(if ($R.When) { "$($R.When), " })last run $(if ($R.Ran) { "$($R.Ran), $($R.Result)" } else { 'never' })" "$($R.Command)"
+    })
+    $Grid = @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
+        Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself, in the Microsoft folder of Task Scheduler: updates, maintenance, backups, diagnostics.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }
+            @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true; Tip = 'Sort by the last run, newest first' }
+            @{ Key = 'Result'; Title = 'Result'; Width = 110 })
+        Rows = [object[]]$Rows.ToArray() }
+    $Of = "of $On turned on"
+    if ($Odd) {
+        $Managed = (Get-Management).Managed
+        Add-Item 'Scheduled tasks' "$Odd look$(if ($Odd -eq 1) { 's' }) suspicious ($Of)" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields -Grid $Grid
+    } elseif ($Missing) {
+        Add-Item 'Scheduled tasks' "None look suspicious; $Missing left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields -Grid $Grid
+    } else { Add-Item 'Scheduled tasks' "None look suspicious ($Of)" 'OK' 'Tasks that programs set to run by themselves: at sign-in, at startup or at set times. Click Show Windows'' own tasks for the rest.' $Fields -Grid $Grid }
 }
-
 # ---------------------------------------------------------------------------
 Start-Section 'Apps, Office and Search'
 # How programs, scripts and shortcuts open (Get-FileAssociationProblem, the same check the repair makes).
@@ -7888,6 +8002,13 @@ Invoke-Check 'What fills the Windows drive' {
     if (-not $Sorted) { Add-Item 'What fills the Windows drive' 'Nothing big among the usual places' 'Info' $Detail; return }
     Add-Item 'What fills the Windows drive' (($Sorted | Select-Object -First 3 | ForEach-Object { "$($_.Name) $(Format-Size $_.Bytes)" }) -join ', ') $(if ($Low) { 'Note' } else { 'Info' }) $Detail $Fields
 }
+Invoke-Check 'Temporary files' {
+    $Total = 0
+    foreach ($Folder in @($env:TEMP, "$env:windir\Temp") | Select-Object -Unique) { $Total += [double](Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+    if ($Total -ge 5GB) { Add-Item 'Temporary files' (Format-Size $Total) 'Note' '"Clean up junk files" removes them.' }
+    else { Add-Item 'Temporary files' (Format-Size $Total) 'Info' }
+}
+
 # Mapped network drives. Windows Fix-Up runs as administrator, and Windows keeps an administrator's drive mappings apart
 # from the signed-in user's, so the user's saved mappings (HKEY_USERS\<user>\Network) are read as well. Each share's
 # space is asked for with a time limit: an offline server would otherwise hold everything up.
@@ -8037,6 +8158,74 @@ Invoke-Check 'Disk errors (30 days)' {
     $Serious = @($Labelled | Where-Object { $_.Id -in 7, 51, 55 -and ($null -eq $_.Disk -or $_.Disk -eq $WindowsDisk) }).Count
     $Hint = if ($Serious) { 'Bad blocks (disk 7), paging errors (disk 51) and file system damage (Ntfs 55) on the Windows disk point to a failing drive or cable: back up your files.' } else { 'Errors on another disk (often a USB stick or external drive that was unplugged without ejecting) do not affect Windows itself, but that disk may be failing.' }
     Add-Item 'Disk errors (30 days)' (Get-TopList ($Labelled | Group-Object Key)) $(if ($Serious) { 'Problem' } else { 'Warning' }) "Last on $($Ev[0].TimeCreated.ToString('g')). The Windows disk is disk $WindowsDisk. $Hint Resets (129) and retries (153) often come from a storage driver or a loose cable."
+}
+# BitLocker (and Windows Home's "device encryption", which is BitLocker too), read through WMI so it also works where
+# the BitLocker PowerShell module is missing. Each recovery key is sent to the window with Add-KeyItem: the window
+# shows it only on request, and the text report never contains it.
+Invoke-Check 'BitLocker' {
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $IsAdmin) { Add-Item 'BitLocker' 'Not readable without administrator rights' 'Info'; return }
+    try {
+        $Volumes = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object DriveLetter | Sort-Object DriveLetter)
+    } catch {
+        Add-Item 'BitLocker' 'Not available on this computer' 'Info' 'This edition of Windows or this hardware does not support BitLocker or device encryption.'
+        return
+    }
+    if (-not $Volumes) { Add-Item 'BitLocker' 'No drives that can be encrypted' 'Info'; return }
+    $Methods = @{ 1 = 'AES 128 with Diffuser'; 2 = 'AES 256 with Diffuser'; 3 = 'AES 128'; 4 = 'AES 256'; 5 = 'hardware encryption'; 6 = 'XTS-AES 128'; 7 = 'XTS-AES 256' }
+    $ProtectorNames = @{ 1 = 'TPM'; 2 = 'startup key'; 3 = 'recovery key'; 4 = 'TPM, PIN and startup key'; 5 = 'TPM and startup key'; 6 = 'TPM and PIN'; 7 = 'certificate'; 8 = 'password'; 9 = 'TPM certificate'; 10 = 'account or group' }
+    # Event 845: the recovery key was saved to the organization's Microsoft Entra ID (work or school computers).
+    $EntraBackups = @(Get-Events @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 845 } 200)
+    $InDomain = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
+
+    foreach ($V in $Volumes) {
+        $Drive = $V.DriveLetter
+        $Letter = $Drive.TrimEnd(':')   # "Drive D", so that "Drive D: <state>" reads right in Worth a look
+        $Label = if ($V.VolumeType -eq 0) { "Drive $Letter (Windows)" } else { "Drive $Letter" }
+        $Conversion = Invoke-CimMethod -InputObject $V -MethodName GetConversionStatus
+        $Protection = (Invoke-CimMethod -InputObject $V -MethodName GetProtectionStatus).ProtectionStatus
+        $Method = $Methods[[int](Invoke-CimMethod -InputObject $V -MethodName GetEncryptionMethod).EncryptionMethod]
+        $Protectors = @(@((Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]0 }).VolumeKeyProtectorID) | Where-Object { $_ } | ForEach-Object {
+            [PSCustomObject]@{ Id = $_; Type = [int](Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorType -Arguments @{ VolumeKeyProtectorID = $_ }).KeyProtectorType }
+        })
+        $Unlocks = (@($Protectors | Where-Object { $_.Type -ne 3 } | ForEach-Object { $ProtectorNames[$_.Type] }) | Select-Object -Unique) -join ', '
+        $Percent = [int]$Conversion.EncryptionPercentage
+        $With = if ($Method) { " ($Method)" } else { '' }
+
+        switch ([int]$Conversion.ConversionStatus) {
+            0 { Add-Item $Label 'Not encrypted' 'Info' }
+            2 { Add-Item $Label "Encrypting: $Percent% done$With" 'Info' 'It carries on in the background, also after a restart.' }
+            3 { Add-Item $Label "Decrypting: $Percent% encrypted" 'Info' 'BitLocker is being turned off. It carries on in the background.' }
+            4 { Add-Item $Label "Encryption paused at $Percent%" 'Note' 'Resume it in Control Panel > BitLocker Drive Encryption.' }
+            5 { Add-Item $Label "Decryption paused at $Percent%" 'Note' 'Resume or turn off BitLocker in Control Panel > BitLocker Drive Encryption.' }
+            default {
+                if ($Protection -eq 1) { Add-Item $Label "On$With" 'OK' $(if ($Unlocks) { "Unlocked with: $Unlocks." } else { '' }) }
+                elseif ($Protection -eq 2) { Add-Item $Label "Locked$With" 'Info' 'Unlock it in File Explorer to see more.' }
+                elseif (-not $Protectors) { Add-Item $Label "Encrypted, waiting to be turned on$With" 'Note' 'Windows encrypted the drive but has not finished turning on protection, so its key is still stored unprotected on the drive. That usually finishes when you sign in with a Microsoft account (Settings > Privacy & security > Device encryption).' }
+                else { Add-Item $Label "Encrypted, but protection is suspended$With" 'Warning' 'The drive is encrypted, but its key is stored unprotected, so anyone with the computer can read it. Windows suspends protection for BIOS and some Windows updates and resumes it after the next restart or few. If it stays suspended, choose Resume protection in Control Panel > BitLocker Drive Encryption.' }
+            }
+        }
+
+        # The recovery keys: what the blue BitLocker recovery screen asks for after a BIOS update, a hardware change or a repair.
+        $Keys = @($Protectors | Where-Object { $_.Type -eq 3 })
+        if (-not $Keys -and $Protectors) {
+            Add-Item "Recovery key ($Drive)" 'None' 'Warning' "This drive has no recovery key. If Windows ever asks for one, the files on it cannot be recovered. To add one, run this as administrator: manage-bde -protectors -add $Drive -RecoveryPassword. Then save the key that it shows."
+        }
+        foreach ($K in $Keys) {
+            $Password = (Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorNumericalPassword -Arguments @{ VolumeKeyProtectorID = $K.Id }).NumericalPassword
+            if (-not $Password) { continue }
+            $KeyId = $K.Id.Trim('{}').Substring(0, 8).ToUpperInvariant()
+            $Pattern = [regex]::Escape($K.Id.Trim('{}'))
+            $Saved = @($EntraBackups | Where-Object { "$($_.Message) $(($_.Properties | ForEach-Object { $_.Value }) -join ' ')" -match $Pattern }) | Select-Object -First 1
+            if ($Saved) {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'OK' "Saved to your organization's Microsoft Entra ID on $($Saved.TimeCreated.ToString('d')): IT can look it up. You can also keep your own copy." $Password
+            } elseif ($InDomain) {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Your organization may keep a copy in Active Directory; ask IT. If you are not sure, copy the key and keep it somewhere safe that is not this computer.' $Password
+            } else {
+                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Windows cannot tell whether a copy is saved in your Microsoft account: check at account.microsoft.com/devices/recoverykey (the key ID must match). If it is not there, copy the key and keep it somewhere safe that is not this computer: printed, in a password manager or on your phone.' $Password
+            }
+        }
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -8433,28 +8622,28 @@ namespace FixUpAudio {
         if ($Off) { New-Field 'Turned off' ($Off -join '; ') }
         New-Field 'Windows Audio service' "$($Service.State)"
     )
-    if (-not $Audio) { Add-Item 'Sound output' "$(@($Outputs | Where-Object State -eq 1).Count) turned on (volume and mute could not be read)" 'Info' '' $Fields }
-    elseif (-not $ServiceOk) { Add-Item 'Sound output' 'Windows Audio is not running' 'Problem' 'Without the Windows Audio service there is no sound at all. The standard repairs start it; restarting the computer usually does too.' $Fields }
-    elseif (-not $Out) { Add-Item 'Sound output' 'No speakers or headphones' 'Problem' "No sound device is turned on.$(if ($Off) { ' Some are turned off: Settings > System > Sound > All sound devices.' } else { ' Check that speakers or headphones are plugged in, and the sound driver in Device Manager.' })" $Fields }
-    elseif ($Out.Muted -or $Out.Volume -eq 0) { Add-Item 'Sound output' "$($Out.Name): $(if ($Out.Muted) { 'muted' } else { 'volume 0' })" 'Warning' 'Nothing can be heard: unmute it or turn the volume up with the speaker icon by the clock (or the keyboard''s volume keys).' $Fields }
-    else { Add-Item 'Sound output' "$($Out.Name), volume $($Out.Volume)%" 'OK' 'If sound comes out of the wrong device, pick another with the speaker icon by the clock.' $Fields }
-
+    # (the speaker's part of the Sound row: see the end)
+    $OutFields = $Fields
+    $OutSay = if (-not $Audio) { @("$(@($Outputs | Where-Object State -eq 1).Count) turned on (volume and mute could not be read)", 'Info', '') }
+        elseif (-not $ServiceOk) { @('Windows Audio is not running', 'Problem', 'Without the Windows Audio service there is no sound at all. The standard repairs start it; restarting the computer usually does too.') }
+        elseif (-not $Out) { @('No speakers or headphones', 'Problem', "No sound device is turned on.$(if ($Off) { ' Some are turned off: Settings > System > Sound > All sound devices.' } else { ' Check that speakers or headphones are plugged in, and the sound driver in Device Manager.' })") }
+        elseif ($Out.Muted -or $Out.Volume -eq 0) { @("$($Out.Name): $(if ($Out.Muted) { 'muted' } else { 'volume 0' })", 'Warning', 'Nothing can be heard: unmute it or turn the volume up with the speaker icon by the clock (or the keyboard''s volume keys).') }
+        else { @("$($Out.Name), volume $($Out.Volume)%", 'OK', 'If sound comes out of the wrong device, pick another with the speaker icon by the clock.') }
     # Microphone.
     $In = if ($Audio) { try { [FixUpAudio.Audio]::Default(1) } catch { $null } } else { $null }
     $Mic = Get-Privacy 'microphone'
     # Who records right now, from the audio engine itself (Windows' privacy record is not reliable for this).
     if ($Audio) { try { $Mic.InUse = @([FixUpAudio.Audio]::RecordingProcesses() | ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName } | Where-Object { $_ } | Select-Object -Unique) } catch { } }
-    $Fields = @(
-        if ($In) { New-Field 'Level' $(if ($In.Volume -ge 0) { "$($In.Volume)%$(if ($In.Muted) { ', muted' })" }) }
-        New-Field 'Access for apps' $(if ($Mic.Blocked) { $Mic.Blocked } else { 'Allowed' })
-        New-Field 'In use now by' ($Mic.InUse -join ', ')
+    $MicFields = @(
+        if ($In) { New-Field 'Microphone level' $(if ($In.Volume -ge 0) { "$($In.Volume)%$(if ($In.Muted) { ', muted' })" }) }
+        New-Field 'Microphone access for apps' $(if ($Mic.Blocked) { $Mic.Blocked } else { 'Allowed' })
+        New-Field 'Microphone in use now by' ($Mic.InUse -join ', ')
     )
-    if (-not $Audio) { Add-Item 'Microphone' "Access for apps: $(if ($Mic.Blocked) { $Mic.Blocked } else { 'allowed' }) (level and mute could not be read)" $(if ($Mic.Blocked) { 'Warning' } else { 'Info' }) '' $Fields }
-    elseif (-not $In) { Add-Item 'Microphone' 'None' 'Info' 'No microphone is turned on (a webcam or headset usually has one).' $Fields }
-    elseif ($Mic.Blocked) { Add-Item 'Microphone' "$($In.Name): apps cannot use it" 'Warning' "Access is $($Mic.Blocked), so calls and recordings get no sound from it." $Fields }
-    elseif ($In.Muted -or $In.Volume -eq 0) { Add-Item 'Microphone' "$($In.Name): $(if ($In.Muted) { 'muted' } else { 'level 0' })" 'Warning' 'Others cannot hear you: Settings > System > Sound > the microphone > Input volume, and unmute it there.' $Fields }
-    else { Add-Item 'Microphone' "$($In.Name), level $($In.Volume)%" 'OK' '' $Fields }
-
+    $MicSay = if (-not $Audio) { @("access for apps $(if ($Mic.Blocked) { $Mic.Blocked } else { 'allowed' }) (level and mute could not be read)", $(if ($Mic.Blocked) { 'Warning' } else { 'Info' }), '') }
+        elseif (-not $In) { @('none', 'Info', 'No microphone is turned on (a webcam or headset usually has one).') }
+        elseif ($Mic.Blocked) { @("$($In.Name): apps cannot use it", 'Warning', "Microphone access is $($Mic.Blocked), so calls and recordings get no sound from it.") }
+        elseif ($In.Muted -or $In.Volume -eq 0) { @("$($In.Name): $(if ($In.Muted) { 'muted' } else { 'level 0' })", 'Warning', 'Others cannot hear you: Settings > System > Sound > the microphone > Input volume, and unmute it there.') }
+        else { @("$($In.Name), level $($In.Volume)%", 'OK', '') }
     # Every sound device, as a table (see New-DetailGrid): speakers, headphones and microphones, what they are on,
     # whether each is on, turned off or unplugged, its volume, and which are the defaults (for everything, and for
     # calls). Devices not connected now (an old headset, a monitor that is off) are kept out of sight until asked for.
@@ -8478,6 +8667,7 @@ namespace FixUpAudio {
             Volume = $(if ($L -and $L.Volume -ge 0) { $L.Volume } else { $null }); Muted = [bool]($L -and $L.Muted)
             Main = $Defaults["${F}1"] -eq $D.Id; Calls = $Defaults["${F}2"] -eq $D.Id -and $Defaults["${F}1"] -ne $D.Id }
     })
+    $Grid = $null; $Table = ''
     if ($Sounds) {
         $Grid = @{ Noun = 'sound devices'; Filter = $true; Sort = @{ Key = 'Kind' }
             Extra = @{ Text = 'devices not connected now'; Tip = 'Sound devices Windows remembers that are not connected now: an old headset, a dock, or a monitor that is off or unplugged.' }
@@ -8501,9 +8691,16 @@ namespace FixUpAudio {
             }) }
         $On = @($Sounds | Where-Object { $_.State -eq 'On' })
         $OffCount = @($Sounds | Where-Object { $_.State -eq 'Turned off' }).Count
+        $SoundCount = "$(@($On | Where-Object Output).Count) outputs and $(@($On | Where-Object { -not $_.Output }).Count) inputs on$(if ($OffCount) { ", $OffCount turned off" })"
         $Table = (@("Device`tKind`tOn`tStatus`tVolume`tDefault") + @($Sounds | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Card)`t$($_.State)`t$(if ($_.Muted) { 'Muted' } elseif ($null -ne $_.Volume) { "$($_.Volume)%" })`t$(if ($_.Main) { 'Yes' } elseif ($_.Calls) { 'For calls' })" })) -join "`r`n"
-        Add-Item 'Sound devices' "$(@($On | Where-Object Output).Count) outputs and $(@($On | Where-Object { -not $_.Output }).Count) inputs on$(if ($OffCount) { ", $OffCount turned off" })" 'Info' 'Every speaker, headphone and microphone Windows knows. Click a heading to sort by it; right-click to copy them all as a table.' @($On | ForEach-Object { New-Field $_.Name "$($_.Kind)$(if ($_.Card) { ", $($_.Card)" })" }) -Table $Table -Grid $Grid
     }
+    # One Sound row: the default speaker and microphone (the worse of the two says how it looks), their details, and
+    # every sound device in the table under it.
+    $Worst = @{ OK = 0; Info = 1; Note = 2; Warning = 3; Problem = 4 }
+    $Level = if ($Worst[$MicSay[1]] -gt $Worst[$OutSay[1]]) { $MicSay[1] } else { $OutSay[1] }
+    $Say = (@($OutSay[2], $MicSay[2]) | Where-Object { $_ }) -join ' '
+    if ($Grid) { $Say = "$Say Every speaker, headphone and microphone Windows knows ($SoundCount) is in the table: click a heading to sort by it.".Trim() }
+    Add-Item 'Sound' "$($OutSay[0]); microphone: $($MicSay[0])" $Level $Say (@($OutFields) + @($MicFields)) -Table $Table -Grid $Grid
 
     # Camera.
     $Cameras = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -in 'Camera', 'Image' -and $_.Name -notmatch 'scanner|printer' })
@@ -8674,6 +8871,11 @@ Invoke-Check 'Network adapters' {
         Private             = @('Private', 'other devices on the network can find this computer, and file and printer sharing can be on: right for home and trusted networks')
         DomainAuthenticated = @('Domain', 'the organization''s network, recognized by its domain: its IT sets what is allowed')
     }
+    # Virtual adapters with no way out (Hyper-V's vEthernet (Default Switch), VirtualBox's and VMware's host-only
+    # adapters) get no row of their own: they are in All network adapters. One with a gateway carries this computer's
+    # traffic (a Hyper-V external switch), so it keeps its row; so do VPNs.
+    $Own = @($Up | Where-Object { -not ($_.NetAdapter.InterfaceDescription -match '(?i)Hyper-V|VirtualBox|VMware|Virtual|Loopback' -and -not $_.IPv4DefaultGateway) })
+    if ($Own) { $Up = $Own }
     foreach ($C in $Up) {
         $Ip = @($C.IPv4Address | ForEach-Object IPAddress) -join ', '
         $Net = $Kinds[[int]$C.InterfaceIndex]
@@ -9085,16 +9287,6 @@ Invoke-Check 'Connections' {
     $Detail = 'Updated every few seconds while this window is open. Open programs keep connections to their servers: that is normal. Click a heading to sort by it; right-click to copy them as a table.'
     if ($Public) { $Detail = "A computer on the internet is connected to this one ($(($Public | ForEach-Object Program | Select-Object -Unique) -join ', ')): make sure you know this program (remote access tools let someone control the computer). $Detail" }
     Add-Item 'Connections now' $Summary $(if ($Public) { 'Note' } else { 'Info' }) $Detail $Fields -Table (Format-ConnectionTable $Rows) -Grid $Grid
-    # Programs waiting for connections from other computers (not only from this one).
-    $Listening = @($All | Where-Object { "$($_.State)" -eq 'Listen' -and "$($_.LocalAddress)" -notmatch '^(127\.|::1$)' })
-    $ByProgram = @($Listening | Group-Object { Get-ProgramName $_.OwningProcess } | Sort-Object Name | ForEach-Object {
-        New-Field $_.Name (@($_.Group | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) -join ', ') (Get-ProgramFiles ($_.Group | ForEach-Object { [int]$_.OwningProcess }))
-    })
-    $AllPorts = @($Listening | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique)
-    if ($ByProgram) {
-        Add-Item 'Listening' "$($AllPorts.Count) TCP ports, $($ByProgram.Count) programs" 'Info' 'Other computers can connect to these ports, as far as Windows Firewall lets them. Most belong to Windows itself.' -Fields $ByProgram
-    }
-
 }
 # Network ports: each connection a program opens takes a port from a range Windows sets aside (usually 16,384 for TCP
 # and as many for UDP). When one program takes them all, new connections fail until it lets go, which feels like the
@@ -9122,12 +9314,26 @@ Invoke-Check 'Network ports' {
         $H = $Held[$K]
         New-Field $Name ("{0:N0} TCP, {1:N0} UDP{2}" -f $H.Tcp, $H.Udp, $(if ($K -ne 0 -and $H.Waiting) { " ($($H.Waiting) closing)" })) $(if ($P) { Get-ProcessPath $P })
     })
+    # Programs waiting for connections from other computers (not only from this one): the ports others can reach.
+    $Listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { "$($_.LocalAddress)" -notmatch '^(127\.|::1$)' })
+    $ListenPorts = @($Listening | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique)
+    $Listeners = @($Listening | Group-Object { [int]$_.OwningProcess } | ForEach-Object {
+        $K = [int]$_.Name; $P = Get-Process -Id $K -ErrorAction SilentlyContinue
+        $Name = if ($K -eq 4) { 'System' } elseif ($P) { $P.ProcessName } else { "process $K" }
+        if ($Name -eq 'svchost' -and $Services[$K]) { $Name = "svchost ($(@($Services[$K] | Select-Object -First 3) -join ', '))" }
+        [PSCustomObject]@{ Name = $Name; Ports = @($_.Group | ForEach-Object { [int]$_.LocalPort }); Path = $(if ($P) { Get-ProcessPath $P }) }
+    } | Group-Object Name | Sort-Object Name)
+    $Fields += @(foreach ($L in $Listeners) {
+        $Ports = @($L.Group | ForEach-Object { $_.Ports } | Sort-Object -Unique)
+        New-Field $L.Name "open to other computers on port$(if ($Ports.Count -gt 1) { 's' }) $($Ports -join ', ')" ((@($L.Group | ForEach-Object Path | Where-Object { $_ } | Select-Object -Unique)) -join "`n")
+    })
     $Task = Get-ScheduledTask -TaskName 'Windows Fix-Up port watch' -ErrorAction SilentlyContinue
     $Fields += New-Field 'Watch' $(if ($Task) { 'On: when Windows runs out of ports, it records who held them, and the timeline shows it' } else { 'Off' })
-    $Value = '{0:N0} of {1:N0} TCP ports ({2:0}%), {3:N0} of {4:N0} UDP ({5:0}%)' -f $Tcp.Count, $TcpSize, ($TcpShare * 100), $Udp.Count, $UdpSize, ($UdpShare * 100)
+    $Value = '{0:N0} of {1:N0} TCP ports in use ({2:0}%), {3:N0} of {4:N0} UDP ({5:0}%); {6:N0} open to other computers' -f $Tcp.Count, $TcpSize, ($TcpShare * 100), $Udp.Count, $UdpSize, ($UdpShare * 100), $ListenPorts.Count
     $Level = if ($Share -ge 0.5) { 'Warning' } elseif ($Share -ge 0.25) { 'Note' } else { 'OK' }
     $Detail = if ($Share -ge 0.25) { "A program is holding many ports: when they run out, new connections fail. The first program below holds the most; closing or restarting it lets them go." } else { 'Plenty are free. If the timeline shows Windows ran out of ports, the watch records which program held them next time it happens.' }
-    Add-Item 'Network ports in use' $Value $Level $Detail -Fields $Fields -Action @{ Kind = $(if ($Task) { 'WatchOff' } else { 'WatchOn' }) }
+    if ($Listeners) { $Detail = "$Detail Programs marked ""open to other computers"" wait for connections from other computers, as far as Windows Firewall lets them; most belong to Windows itself." }
+    Add-Item 'Network ports' $Value $Level $Detail -Fields $Fields -Action @{ Kind = $(if ($Task) { 'WatchOff' } else { 'WatchOn' }) }
 }
 
 
@@ -9493,128 +9699,7 @@ Invoke-Check 'Remote Desktop' {
         Add-Item 'Remote Desktop' "On$Set" 'Note' 'The accounts below can connect to this computer with Remote Desktop. That is fine when it is used on purpose; it should never be reachable from the internet directly (only through a VPN). If nobody needs it, turn it off in Settings > System > Remote Desktop.' $Fields
     }
 }
-# Scheduled tasks, as a table (see New-DetailGrid): the tasks programs added, each with its maker, when it runs, when
-# it last ran and how that went; Windows' own tasks (in \Microsoft\) on request. Marks: tasks that look like adware or
-# malware coming back (hidden or encoded PowerShell, script hosts running scripts from outside Windows and Program
-# Files, a DLL run from a user folder, or an unsigned program in a user or temporary folder; signed programs in user
-# folders, such as OneDrive, Teams and many updaters, are normal), tasks whose program no longer exists (leftovers of
-# uninstalled programs: harmless, but they fail each time), tasks turned off, tasks whose last run failed, hidden tasks
-# and programs of unknown maker. Read through the Task Scheduler's COM object: much quicker than Get-ScheduledTask.
-Invoke-Check 'Scheduled tasks' {
-    $Safe = '^(?i)(' + ((@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\\'
-    $UserPlace = '(?i)\\(AppData|Temp|Downloads|Users\\Public|Desktop)\\|^[a-z]:\\ProgramData\\[^\\]+\.(exe|dll|vbs|js|ps1|bat|cmd)$'
-    $Service = New-Object -ComObject Schedule.Service; $Service.Connect()
-    $Tasks = New-Object System.Collections.Generic.List[object]
-    $Folders = New-Object System.Collections.Stack; $Folders.Push($Service.GetFolder('\'))
-    while ($Folders.Count) { $F = $Folders.Pop(); foreach ($T in @($F.GetTasks(1))) { $Tasks.Add($T) }; foreach ($Sub in @($F.GetFolders(0))) { $Folders.Push($Sub) } }
-    $Makers = @{}; $Signed = @{}; $Dlls = @{}
-    function Get-TaskMaker([string]$File) {
-        if (-not $File -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return @{ Maker = ''; Signed = $null } }
-        if ($Makers.ContainsKey($File)) { return $Makers[$File] }
-        $Company = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($File).CompanyName)".Trim() } catch { '' }
-        # (the signature only when the file names no company: checking one takes a while)
-        $Sig = if (-not $Company) { try { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop } catch { $null } } else { $null }
-        $By = if ($Sig -and $Sig.SignerCertificate) { ($Sig.SignerCertificate.Subject -replace '^.*?CN="?([^",]+)"?.*$', '$1') } else { '' }
-        $Makers[$File] = @{ Maker = $(if ($Company) { $Company } else { $By }); Signed = $(if ($Sig) { "$($Sig.Status)" -eq 'Valid' } else { $null }) }
-        $Makers[$File]
-    }
-    $Every = { param($Span) if ("$Span" -match '^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$') { $M = [int]$Matches[1] * 1440 + [int]$Matches[2] * 60 + [int]$Matches[3]
-        if ($M -eq 1440) { 'daily' } elseif ($M -ge 1440 -and -not ($M % 1440)) { "every $($M / 1440) days" } elseif ($M -ge 60 -and -not ($M % 60)) { "every $(if ($M -eq 60) { 'hour' } else { "$($M / 60) hours" })" } elseif ($M) { "every $M minutes" } } }
-    $Kinds = @{ 0 = 'on an event'; 1 = 'at a set time'; 2 = 'daily'; 3 = 'weekly'; 4 = 'monthly'; 5 = 'monthly'; 6 = 'when idle'; 7 = 'when created'; 8 = 'at startup'; 9 = 'at sign-in'; 11 = 'on lock or unlock'; 12 = 'on a system event' }
-    $Quiet = @(0x41301, 0x41303, 0x41325, 0x41306, 0x800710E0) # running, not run yet, queued, stopped, skipped (its conditions were not met)
-    $Rows = New-Object System.Collections.Generic.List[object]
-    $Odd = 0; $Missing = 0; $On = 0
-    foreach ($T in $Tasks) {
-        $D = try { $T.Definition } catch { $null }
-        if (-not $D) { continue }
-        $Path = "$($T.Path)"; $Windows = $Path -like '\Microsoft\*'; $Enabled = [bool]$T.Enabled
-        if ($Enabled) { $On++ }
-        $Why = ''; $Gone = ''; $File = ''; $Command = ''; $Commands = @()
-        foreach ($A in @($D.Actions)) {
-            if ($A.Type -eq 5) { # a COM handler: the DLL its class loads
-                if (-not $File) {
-                    $Id = "$($A.ClassId)"
-                    if (-not $Dlls.ContainsKey($Id)) { $Key = try { [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey("CLSID\$Id\InprocServer32") } catch { $null }; $Dlls[$Id] = if ($Key) { [Environment]::ExpandEnvironmentVariables("$($Key.GetValue(''))".Trim('"')); $Key.Close() } else { '' } }
-                    $File = $Dlls[$Id]; $Command = "COM handler $Id$(if ($File) { " ($File)" })"
-                }
-                $Commands += "COM handler $($A.ClassId)$(if ($A.Data) { " $($A.Data)" })"
-                continue
-            }
-            if ($A.Type -ne 0 -or -not $A.Path) { continue }
-            $Exe = [Environment]::ExpandEnvironmentVariables("$($A.Path)".Trim().Trim('"'))
-            $Arguments = [Environment]::ExpandEnvironmentVariables("$($A.Arguments)")
-            $Name = [IO.Path]::GetFileName($Exe).ToLowerInvariant() -replace '\.exe$', ''
-            if ($Exe -notmatch '\\' -and $Exe) { $Found = Get-Command $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($Found) { $Exe = $Found.Source } }
-            $Program = "$($A.Path)".Trim(); if ($Program -match '\s' -and $Program -notmatch '^"') { $Program = '"' + $Program + '"' }
-            $Full = "$Program $($A.Arguments)".Trim() # (as Task Scheduler has it, with %variables%)
-            $Commands += $(if ($A.WorkingDirectory) { "$Full   (in $($A.WorkingDirectory))" } else { $Full })
-            if (-not $Command) { $Command = "$Exe $Arguments".Trim(); $File = $Exe }
-            # The script or DLL it runs, when it is a file.
-            $Target = if ($Arguments -match '(?i)"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|wsf|hta|dll|bat|cmd))"?') { $Matches[1] } else { '' }
-            if ($Why) { continue }
-            if ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)(^|\s)-e(c|nc|ncodedcommand)?\s|frombase64string|downloadstring|downloadfile|invoke-webrequest|\biwr\b|\biex\b|invoke-expression|https?://') { $Why = 'runs encoded or downloading PowerShell' }
-            elseif ($Name -in 'powershell', 'pwsh' -and $Arguments -match '(?i)-w(indowstyle)?\s+h' -and $Target -and $Target -notmatch $Safe) { $Why = 'runs a hidden PowerShell script from outside Windows and Program Files' }
-            elseif ($Name -in 'wscript', 'cscript', 'mshta' -and ($Arguments -match '(?i)https?:|javascript:|vbscript:' -or ($Target -and $Target -notmatch $Safe))) { $Why = "runs a script with $Name" }
-            elseif ($Name -eq 'rundll32' -and $Target -and $Target -match $UserPlace) { $Why = 'runs a DLL from a user folder' }
-            elseif ($Name -in 'cmd' -and $Arguments -match '(?i)powershell.+(-e(nc)?\s|http)|https?://|\\AppData\\.+\.(vbs|js|ps1)') { $Why = 'runs hidden commands through cmd' }
-            elseif ($Exe -match '^[a-zA-Z]:\\' -and $Exe -match $UserPlace -and (Test-Path -LiteralPath $Exe)) {
-                if (-not $Signed.ContainsKey($Exe)) { $Signed[$Exe] = (Get-AuthenticodeSignature -LiteralPath $Exe -ErrorAction SilentlyContinue).Status -eq 'Valid' }
-                if (-not $Signed[$Exe]) { $Why = 'runs an unsigned program from a user or temporary folder' }
-            }
-            if (-not $Windows -and -not $Gone -and $Exe -match '^[a-zA-Z]:\\' -and -not (Test-Path -LiteralPath $Exe)) { $Gone = $Exe }
-        }
-        $Made = Get-TaskMaker $File
-        $Maker = if ($Made.Maker) { $Made.Maker } elseif ("$($D.RegistrationInfo.Author)" -and "$($D.RegistrationInfo.Author)" -notlike '$(*') { "$($D.RegistrationInfo.Author)" -replace '^.*\\', '' } else { '' }
-        $When = @(foreach ($Tr in @($D.Triggers)) {
-            if (-not $Tr.Enabled) { continue }
-            $K = if ($Kinds.ContainsKey([int]$Tr.Type)) { $Kinds[[int]$Tr.Type] } else { 'other' }
-            $R = try { & $Every $Tr.Repetition.Interval } catch { $null }
-            if ($R -and $K -in 'at a set time', 'daily') { $R } elseif ($R) { "$K, then $R" } else { $K }
-        }) | Select-Object -Unique
-        $Ran = if ($T.LastRunTime -and $T.LastRunTime.Year -ge 2000) { [datetime]$T.LastRunTime } else { $null }
-        $Code = [int64]$T.LastTaskResult -band 0xFFFFFFFFL
-        $Result = if (-not $Ran -or $Code -eq 0x41303) { 'Not run yet' } elseif ($Code -eq 0) { 'OK' } elseif ($Code -eq 0x41301) { 'Running' } elseif ($Code -eq 0x41325) { 'Queued' } elseif ($Code -eq 0x41306) { 'Stopped' } elseif ($Code -eq 0x800710E0) { 'Skipped' }
-                  elseif ($Code -eq 0x80070002) { 'File not found' } elseif ($Code -eq 0x8007010B) { 'Folder not found' } elseif ($Code -lt 0x10000) { "Failed (code $Code)" } else { 'Failed (0x{0:X8})' -f $Code }
-        $Failed = $Enabled -and $Ran -and $Code -ne 0 -and $Code -notin $Quiet
-        $Next = if ($T.NextRunTime -and $T.NextRunTime.Year -ge 2000) { ([datetime]$T.NextRunTime).ToString('g') } else { '' }
-        $As = "$(if ($D.Principal.UserId) { $D.Principal.UserId } elseif ($D.Principal.GroupId) { $D.Principal.GroupId })"
-        if ($Enabled -and $Why) { $Odd++ }
-        if ($Enabled -and $Gone) { $Missing++ }
-        $Short = if ($Command.Length -gt 180) { $Command.Substring(0, 180) + '...' } else { $Command }
-        $Rows.Add(@{ Name = "$($T.Name)"; Maker = $Maker; When = ($When -join ', '); Ran = $(if ($Ran) { $Ran.ToString('yyyy-MM-dd HH:mm') } else { '' }); Result = $Result; Path = $Path; Why = $Why; Gone = $Gone; Command = ($Commands -join "`r`n")
-            _Key = $Path; _Dim = -not $Enabled; _Extra = $Windows -and -not ($Enabled -and $Why)
-            _Copy = $(if ($Commands) { @{ Label = $(if ($Commands.Count -gt 1) { "its $($Commands.Count) commands" } else { 'the command' }); Value = ($Commands -join "`r`n"); Row = "Runs: $($Commands -join ' ; ')" } })
-            _Tip = (@($Path, $(if ($Short) { "Runs: $Short$(if ($Commands.Count -gt 1) { " (and $($Commands.Count - 1) more)" })" }), $(if ($As) { "As: $As" }), $(if ($Next -and $Enabled) { "Next run: $Next" }), $(if ($D.RegistrationInfo.Description -and "$($D.RegistrationInfo.Description)" -notlike '$(*') { "$($D.RegistrationInfo.Description)" })) | Where-Object { $_ }) -join "`n"
-            _Badge = @(
-                if ($Enabled -and $Why) { @{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = "It $Why, as adware and malware do to come back after being removed. If you do not recognize it, run a full antivirus scan (or Malwarebytes), then delete it in Task Scheduler." } }
-                if ($Enabled -and $Gone) { @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = "Its program is gone ($Gone): left behind by a program that was removed, so it fails each time it runs. Harmless; it can be deleted in Task Scheduler." } }
-                if ($Failed -and -not $Gone) { @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = "Its last run, $($Ran.ToString('g')), ended with an error ($Result). Once is often nothing; every time means the program it runs has a problem." } }
-                if ("$($D.Settings.Hidden)" -eq 'True' -and -not $Windows) { @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list (shown only with View > Show Hidden Tasks). Some programs do this; so does adware.' } }
-                if ($Made.Signed -eq $false -and -not $Made.Maker -and -not $Windows) { @{ Text = 'Unknown maker'; Pill = 'unknown maker|unknown makers'; Level = 'Warning'; Tip = 'Its program is neither named nor signed by its maker: check that you know what it is.' } }
-                if (-not $Enabled) { @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
-            ) })
-    }
-    $Mine = @($Rows | Where-Object { -not $_._Extra })
-    $Fields = @(foreach ($R in @($Mine | Sort-Object { -not $_.Why }, { -not $_.Gone }, Name)) {
-        New-Field $R.Path "$(if ($R._Dim) { 'Off, ' })$(if ($R.Why -and -not $R._Dim) { "$($R.Why): " } elseif ($R.Gone -and -not $R._Dim) { "program missing: $($R.Gone); " })$(if ($R.Maker) { "$($R.Maker), " })$(if ($R.When) { "$($R.When), " })last run $(if ($R.Ran) { "$($R.Ran), $($R.Result)" } else { 'never' })" "$($R.Command)"
-    })
-    $Grid = @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
-        Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself, in the Microsoft folder of Task Scheduler: updates, maintenance, backups, diagnostics.' }
-        Columns = @(
-            @{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }
-            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
-            @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }
-            @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true; Tip = 'Sort by the last run, newest first' }
-            @{ Key = 'Result'; Title = 'Result'; Width = 110 })
-        Rows = [object[]]$Rows.ToArray() }
-    $Of = "of $On turned on"
-    if ($Odd) {
-        $Managed = (Get-Management).Managed
-        Add-Item 'Scheduled tasks' "$Odd look$(if ($Odd -eq 1) { 's' }) suspicious ($Of)" $(if ($Managed) { 'Note' } else { 'Warning' }) ('Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler.' + $(if ($Managed) { ' This computer is managed by an organization, whose IT may use tasks like these.' })) $Fields -Grid $Grid
-    } elseif ($Missing) {
-        Add-Item 'Scheduled tasks' "None look suspicious; $Missing left over" 'Note' 'Leftovers from uninstalled programs: their program is gone, so they fail each time they run. Harmless; they can be deleted in Task Scheduler.' $Fields -Grid $Grid
-    } else { Add-Item 'Scheduled tasks' "None look suspicious ($Of)" 'OK' 'Tasks that programs set to run by themselves: at sign-in, at startup or at set times. Click Show Windows'' own tasks for the rest.' $Fields -Grid $Grid }
-}
+Start-Section 'Browsers'
 # Browser extensions of every account signed in now (and the signed-in user), in each profile of Edge, Chrome, Brave
 # and Firefox, as one table (see New-DetailGrid): on or off, where each came from, when it was added, and marks for the
 # ones not from the browser's store, forced by a policy, or allowed to read and change every site. Adware and "search
@@ -9746,78 +9831,6 @@ Invoke-Check 'Browser policies' {
         $(if ($Managed) { 'This computer is managed by an organization, which usually sets them.' }
           else { 'This computer is not managed by an organization, so a program put them there: often adware or a browser hijacker. Uninstall programs you do not recognize (Settings > Apps), then remove the policies (a malware scanner such as Malwarebytes does both).' })
     Add-Item 'Browser policies' "$Forced forced setting(s) or extension(s)" $(if ($Managed) { 'Note' } else { 'Warning' }) $Detail @($Fields)
-}
-
-# ---------------------------------------------------------------------------
-# BitLocker (and Windows Home's "device encryption", which is BitLocker too), read through WMI so it also works where
-# the BitLocker PowerShell module is missing. Each recovery key is sent to the window with Add-KeyItem: the window
-# shows it only on request, and the text report never contains it.
-Start-Section 'BitLocker drive encryption'
-
-Invoke-Check 'BitLocker' {
-    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $IsAdmin) { Add-Item 'BitLocker' 'Not readable without administrator rights' 'Info'; return }
-    try {
-        $Volumes = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop | Where-Object DriveLetter | Sort-Object DriveLetter)
-    } catch {
-        Add-Item 'BitLocker' 'Not available on this computer' 'Info' 'This edition of Windows or this hardware does not support BitLocker or device encryption.'
-        return
-    }
-    if (-not $Volumes) { Add-Item 'BitLocker' 'No drives that can be encrypted' 'Info'; return }
-    $Methods = @{ 1 = 'AES 128 with Diffuser'; 2 = 'AES 256 with Diffuser'; 3 = 'AES 128'; 4 = 'AES 256'; 5 = 'hardware encryption'; 6 = 'XTS-AES 128'; 7 = 'XTS-AES 256' }
-    $ProtectorNames = @{ 1 = 'TPM'; 2 = 'startup key'; 3 = 'recovery key'; 4 = 'TPM, PIN and startup key'; 5 = 'TPM and startup key'; 6 = 'TPM and PIN'; 7 = 'certificate'; 8 = 'password'; 9 = 'TPM certificate'; 10 = 'account or group' }
-    # Event 845: the recovery key was saved to the organization's Microsoft Entra ID (work or school computers).
-    $EntraBackups = @(Get-Events @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Id = 845 } 200)
-    $InDomain = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
-
-    foreach ($V in $Volumes) {
-        $Drive = $V.DriveLetter
-        $Letter = $Drive.TrimEnd(':')   # "Drive D", so that "Drive D: <state>" reads right in Worth a look
-        $Label = if ($V.VolumeType -eq 0) { "Drive $Letter (Windows)" } else { "Drive $Letter" }
-        $Conversion = Invoke-CimMethod -InputObject $V -MethodName GetConversionStatus
-        $Protection = (Invoke-CimMethod -InputObject $V -MethodName GetProtectionStatus).ProtectionStatus
-        $Method = $Methods[[int](Invoke-CimMethod -InputObject $V -MethodName GetEncryptionMethod).EncryptionMethod]
-        $Protectors = @(@((Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]0 }).VolumeKeyProtectorID) | Where-Object { $_ } | ForEach-Object {
-            [PSCustomObject]@{ Id = $_; Type = [int](Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorType -Arguments @{ VolumeKeyProtectorID = $_ }).KeyProtectorType }
-        })
-        $Unlocks = (@($Protectors | Where-Object { $_.Type -ne 3 } | ForEach-Object { $ProtectorNames[$_.Type] }) | Select-Object -Unique) -join ', '
-        $Percent = [int]$Conversion.EncryptionPercentage
-        $With = if ($Method) { " ($Method)" } else { '' }
-
-        switch ([int]$Conversion.ConversionStatus) {
-            0 { Add-Item $Label 'Not encrypted' 'Info' }
-            2 { Add-Item $Label "Encrypting: $Percent% done$With" 'Info' 'It carries on in the background, also after a restart.' }
-            3 { Add-Item $Label "Decrypting: $Percent% encrypted" 'Info' 'BitLocker is being turned off. It carries on in the background.' }
-            4 { Add-Item $Label "Encryption paused at $Percent%" 'Note' 'Resume it in Control Panel > BitLocker Drive Encryption.' }
-            5 { Add-Item $Label "Decryption paused at $Percent%" 'Note' 'Resume or turn off BitLocker in Control Panel > BitLocker Drive Encryption.' }
-            default {
-                if ($Protection -eq 1) { Add-Item $Label "On$With" 'OK' $(if ($Unlocks) { "Unlocked with: $Unlocks." } else { '' }) }
-                elseif ($Protection -eq 2) { Add-Item $Label "Locked$With" 'Info' 'Unlock it in File Explorer to see more.' }
-                elseif (-not $Protectors) { Add-Item $Label "Encrypted, waiting to be turned on$With" 'Note' 'Windows encrypted the drive but has not finished turning on protection, so its key is still stored unprotected on the drive. That usually finishes when you sign in with a Microsoft account (Settings > Privacy & security > Device encryption).' }
-                else { Add-Item $Label "Encrypted, but protection is suspended$With" 'Warning' 'The drive is encrypted, but its key is stored unprotected, so anyone with the computer can read it. Windows suspends protection for BIOS and some Windows updates and resumes it after the next restart or few. If it stays suspended, choose Resume protection in Control Panel > BitLocker Drive Encryption.' }
-            }
-        }
-
-        # The recovery keys: what the blue BitLocker recovery screen asks for after a BIOS update, a hardware change or a repair.
-        $Keys = @($Protectors | Where-Object { $_.Type -eq 3 })
-        if (-not $Keys -and $Protectors) {
-            Add-Item "Recovery key ($Drive)" 'None' 'Warning' "This drive has no recovery key. If Windows ever asks for one, the files on it cannot be recovered. To add one, run this as administrator: manage-bde -protectors -add $Drive -RecoveryPassword. Then save the key that it shows."
-        }
-        foreach ($K in $Keys) {
-            $Password = (Invoke-CimMethod -InputObject $V -MethodName GetKeyProtectorNumericalPassword -Arguments @{ VolumeKeyProtectorID = $K.Id }).NumericalPassword
-            if (-not $Password) { continue }
-            $KeyId = $K.Id.Trim('{}').Substring(0, 8).ToUpperInvariant()
-            $Pattern = [regex]::Escape($K.Id.Trim('{}'))
-            $Saved = @($EntraBackups | Where-Object { "$($_.Message) $(($_.Properties | ForEach-Object { $_.Value }) -join ' ')" -match $Pattern }) | Select-Object -First 1
-            if ($Saved) {
-                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'OK' "Saved to your organization's Microsoft Entra ID on $($Saved.TimeCreated.ToString('d')): IT can look it up. You can also keep your own copy." $Password
-            } elseif ($InDomain) {
-                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Your organization may keep a copy in Active Directory; ask IT. If you are not sure, copy the key and keep it somewhere safe that is not this computer.' $Password
-            } else {
-                Add-KeyItem "Recovery key ($Drive)" "Key ID $KeyId" 'Note' 'Windows cannot tell whether a copy is saved in your Microsoft account: check at account.microsoft.com/devices/recoverykey (the key ID must match). If it is not there, copy the key and keep it somewhere safe that is not this computer: printed, in a password manager or on your phone.' $Password
-            }
-        }
-    }
 }
 
 # ---------------------------------------------------------------------------
@@ -10846,7 +10859,7 @@ $RowTools = @(
     @{ Row = '^(Blue screens|Unexpected shutdowns|Reliability index|Program crashes|Programs not responding)'; Label = 'Open Reliability Monitor'; Target = 'perfmon.exe'; Arguments = '/rel' }
     @{ Row = '^(System errors|Hardware errors|Display driver resets)'; Label = 'Open Event Viewer'; Target = 'eventvwr.exe'; Arguments = '/c:System' }
     @{ Row = '^(Using the processor now|Using the graphics card now|Using the most memory|Processor slowdowns)'; Label = 'Open Task Manager'; Target = 'taskmgr.exe' }
-    @{ Row = '^(Reading and writing the most|Using the network now|Connections now|Listening|Network ports in use)'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
+    @{ Row = '^(Reading and writing the most|Using the network now|Connections now|Network ports)'; Label = 'Open Resource Monitor'; Target = 'resmon.exe' }
     @{ Row = '^(Installed programs|App installs|Program updates|Remote access programs|Built-in apps|Start menu and built-in apps)'; Label = 'Open Installed apps'; Target = 'ms-settings:appsfeatures' }
     @{ Row = '^Startup (programs|time)$'; Label = 'Open Startup apps'; Target = 'ms-settings:startupapps' }
     @{ Row = '^Scheduled tasks$'; Label = 'Open Task Scheduler'; Target = 'taskschd.msc' }
@@ -10858,7 +10871,7 @@ $RowTools = @(
     @{ Row = '^Recovery environment$'; Label = 'Open Recovery settings'; Target = 'ms-settings:recovery' }
     @{ Row = '^(Devices|Devices that dropped|Graphics)'; Label = 'Open Device Manager'; Target = 'devmgmt.msc' }
     @{ Row = '^Displays$'; Label = 'Open Display settings'; Target = 'ms-settings:display' }
-    @{ Row = '^Sound output$'; Label = 'Open Sound settings'; Target = 'ms-settings:sound' }
+    @{ Row = '^Sound$'; Label = 'Open Sound settings'; Target = 'ms-settings:sound' }
     @{ Row = '^Camera$'; Label = 'Open camera privacy settings'; Target = 'ms-settings:privacy-webcam' }
     @{ Row = '^Microphone$'; Label = 'Open microphone privacy settings'; Target = 'ms-settings:privacy-microphone' }
     @{ Row = '^Printers$'; Label = 'Open Printers & scanners'; Target = 'ms-settings:printers' }
@@ -12227,9 +12240,9 @@ $SectionGlyphs = @{
     'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor' = 0xE950; 'Memory' = 0xE964
     'Graphics and displays' = 0xE7F4
     'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
-    'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
+    'Security' = 0xEA18; 'Browsers' = 0xE774; 'Accounts and groups' = 0xE716
     'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
-    'Windows 11 compatibility' = 0xE73E; 'Apps, Office and Search' = 0xE71D
+    'Apps, Office and Search' = 0xE71D
 }
 function New-SectionIcon([string]$Name, [double]$Size) {
     $I = New-Object System.Windows.Controls.TextBlock
@@ -14526,7 +14539,7 @@ return @{
 }
 '@
 
-# The watch (the button under "Network ports in use"): two scheduled tasks that run as SYSTEM when Windows logs an
+# The watch (the button under "Network ports"): two scheduled tasks that run as SYSTEM when Windows logs an
 # event, and write what they find to the Application log (source Windows-Fix-Up) for the timeline. Their scripts are
 # kept in Program Files, where only administrators can change them (a task that runs as SYSTEM must not run a file
 # other accounts can replace).

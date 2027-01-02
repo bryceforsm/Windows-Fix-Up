@@ -13,7 +13,6 @@ Add-Item 'Serial number' '5CD1234XYZ' 'Info' 'Also called the service tag. The c
 Add-Item 'Windows' 'Microsoft Windows 11 Pro 25H2 (build 26200.7462, 64-bit)' 'OK' '' @((New-Field 'Edition' 'Windows 11 Pro'), (New-Field 'Version' '25H2'), (New-Field 'Installed' '2025-03-14 (21 months ago)'), (New-Field 'Activation' 'Activated'), (New-Field 'Security updates until' '2027-10-12'))
 Add-Item 'Management' 'Managed by an organization (Microsoft Intune)' 'Info' 'A work or school organization controls some settings, which is why they cannot be changed here. Resets of policies, network or Windows Update may be undone by it, or may cut off its access: check with its IT first.' @((New-Field 'Microsoft Entra ID' 'Joined (Contoso)'), (New-Field 'Device management' 'Microsoft Intune (MariaGarcia@contoso.com)'))
 Add-Item 'Time since restart' '23 days 4 hours (since 12/8/2026 8:12 AM)' 'Warning' 'Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down: with Fast Startup on, shutting down does not fully restart Windows.'
-Start-Section 'Windows 11 compatibility'
 Add-Item 'Windows 11 requirements' 'All met' 'OK' 'Processor, memory, TPM 2.0, Secure Boot and UEFI all meet Microsoft''s requirements.'
 Start-Section 'Processor'
 Add-Item 'Processor' '13th Gen Intel(R) Core(TM) i7-1365U' 'Info' '' @((New-Field 'Cores' '10'), (New-Field 'Threads' '12'), (New-Field 'Base speed' '1.80 GHz'), (New-Field 'Virtualization' 'On'))
@@ -38,6 +37,7 @@ $Map = @{ Size = 476.9GB; Parts = @(
     @{ Kind = 'Recovery'; Title = 'Recovery'; Size = 990MB }) }
 Add-Item 'Disk 0 partitions' 'Samsung PM9A1 NVMe 512GB, 476.9 GB, GPT' 'Info' '' @((New-Field 'EFI system' '260 MB'), (New-Field 'C:' 'Windows, NTFS, 475.8 GB, 61.2 GB free'), (New-Field 'Recovery' '990 MB')) -Map $Map
 Add-Item 'Disk health' 'Samsung PM9A1 NVMe 512GB: healthy, 4% worn' 'OK'
+Add-Item 'BitLocker' 'Drive C: encrypted, protection on' 'OK' 'A copy of the recovery key is saved to the work or school account.'
 Start-Section 'Crashes and stability'
 $Crash = (Get-Date).Date.AddDays(-9).Add([timespan]'16:03')
 Add-Item 'Blue screens (30 days)' "1, last on $($Crash.ToString('g'))" 'Problem' 'Most likely cause: Netwtw14.sys (Intel(R) Wireless WiFi Link Driver, by Intel Corporation, version 23.60.0.7). Update it from the computer maker''s or the device maker''s website, or roll it back in Device Manager if the blue screens started after it was updated. What the stop code usually comes from: DRIVER_IRQL_NOT_LESS_OR_EQUAL, a driver. Crash details: 1 file(s) in C:\Windows\Minidump.' @((New-Field $Crash.ToString('g') 'DRIVER_IRQL_NOT_LESS_OR_EQUAL (0x000000D1), caused by Netwtw14.sys' 'A driver tried to read memory it could not use at that moment. Parameters: 0x10, 0x2, 0x0, 0xFFFFF80642A1C3B0. Also involved: ndis.sys.'))
@@ -86,7 +86,6 @@ $DriverGrid = @{ Noun = 'drivers'; New = 'Installed'; Filter = $true; Sort = @{ 
             $R }) +
         @(foreach ($D in $WindowsSample) { @{ Name = $D[0]; Kind = $D[1]; Maker = 'Microsoft'; Version = $D[2]; Date = '2006-06-21'; Installed = ''; _Extra = $true } }) }
 Add-Item 'Drivers' "$($DriverSample.Count) from other makers, $($WindowsSample.Count) of Windows' own" 'Info' 'The drivers from other makers: the ones that go wrong, and the ones the computer maker''s update tool updates. Click a heading to sort by it.' @($DriverSample | ForEach-Object { New-Field $_[0] "$($_[2]), $($_[3])" }) -Grid $DriverGrid
-Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%' 'OK'
 # Sound devices: a generic sample (name, kind, card, status, volume, default: 1 everything, 2 calls; extra: not connected).
 $SoundSample = @(
     @('Speakers', 'Speakers', 'Realtek(R) Audio', 'On', 45, 1), @('Headphones', 'Headphones', 'Realtek(R) Audio', 'Unplugged', $null, 0), @('Headset', 'Headset', 'Jabra Evolve2 65', 'On', 60, 2),
@@ -101,7 +100,7 @@ $SoundGrid = @{ Noun = 'sound devices'; Filter = $true; Sort = @{ Key = 'Kind' }
         if ($null -ne $S[4]) { $R.Volume = $S[4]; $R._Text = @{ Volume = "$($S[4])%" } }
         $R._Badge = @(if ($S[5] -eq 1) { @{ Text = 'Default'; Pill = 'default'; Level = 'Ok'; Tip = 'The default.' } }; if ($S[5] -eq 2) { @{ Text = 'Calls'; Pill = 'default for calls'; Level = 'Info'; Tip = 'The default for calls.' } }; if ($S[3] -eq 'Turned off') { @{ Text = 'Turned off'; Level = 'Info'; Tip = 'Turned off.' } })
         $R }) }
-Add-Item 'Sound devices' '3 outputs and 2 inputs on, 1 turned off' 'Info' 'Every speaker, headphone and microphone Windows knows. Click a heading to sort by it.' @($SoundSample | Where-Object { $_[3] -eq 'On' } | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $SoundGrid
+Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%; microphone: Microphone Array, level 80%' 'OK' 'Every speaker, headphone and microphone Windows knows (3 outputs and 2 inputs on, 1 turned off) is in the table: click a heading to sort by it.' @($SoundSample | Where-Object { $_[3] -eq 'On' } | ForEach-Object { New-Field $_[0] "$($_[1]), $($_[2])" }) -Grid $SoundGrid
 # Cameras: a generic sample, with the infrared camera Windows Hello uses and a webcam on a dock.
 $CameraSample = @(@('Integrated Webcam', 'Camera', 'USB', 'Realtek', '10.0.22000.20302', '2024-05-14'), @('Integrated IR Webcam', 'Infrared (Windows Hello)', 'USB', 'Realtek', '10.0.22000.20302', '2024-05-14'),
     @('Logitech BRIO', 'Camera', 'USB', 'Logitech', '10.0.26100.1', '2006-06-21'))
@@ -129,36 +128,6 @@ Add-Item 'Antivirus' 'Microsoft Defender Antivirus' 'OK' '' @((New-Field 'Defini
 Add-Item 'Firewall' 'On for all networks' 'OK'
 Add-Item 'Microsoft Defender' 'Real-time protection on, quick scan today' 'OK' '' @((New-Field 'Last quick scan' 'Today'), (New-Field 'Last full scan' '2026-11-02 (2 months ago)'), (New-Field 'Tamper protection' 'On'))
 Add-Item 'Windows Hello' 'Set up by MariaGarcia' 'Info' '' @((New-Field 'Face recognition' 'Available (a Windows Hello camera)'), (New-Field 'Fingerprint' 'Available'))
-$TaskAgo = { param($Days, $Hours) (Get-Date).Date.AddDays(-$Days).AddHours($Hours).ToString('yyyy-MM-dd HH:mm') }
-$TaskRows = @(
-    @{ Name = 'Contoso Updater Task'; Maker = 'Contoso Ltd.'; When = 'at sign-in, daily'; Ran = (& $TaskAgo 0 9.1); Result = 'OK'; _Key = '\Contoso Updater Task'; _Tip = "\Contoso Updater Task`nRuns: C:\Program Files\Contoso\Updater\ContosoUpdate.exe /check`nAs: MariaGarcia" }
-    @{ Name = 'OneDrive Reporting Task-S-1-5-21-1000'; Maker = 'Microsoft Corporation'; When = 'daily'; Ran = (& $TaskAgo 1 14.5); Result = 'OK'; _Key = '\OneDrive Reporting'; _Tip = "\OneDrive Reporting Task-S-1-5-21-1000`nAs: MariaGarcia" }
-    @{ Name = 'GoogleUpdaterTaskSystem'; Maker = 'Google LLC'; When = 'daily, at startup'; Ran = (& $TaskAgo 0 8.2); Result = 'OK'; _Key = '\GoogleUpdater'; _Tip = "\GoogleUpdaterTaskSystem`nAs: SYSTEM" }
-    @{ Name = 'SearchHelperUpdate'; Maker = ''; When = 'every hour'; Ran = (& $TaskAgo 0 10.0); Result = 'OK'; _Key = '\SearchHelperUpdate'; _Copy = @{ Label = 'the command'; Value = 'wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs /silent'; Row = 'Runs: wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs /silent' }; _Tip = "\SearchHelperUpdate`nRuns: wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs`nAs: MariaGarcia"
-       _Badge = @(@{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = 'It runs a script with wscript, as adware and malware do to come back after being removed.' },
-                  @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list.' }) }
-    @{ Name = 'PrinterHelper Daily'; Maker = 'Fabrikam'; When = 'daily'; Ran = (& $TaskAgo 0 3.0); Result = 'File not found'; _Key = '\PrinterHelper'; _Tip = "\PrinterHelper Daily`nRuns: C:\Program Files\Fabrikam\PrinterHelper\phdaily.exe"
-       _Badge = @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = 'Its program is gone: left behind by a program that was removed.' } }
-    @{ Name = 'Backup Reminder'; Maker = 'Contoso Ltd.'; When = 'weekly'; Ran = (& $TaskAgo 5 19.0); Result = 'Failed (code 1)'; _Key = '\Backup Reminder'; _Tip = "\Backup Reminder"
-       _Badge = @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = 'Its last run ended with an error.' } }
-    @{ Name = 'Old Toolbar Check'; Maker = 'Northwind'; When = 'at sign-in'; Ran = ''; Result = 'Not run yet'; _Key = '\Old Toolbar'; _Dim = $true; _Tip = "\Old Toolbar Check"
-       _Badge = @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
-    @{ Name = 'Scheduled Start'; Maker = 'Microsoft Corporation'; When = 'daily'; Ran = (& $TaskAgo 0 1.0); Result = 'OK'; _Key = '\Microsoft\Windows\WindowsUpdate\Scheduled Start'; _Extra = $true; _Tip = '\Microsoft\Windows\WindowsUpdate\Scheduled Start' }
-    @{ Name = 'ProactiveScan'; Maker = 'Microsoft Corporation'; When = 'when idle'; Ran = (& $TaskAgo 3 2.0); Result = 'OK'; _Key = '\Microsoft\Windows\Chkdsk\ProactiveScan'; _Extra = $true; _Tip = '\Microsoft\Windows\Chkdsk\ProactiveScan' })
-Add-Item 'Scheduled tasks' '1 looks suspicious (of 6 turned on)' 'Note' 'Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler. This computer is managed by an organization, whose IT may use tasks like these.' @($TaskRows | Where-Object { -not $_._Extra } | ForEach-Object { New-Field $_._Key "$($_.Maker), $($_.When)" }) -Grid @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
-    Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself.' }
-    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }, @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }, @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true }, @{ Key = 'Result'; Title = 'Result'; Width = 110 }); Rows = $TaskRows }
-$Reads = @{ Text = 'All sites'; Pill = 'can read every site'; Level = 'Info'; Tip = 'It may read and change every page you open.' }
-$ExtRows = @(
-    @{ Name = 'Microsoft Editor'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'Edge Add-ons'; Added = (Get-Date).Date.AddDays(-140).ToString('yyyy-MM-dd'); Version = '1.0.52'; _Tip = 'ID: sample1'; _Badge = $Reads }
-    @{ Name = 'Contoso Password Manager'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'added by an organization policy'; Added = (Get-Date).Date.AddDays(-300).ToString('yyyy-MM-dd'); Version = '4.12.0'; _Tip = 'ID: sample2'; _Badge = @(@{ Text = 'Forced'; Pill = 'forced by policy'; Level = 'Info'; Tip = 'Installed by a policy.' }, $Reads) }
-    @{ Name = 'Coupon Helper'; Browser = 'Chrome'; For = 'MariaGarcia'; Source = 'added by another program'; Added = (Get-Date).Date.AddDays(-6).ToString('yyyy-MM-dd'); Version = '2.3.1'; _Tip = 'ID: sample3'; _Badge = @(@{ Text = 'Not from the store'; Pill = 'not from the store'; Level = 'Warning'; Tip = 'Added by another program.' }, $Reads) }
-    @{ Name = 'Grammar Check'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'Edge Add-ons'; Added = (Get-Date).Date.AddDays(-420).ToString('yyyy-MM-dd'); Version = '14.1'; _Dim = $true; _Tip = 'ID: sample4'; _Badge = @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in the browser.' } }
-    @{ Name = 'Google Docs Offline'; Browser = 'Chrome'; For = 'it-admin'; Source = 'added by Chrome itself'; Added = (Get-Date).Date.AddDays(-90).ToString('yyyy-MM-dd'); Version = '1.88.1'; _Tip = 'ID: sample5' }
-    @{ Name = 'uBlock Origin'; Browser = 'Firefox'; For = 'it-admin'; Source = 'Firefox Add-ons'; Added = (Get-Date).Date.AddDays(-35).ToString('yyyy-MM-dd'); Version = '1.61.2'; _Tip = 'ID: sample6'; _Badge = $Reads })
-Add-Item 'Browser extensions' '5 on, 1 off for 2 accounts; not from the store: Coupon Helper' 'Warning' 'These did not come from the browser''s store.' @($ExtRows | ForEach-Object { New-Field "$($_.Name) ($($_.Browser), $($_.For))" $_.Source }) -Grid @{ Noun = 'extensions'; New = 'Added'; Filter = $true; Sort = @{ Key = 'Name' }
-    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.0; Min = 150 }, @{ Key = 'Browser'; Title = 'Browser'; Width = 74 }, @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 }, @{ Key = 'Source'; Title = 'Came from'; Star = 1.2; Min = 100 },
-        @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 96; Down = $true }); Rows = $ExtRows }
 $FailAgo = { param($Days, $Hours) (Get-Date).Date.AddDays(-$Days).AddHours($Hours).ToString('yyyy-MM-dd HH:mm') }
 $FailRows = @(
     @{ Account = 'AzureAD\MariaGarcia'; Attempts = 3; Last = (& $FailAgo 1 8.5); Reason = 'wrong password'; How = 'unlocking, Edge asking for the Windows password'; From = ''; _Tip = "How: unlocking x1, Edge asking for the Windows password x2`n2 by a browser asking for the Windows password, not a sign-in to Windows"
@@ -175,6 +144,18 @@ $FailRows = @(
                   @{ Text = 'Remote'; Pill = 'from another computer|from other computers'; Level = 'Info'; Tip = 'Tried over Remote Desktop, from 203.0.113.9.' }) })
 Add-Item 'Failed sign-ins (7 days)' '35 failed sign-ins, 1 account(s) locked out' 'Warning' 'Sign-ins were tried with account names that do not exist.' @($FailRows | ForEach-Object { New-Field $_.Account "$($_.Attempts) times" }) -Grid @{ Noun = 'accounts'; Filter = $true; Sort = @{ Key = 'Attempts'; Down = $true }
     Columns = @(@{ Key = 'Account'; Title = 'Account'; Star = 1.5; Min = 110 }, @{ Key = 'Attempts'; Title = 'Attempts'; Kind = 'Number'; Width = 82; Down = $true }, @{ Key = 'Last'; Title = 'Last'; Kind = 'Date'; Width = 128; Down = $true }, @{ Key = 'Reason'; Title = 'Why'; Star = 1.0; Min = 110 }, @{ Key = 'From'; Title = 'From'; Star = 1.0; Min = 96 }); Rows = $FailRows }
+Start-Section 'Browsers'
+$Reads = @{ Text = 'All sites'; Pill = 'can read every site'; Level = 'Info'; Tip = 'It may read and change every page you open.' }
+$ExtRows = @(
+    @{ Name = 'Microsoft Editor'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'Edge Add-ons'; Added = (Get-Date).Date.AddDays(-140).ToString('yyyy-MM-dd'); Version = '1.0.52'; _Tip = 'ID: sample1'; _Badge = $Reads }
+    @{ Name = 'Contoso Password Manager'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'added by an organization policy'; Added = (Get-Date).Date.AddDays(-300).ToString('yyyy-MM-dd'); Version = '4.12.0'; _Tip = 'ID: sample2'; _Badge = @(@{ Text = 'Forced'; Pill = 'forced by policy'; Level = 'Info'; Tip = 'Installed by a policy.' }, $Reads) }
+    @{ Name = 'Coupon Helper'; Browser = 'Chrome'; For = 'MariaGarcia'; Source = 'added by another program'; Added = (Get-Date).Date.AddDays(-6).ToString('yyyy-MM-dd'); Version = '2.3.1'; _Tip = 'ID: sample3'; _Badge = @(@{ Text = 'Not from the store'; Pill = 'not from the store'; Level = 'Warning'; Tip = 'Added by another program.' }, $Reads) }
+    @{ Name = 'Grammar Check'; Browser = 'Edge'; For = 'MariaGarcia'; Source = 'Edge Add-ons'; Added = (Get-Date).Date.AddDays(-420).ToString('yyyy-MM-dd'); Version = '14.1'; _Dim = $true; _Tip = 'ID: sample4'; _Badge = @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in the browser.' } }
+    @{ Name = 'Google Docs Offline'; Browser = 'Chrome'; For = 'it-admin'; Source = 'added by Chrome itself'; Added = (Get-Date).Date.AddDays(-90).ToString('yyyy-MM-dd'); Version = '1.88.1'; _Tip = 'ID: sample5' }
+    @{ Name = 'uBlock Origin'; Browser = 'Firefox'; For = 'it-admin'; Source = 'Firefox Add-ons'; Added = (Get-Date).Date.AddDays(-35).ToString('yyyy-MM-dd'); Version = '1.61.2'; _Tip = 'ID: sample6'; _Badge = $Reads })
+Add-Item 'Browser extensions' '5 on, 1 off for 2 accounts; not from the store: Coupon Helper' 'Warning' 'These did not come from the browser''s store.' @($ExtRows | ForEach-Object { New-Field "$($_.Name) ($($_.Browser), $($_.For))" $_.Source }) -Grid @{ Noun = 'extensions'; New = 'Added'; Filter = $true; Sort = @{ Key = 'Name' }
+    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 2.0; Min = 150 }, @{ Key = 'Browser'; Title = 'Browser'; Width = 74 }, @{ Key = 'For'; Title = 'For'; Hint = 'account'; Width = 96 }, @{ Key = 'Source'; Title = 'Came from'; Star = 1.2; Min = 100 },
+        @{ Key = 'Added'; Title = 'Added'; Kind = 'Date'; Width = 96; Down = $true }); Rows = $ExtRows }
 Start-Section 'Accounts and groups'
 Add-Item 'Signed in' 'AzureAD\MariaGarcia' 'Info'
 Add-Item 'Administrators' 'AzureAD\MariaGarcia, CONTOSO\it-admin' 'Info'
@@ -206,8 +187,6 @@ $ProfRows = @(
     @{ User = '(orphaned folder) jsmith.old'; Type = 'Orphaned folder'; Email = ''; Used = (Get-Date).Date.AddDays(-700).ToString('yyyy-MM-dd'); Notes = 'no profile uses it'; _Folder = 'C:\Users\jsmith.old'; _Tip = 'Folder: C:\Users\jsmith.old'; _Badge = @{ Text = 'Orphaned'; Pill = 'orphaned folder|orphaned folders'; Level = 'Warning'; Tip = 'A folder no profile uses.' } })
 Add-Item 'User profiles' '4 profiles, 2 not used in 90 days, 1 orphaned folder' 'Note' 'Every profile stored on this computer; oldest first.' @($ProfRows | ForEach-Object { New-Field $_.User "last used $($_.Used)" }) -Grid @{ Noun = 'profiles'; Filter = $true; Sort = @{ Key = 'Used'; Down = $false }
     Columns = @(@{ Key = 'User'; Title = 'User'; Star = 2.0 }, @{ Key = 'Type'; Title = 'Account type'; Width = 140 }, @{ Key = 'Email'; Title = 'Email'; Star = 1.3 }, @{ Key = 'Used'; Title = 'Last used'; Kind = 'Date'; Width = 110 }); Rows = $ProfRows }
-Start-Section 'BitLocker drive encryption'
-Add-Item 'Drive C:' 'Encrypted, protection on' 'OK' 'A copy of the recovery key is saved to the work or school account.'
 Start-Section 'Network'
 Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps, Public network' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'Network type' 'Public (CONTOSO-Guest): this computer is hidden from other devices on the network, and file and printer sharing are off: right for cafes and hotels, but other devices at home cannot reach it. Change it in Settings > Network and internet > the connection''s Properties.'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
 # All network adapters: a generic sample (documentation addresses, made-up MAC addresses).
@@ -252,7 +231,7 @@ $ConnGrid = @{ Noun = 'connections'; Filter = $true; Columns = $ConnCols; Rows =
     $Row
 }) }
 Add-Item 'Connections now' '2 incoming, 16 outgoing, with 17 addresses' 'Note' 'A computer on the internet is connected to this one (RemoteHelp): make sure you know this program (remote access tools let someone control the computer). Updated every few seconds while this window is open. Open programs keep connections to their servers: that is normal. Click a heading to sort by it; right-click to copy them as a table.' @($ConnRows | ForEach-Object { New-Field '' "$(if ($_[2]) { "$($_[2]) ($($_[3]):$($_[4]))" } else { "$($_[3]):$($_[4])" }), $($_[0])" }) -Grid $ConnGrid
-Add-Item 'Network ports in use' '214 of 16,384 TCP ports (1%), 38 of 16,384 UDP (0%)' 'OK' '' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'))
+Add-Item 'Network ports' '214 of 16,384 TCP ports in use (1%), 38 of 16,384 UDP (0%); 9 open to other computers' 'OK' 'Plenty are free. Programs marked "open to other computers" wait for connections from other computers, as far as Windows Firewall lets them; most belong to Windows itself.' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'), (New-Field 'svchost (RpcSs, RpcEptMapper)' 'open to other computers on port 135'), (New-Field 'System' 'open to other computers on ports 139, 445, 5357'), (New-Field 'spoolsv' 'open to other computers on port 49668'))
 Start-Section 'Startup and running programs'
 $Off = @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Manager > Startup apps.' }
 $StartRows = @(
@@ -303,6 +282,25 @@ $SvcRows = @(
 Add-Item 'Services' '2 not running: Dell SupportAssist, Print Spooler' 'Warning' 'Set to start automatically but not running. A stopped Windows service (for example Windows Audio, DHCP Client or the Print Spooler) breaks the feature that needs it; the standard repairs restart the core ones. The marked rows say more.' @($SvcRows | Where-Object { -not $_._Extra } | ForEach-Object { New-Field $_.Name "$($_.Start), $($_.Status)" }) -Grid @{ Noun = 'services'; Filter = $true; Sort = @{ Key = 'Name' }
     Extra = @{ Text = "Windows' own services"; Tip = 'The services that come with Windows.' }
     Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 1.6; Min = 140 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }, @{ Key = 'Start'; Title = 'Starts'; Width = 150 }, @{ Key = 'Status'; Title = 'Status'; Width = 76 }, @{ Key = 'As'; Title = 'Runs as'; Hint = 'account'; Width = 108 }); Rows = $SvcRows }
+$TaskAgo = { param($Days, $Hours) (Get-Date).Date.AddDays(-$Days).AddHours($Hours).ToString('yyyy-MM-dd HH:mm') }
+$TaskRows = @(
+    @{ Name = 'Contoso Updater Task'; Maker = 'Contoso Ltd.'; When = 'at sign-in, daily'; Ran = (& $TaskAgo 0 9.1); Result = 'OK'; _Key = '\Contoso Updater Task'; _Tip = "\Contoso Updater Task`nRuns: C:\Program Files\Contoso\Updater\ContosoUpdate.exe /check`nAs: MariaGarcia" }
+    @{ Name = 'OneDrive Reporting Task-S-1-5-21-1000'; Maker = 'Microsoft Corporation'; When = 'daily'; Ran = (& $TaskAgo 1 14.5); Result = 'OK'; _Key = '\OneDrive Reporting'; _Tip = "\OneDrive Reporting Task-S-1-5-21-1000`nAs: MariaGarcia" }
+    @{ Name = 'GoogleUpdaterTaskSystem'; Maker = 'Google LLC'; When = 'daily, at startup'; Ran = (& $TaskAgo 0 8.2); Result = 'OK'; _Key = '\GoogleUpdater'; _Tip = "\GoogleUpdaterTaskSystem`nAs: SYSTEM" }
+    @{ Name = 'SearchHelperUpdate'; Maker = ''; When = 'every hour'; Ran = (& $TaskAgo 0 10.0); Result = 'OK'; _Key = '\SearchHelperUpdate'; _Copy = @{ Label = 'the command'; Value = 'wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs /silent'; Row = 'Runs: wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs /silent' }; _Tip = "\SearchHelperUpdate`nRuns: wscript.exe C:\Users\MariaGarcia\AppData\Roaming\SearchHelper\update.vbs`nAs: MariaGarcia"
+       _Badge = @(@{ Text = 'Suspicious'; Pill = 'looks suspicious|look suspicious'; Level = 'Warning'; Tip = 'It runs a script with wscript, as adware and malware do to come back after being removed.' },
+                  @{ Text = 'Hidden'; Pill = 'hidden'; Level = 'Info'; Tip = 'Set to stay out of Task Scheduler''s list.' }) }
+    @{ Name = 'PrinterHelper Daily'; Maker = 'Fabrikam'; When = 'daily'; Ran = (& $TaskAgo 0 3.0); Result = 'File not found'; _Key = '\PrinterHelper'; _Tip = "\PrinterHelper Daily`nRuns: C:\Program Files\Fabrikam\PrinterHelper\phdaily.exe"
+       _Badge = @{ Text = 'Program missing'; Pill = 'program missing|programs missing'; Level = 'Info'; Tip = 'Its program is gone: left behind by a program that was removed.' } }
+    @{ Name = 'Backup Reminder'; Maker = 'Contoso Ltd.'; When = 'weekly'; Ran = (& $TaskAgo 5 19.0); Result = 'Failed (code 1)'; _Key = '\Backup Reminder'; _Tip = "\Backup Reminder"
+       _Badge = @{ Text = 'Failed'; Pill = 'failed last time'; Level = 'Info'; Tip = 'Its last run ended with an error.' } }
+    @{ Name = 'Old Toolbar Check'; Maker = 'Northwind'; When = 'at sign-in'; Ran = ''; Result = 'Not run yet'; _Key = '\Old Toolbar'; _Dim = $true; _Tip = "\Old Toolbar Check"
+       _Badge = @{ Text = 'Off'; Pill = 'turned off'; Level = 'Info'; Tip = 'Turned off in Task Scheduler: it does not run.' } }
+    @{ Name = 'Scheduled Start'; Maker = 'Microsoft Corporation'; When = 'daily'; Ran = (& $TaskAgo 0 1.0); Result = 'OK'; _Key = '\Microsoft\Windows\WindowsUpdate\Scheduled Start'; _Extra = $true; _Tip = '\Microsoft\Windows\WindowsUpdate\Scheduled Start' }
+    @{ Name = 'ProactiveScan'; Maker = 'Microsoft Corporation'; When = 'when idle'; Ran = (& $TaskAgo 3 2.0); Result = 'OK'; _Key = '\Microsoft\Windows\Chkdsk\ProactiveScan'; _Extra = $true; _Tip = '\Microsoft\Windows\Chkdsk\ProactiveScan' })
+Add-Item 'Scheduled tasks' '1 looks suspicious (of 6 turned on)' 'Note' 'Adware and malware use tasks like the marked ones to come back after being removed. If you do not recognize one, run a full antivirus scan (or Malwarebytes), then delete what is left in Task Scheduler. This computer is managed by an organization, whose IT may use tasks like these.' @($TaskRows | Where-Object { -not $_._Extra } | ForEach-Object { New-Field $_._Key "$($_.Maker), $($_.When)" }) -Grid @{ Noun = 'tasks'; Filter = $true; Sort = @{ Key = 'Name' }
+    Extra = @{ Text = "Windows' own tasks"; Tip = 'The tasks Windows keeps for itself.' }
+    Columns = @(@{ Key = 'Name'; Title = 'Name'; Star = 1.4; Min = 130 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }, @{ Key = 'When'; Title = 'When'; Star = 1.0; Min = 90 }, @{ Key = 'Ran'; Title = 'Last run'; Kind = 'Date'; Width = 130; Down = $true }, @{ Key = 'Result'; Title = 'Result'; Width = 110 }); Rows = $TaskRows }
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
