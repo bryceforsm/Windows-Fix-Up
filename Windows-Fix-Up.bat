@@ -153,7 +153,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.36'
+$ScriptVersion = '2027.01.01.37'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -4275,7 +4275,8 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # summary's count, when not its text }, or several;
 # _Dim = $true for one that is off; _Key = what makes it the same row in a live update, when not all its values; _Text =
 # @{ <Key> = the words a cell shows instead of its value, which it still sorts by ("3.2%") }; _NotNew = $true for one
-# whose date is not when it came (a Store app's last update) }); Sort =
+# whose date is not when it came (a Store app's last update); _Extra = $true for one kept out of sight until the
+# summary's Show pill is clicked (with Extra = @{ Text = "Windows' own drivers"; Tip }) }); Sort =
 # @{ Key; Down } to start with; New = a Date column's key: its last 30 days are marked New; Filter = $true for a filter
 # however few rows (else from 9); a Number column's Plain = $true for no thousands separator (ports); SizeTip = the tip of a Size column's total }. The fields still go with it, for Find, Copy and the report.
 function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '', $Grid = $null) {
@@ -7902,6 +7903,87 @@ Invoke-Check 'Devices' {
         Add-Item $Name "Code $Code`: $What" 'Warning' 'Install the driver from the computer maker''s website, or look in Device Manager.'
     }
 }
+# Every driver, as a table (see New-DetailGrid): what each device runs, who made it, its version, how old it is and
+# when it was installed (its INF file in Windows\INF is copied there then), marked when it does not work, is not
+# signed, is more than 5 years old or was installed in the last 30 days. Windows' own drivers (from Microsoft) are
+# kept out of sight until asked for: there are hundreds, and the ones from other makers are the ones that go wrong and
+# that the computer maker's update tool updates. A device that does not work shows whoever made its driver.
+Invoke-Check 'Drivers' {
+    $Kinds = @{ DISPLAY = 'Display'; NET = 'Network'; MEDIA = 'Sound'; AUDIOENDPOINT = 'Sound'; BLUETOOTH = 'Bluetooth'; CAMERA = 'Camera'; IMAGE = 'Camera'
+                AUDIOPROCESSINGOBJECT = 'Sound'; HIDCLASS = 'Input'; KEYBOARD = 'Keyboard'; MOUSE = 'Mouse'; USB = 'USB'; SYSTEM = 'System'; EXTENSION = 'Extension'; SOFTWARECOMPONENT = 'Software'
+                FIRMWARE = 'Firmware'; SCSIADAPTER = 'Storage'; HDC = 'Storage'; DISKDRIVE = 'Drive'; BIOMETRIC = 'Sign-in'; SECURITYDEVICES = 'Security'
+                PRINTER = 'Printer'; PRINTQUEUE = 'Printer'; MONITOR = 'Monitor'; SENSOR = 'Sensor'; BATTERY = 'Battery'; PROCESSOR = 'Processor'
+                SMARTCARDREADER = 'Card reader'; SDHOST = 'Card reader'; WPD = 'Portable device'; NETSERVICE = 'Network'; SOFTWAREDEVICE = 'Software' }
+    $Meaning = @{ 1 = 'not configured correctly'; 3 = 'driver may be damaged'; 10 = 'cannot start'; 12 = 'not enough resources'; 14 = 'needs a restart'
+                  18 = 'drivers need reinstalling'; 19 = 'settings damaged'; 24 = 'not present or not working'; 28 = 'no driver installed'; 31 = 'not working properly'
+                  32 = 'driver disabled'; 37 = 'driver failed to start'; 39 = 'driver missing or damaged'; 41 = 'hardware not found'; 43 = 'stopped after reporting a problem'
+                  48 = 'driver blocked'; 52 = 'driver signature could not be verified' }
+    $Drivers = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceName -or $_.DeviceID })
+    if (-not $Drivers) { return }
+    $Broken = @{}
+    foreach ($D in @(Get-CimInstance Win32_PnPEntity -Property PNPDeviceID, ConfigManagerErrorCode, Name -ErrorAction SilentlyContinue | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 22, 45 })) { $Broken["$($D.PNPDeviceID)"] = $D }
+    $InfFolder = Join-Path $env:windir 'INF'
+    $Today = (Get-Date).Date
+    $Seen = @{}
+    $List = @(foreach ($D in $Drivers) {
+        $Id = "$($D.DeviceID)"
+        if ($Id -and $Seen.ContainsKey($Id)) { continue }
+        $Seen[$Id] = $true
+        $Maker = "$($D.DriverProviderName)".Trim()
+        # (INTEL, REALTEK: as a name is written)
+        if ($Maker -cmatch '^[A-Z]{4,}$') { $Maker = $Maker.Substring(0, 1) + $Maker.Substring(1).ToLowerInvariant() }
+        # (Intel and others date some drivers 1968 on purpose, so that Windows prefers any other: no real date)
+        $Date = if ($D.DriverDate -and ([datetime]$D.DriverDate).Year -ge 1990) { ([datetime]$D.DriverDate).Date } else { $null }
+        $Inf = "$($D.InfName)"
+        # (a driver from another maker is copied in as oemNN.inf when it is installed)
+        $Installed = if ($Inf -match '^oem\d+\.inf$') { try { (Get-Item -LiteralPath (Join-Path $InfFolder $Inf) -ErrorAction Stop).CreationTime } catch { $null } } else { $null }
+        $Bad = $Broken[$Id]
+        [PSCustomObject]@{
+            Name = $(if ("$($D.DeviceName)".Trim()) { "$($D.DeviceName)".Trim() } elseif ($Bad -and $Bad.Name) { "$($Bad.Name)" } else { $Id })
+            Kind = $(if ($Kinds["$($D.DeviceClass)"]) { $Kinds["$($D.DeviceClass)"] } elseif ("$($D.DeviceClass)") { (Get-Culture).TextInfo.ToTitleCase("$($D.DeviceClass)".ToLowerInvariant()) } else { '' })
+            Maker = $Maker; Version = "$($D.DriverVersion)"; Date = $Date; Installed = $Installed; Inf = $Inf; Id = $Id
+            Windows = -not $Maker -or $Maker -match '^Microsoft'
+            Code = $(if ($Bad) { [int]$Bad.ConfigManagerErrorCode } else { 0 })
+            Unsigned = $Inf -and $Maker -and -not $D.IsSigned
+            # (not a monitor's: its driver only describes the screen; not one that came with Windows)
+            Old = $Date -and $Date -lt $Today.AddYears(-5) -and $Inf -match '^oem\d+\.inf$' -and "$($D.DeviceClass)" -ne 'MONITOR'
+        }
+    })
+    # Devices that do not work and have no driver at all (code 28) are not in the list of drivers.
+    foreach ($Key in @($Broken.Keys | Where-Object { -not $Seen.ContainsKey($_) })) {
+        $B = $Broken[$Key]
+        $List += [PSCustomObject]@{ Name = $(if ($B.Name) { "$($B.Name)" } else { $Key }); Kind = ''; Maker = ''; Version = ''; Date = $null; Installed = $null; Inf = ''; Id = $Key; Windows = $false; Code = [int]$B.ConfigManagerErrorCode; Unsigned = $false; Old = $false }
+    }
+    $Theirs = @($List | Where-Object { -not $_.Windows -or $_.Code })
+    $Own = $List.Count - $Theirs.Count
+    $Grid = @{ Noun = 'drivers'; New = 'Installed'; Filter = $true
+        Extra = @{ Text = "Windows' own drivers"; Tip = 'The drivers that come with Windows, from Microsoft. Windows Update keeps them up to date.' }
+        Columns = @(
+            @{ Key = 'Name'; Title = 'Device'; Star = 2.6; Min = 180 }
+            @{ Key = 'Kind'; Title = 'Kind'; Width = 86 }
+            @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }
+            @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 116; Down = $true }
+            @{ Key = 'Date'; Title = 'Driver date'; Kind = 'Date'; Width = 98; Tip = 'Sort by the date its maker gave the driver, oldest first' }
+            @{ Key = 'Installed'; Title = 'Installed'; Kind = 'Date'; Width = 96; Down = $true; Tip = 'Sort by when it was installed on this computer, newest first' })
+        Sort = @{ Key = 'Installed'; Down = $true }
+        Rows = @(foreach ($D in $List) {
+            $Row = @{ Name = $D.Name; Kind = $D.Kind; Maker = $D.Maker; Version = $D.Version
+                Date = $(if ($D.Date) { $D.Date.ToString('yyyy-MM-dd') } else { '' }); Installed = $(if ($D.Installed) { $D.Installed.ToString('yyyy-MM-dd') } else { '' })
+                _Extra = $D.Windows -and -not $D.Code
+                _Tip = (@($D.Name, $(if ($D.Maker) { "Driver by $($D.Maker)$(if ($D.Version) { ", version $($D.Version)" })" }), $(if ($D.Inf) { "Driver file: $($D.Inf)" }), "Device: $($D.Id)") | Where-Object { $_ }) -join "`n" }
+            $Row._Badge = @(
+                if ($D.Code) { @{ Text = 'Not working'; Level = 'Problem'; Tip = "Code $($D.Code): $(if ($Meaning[$D.Code]) { $Meaning[$D.Code] } else { 'a problem' }). Install its driver from the computer maker's website, or look in Device Manager." } }
+                if ($D.Unsigned) { @{ Text = 'Unsigned'; Level = 'Warning'; Tip = 'Its driver is not signed, so Windows cannot tell who made it or that it was not changed. Get it from the device''s maker.' } }
+                if ($D.Old) { @{ Text = 'Old'; Pill = 'older than 5 years'; Level = 'Info'; Tip = 'Its driver is more than 5 years old: a newer one from the computer or device maker may fix crashes and devices that drop.' } }
+            )
+            $Row
+        }) }
+    $Fields = @($Theirs | Sort-Object Name | ForEach-Object { New-Field $_.Name ((@($_.Maker, $_.Version, $(if ($_.Date) { "from $($_.Date.ToString('yyyy-MM-dd'))" }), $(if ($_.Installed) { "installed $($_.Installed.ToString('yyyy-MM-dd'))" }), $(if ($_.Code) { "not working (code $($_.Code))" }), $(if ($_.Unsigned) { 'unsigned' })) | Where-Object { $_ }) -join ', ') })
+    $Table = (@("Device`tKind`tMaker`tVersion`tDriver date`tInstalled`tDriver file`tProblem code`tSigned`tDevice ID") + @($List | ForEach-Object { "$($_.Name)`t$($_.Kind)`t$($_.Maker)`t$($_.Version)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Installed) { $_.Installed.ToString('yyyy-MM-dd HH:mm') })`t$($_.Inf)`t$(if ($_.Code) { $_.Code })`t$(if ($_.Unsigned) { 'No' } else { 'Yes' })`t$($_.Id)" })) -join "`r`n"
+    $Value = "$($Theirs.Count) from other makers, $Own of Windows' own"
+    Add-Item 'Drivers' $Value 'Info' 'The drivers from other makers: the ones that go wrong, and the ones the computer maker''s update tool (Dell Command | Update, Lenovo Vantage, HP Support Assistant and others) updates. Click a heading to sort by it, such as Installed to see what changed lately or Driver date to find old ones; right-click to copy them all as a table.' $Fields -Table $Table -Grid $Grid
+}
+
 # Devices that dropped off by themselves: Windows logs a device that disappears without being ejected ("surprise
 # removed", event 1010) or that stopped answering ("reported to be failing", 1011). Only USB, HID and Bluetooth devices:
 # monitors disappear whenever they go to sleep, and network media players come and go.
@@ -14669,7 +14751,10 @@ function Measure-GridSizes($T) {
 # click on one of those shows only those rows (again for all). Made again when a live table changes; the choice stays
 # while its count is there.
 function Update-GridSummary($T) {
-    $Sum = $T.Sum; $Records = $T.Records; $SizeKey = $T.SizeKey
+    $Sum = $T.Sum; $SizeKey = $T.SizeKey
+    # Rows marked _Extra (Windows' own drivers, say) count only while they are shown (see the pill at the end).
+    $ExtraCount = @($T.Records | Where-Object { $_.Data._Extra }).Count
+    $Records = @(if ($T.ShowExtra) { $T.Records } else { $T.Records | Where-Object { -not $_.Data._Extra } })
     $Sum.Children.Clear(); $T.Pills = @()
     [void]$Sum.Children.Add((New-GridPill "$($Records.Count) $($T.Noun)" '#E8F1FB' '#0067C0'))
     if ($SizeKey -and $T.Total -ge 1MB) { $P = New-GridPill "$(Format-SizeText $T.Total) in all"; $P.ToolTip = if ($T.G.SizeTip) { "$($T.G.SizeTip)" } else { 'The space they say they take. Some do not say, so it can be more.' }; [void]$Sum.Children.Add($P) }
@@ -14702,6 +14787,18 @@ function Update-GridSummary($T) {
     if ($SizeKey) {
         $Big = @($Records | Where-Object { $_.Sort[$SizeKey] -ge 1MB } | Sort-Object { $_.Sort[$SizeKey] } -Descending | Select-Object -First 1)
         if ($Big) { [void]$Sum.Children.Add((New-GridPill "Biggest: $($Big[0].Data[$T.First]), $(Format-SizeText $Big[0].Sort[$SizeKey])")) }
+    }
+    if ($ExtraCount) {
+        # The rows kept out of sight: a click shows them (and counts them above), again hides them.
+        $P = New-GridPill $(if ($T.ShowExtra) { "Hide $($T.G.Extra.Text)" } else { "Show $($T.G.Extra.Text) ($ExtraCount)" })
+        $P.Cursor = [System.Windows.Input.Cursors]::Hand
+        $P.ToolTip = "$($T.G.Extra.Tip)"
+        $P.BorderThickness = New-Object System.Windows.Thickness 1.5
+        $P.BorderBrush = if ($T.ShowExtra) { New-Brush '#4B5563' } else { [System.Windows.Media.Brushes]::Transparent }
+        $P.Padding = New-Object System.Windows.Thickness 8.5, 1.5, 8.5, 2.5
+        $P.Tag = $T
+        $P.Add_MouseLeftButtonUp({ $S = $this.Tag; $S.ShowExtra = -not $S.ShowExtra; Update-GridSummary $S; Update-DetailGrid $S })
+        [void]$Sum.Children.Add($P)
     }
     $Sum.Visibility = if ($Sum.Children.Count -gt 1 -or $Records.Count -gt 8 -or $T.G.Filter) { 'Visible' } else { 'Collapsed' }
 }
@@ -15011,16 +15108,18 @@ function Update-DetailGrid($T, [switch]$Sort) {
             $H.Title.Foreground = New-Brush $(if ($On) { '#0067C0' } else { '#4B5563' })
         }
     }
-    $Shown = 0
+    $Shown = 0; $Of = 0
     foreach ($R in $T.Rows) {
         $Rec = $R.Tag
         $Pass = switch -Wildcard ($T.Only) { '' { $true } 'New' { $Rec.New } 'Badge:*' { [bool]@($Rec.Badges | Where-Object { "Badge:$($_.Text)" -eq $T.Only }).Count } default { $true } }
-        $Match = $Pass -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
+        $Out = $Rec.Data._Extra -and -not $T.ShowExtra # (kept out of sight: see Update-GridSummary)
+        if (-not $Out) { $Of++ }
+        $Match = $Pass -and -not $Out -and (-not $T.Query -or (Test-SearchMatch $Rec.Words $T.Query))
         $R.Visibility = if ($Match) { 'Visible' } else { 'Collapsed' }
         if ($Match) { $Shown++ }
     }
     $T.Empty.Visibility = if ($Shown) { 'Collapsed' } else { 'Visible' }
-    if ($T.Count) { $T.Count.Text = if ($Shown -eq $T.Rows.Count) { "$($T.Rows.Count) $($T.Noun)" } else { "Showing $Shown of $($T.Rows.Count)" } }
+    if ($T.Count) { $T.Count.Text = if ($Shown -eq $Of) { "$Of $($T.Noun)" } else { "Showing $Shown of $Of" } }
 }
 
 function Add-DetailRow($Item) {

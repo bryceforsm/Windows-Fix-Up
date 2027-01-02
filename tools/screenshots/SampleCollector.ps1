@@ -48,6 +48,26 @@ Add-Item 'Last update installed' '2026-12-09 (22 days ago)' 'OK' '' @((New-Field
 Add-Item 'Failed updates (30 days)' 'None' 'OK'
 Start-Section 'Devices and drivers'
 Add-Item 'Devices with a problem' 'None' 'OK'
+# Drivers: a generic sample (installed dates relative to today, so some are always new).
+$DriverSample = @(
+    @('Intel(R) Iris(R) Xe Graphics', 'Display', 'Intel Corporation', '32.0.101.6078', '2024-10-18', 4), @('Intel(R) Wi-Fi 6E AX211 160MHz', 'Network', 'Intel', '23.90.0.9', '2024-09-05', 41),
+    @('Realtek(R) Audio', 'Sound', 'Realtek Semiconductor Corp.', '6.0.9655.1', '2024-03-12', 388), @('Intel(R) Smart Sound Technology for Digital Microphones', 'Sound', 'Intel', '20.40.11428.4', '2023-05-22', 388),
+    @('Realtek PCIE CardReader', 'Card reader', 'Realtek', '10.0.19041.31230', '2019-06-27', 502), @('Synaptics HID Touchpad', 'Input', 'Synaptics', '19.5.35.108', '2020-11-02', 502),
+    @('Intel(R) Serial IO I2C Host Controller - 51E8', 'System', 'Intel', '30.100.2237.28', '2022-09-09', 502), @('Intel(R) Management Engine Interface #1', 'System', 'Intel', '2406.5.5.0', '2024-06-12', 96),
+    @('Dell Peripheral Manager', 'Software', 'Dell Inc', '1.7.6.0', '2024-08-20', 41), @('Goodix fingerprint', 'Sign-in', 'Goodix', '3.12.20.720', '2023-11-30', 388),
+    @('DisplayLink USB Device', 'Display', 'DisplayLink Corp.', '11.5.6.6', '2024-11-21', 1), @('Intel(R) Wireless Bluetooth(R)', 'Bluetooth', 'Intel Corporation', '23.90.0.5', '2024-09-05', 41))
+$WindowsSample = @(@('Standard NVM Express Controller', 'Storage', '10.0.26100.1'), @('HID Keyboard Device', 'Keyboard', '10.0.26100.1'), @('USB Root Hub (USB 3.0)', 'USB', '10.0.26100.2454'),
+    @('Generic PnP Monitor', 'Monitor', '10.0.26100.1'), @('Microsoft ACPI-Compliant System', 'System', '10.0.26100.2454'), @('WAN Miniport (IKEv2)', 'Network', '10.0.26100.1'))
+$DriverGrid = @{ Noun = 'drivers'; New = 'Installed'; Filter = $true; Sort = @{ Key = 'Installed'; Down = $true }
+    Extra = @{ Text = "Windows' own drivers"; Tip = 'The drivers that come with Windows, from Microsoft. Windows Update keeps them up to date.' }
+    Columns = @(@{ Key = 'Name'; Title = 'Device'; Star = 2.6; Min = 180 }, @{ Key = 'Kind'; Title = 'Kind'; Width = 86 }, @{ Key = 'Maker'; Title = 'Maker'; Star = 1.0; Min = 90 }, @{ Key = 'Version'; Title = 'Version'; Kind = 'Version'; Width = 116; Down = $true },
+        @{ Key = 'Date'; Title = 'Driver date'; Kind = 'Date'; Width = 98 }, @{ Key = 'Installed'; Title = 'Installed'; Kind = 'Date'; Width = 96; Down = $true })
+    Rows = @(foreach ($D in $DriverSample) { $R = @{ Name = $D[0]; Kind = $D[1]; Maker = $D[2]; Version = $D[3]; Date = $D[4]; Installed = (Get-Date).Date.AddDays(-$D[5]).ToString('yyyy-MM-dd'); _Tip = "$($D[0])`nDriver by $($D[2]), version $($D[3])" }
+            if ([datetime]$D[4] -lt (Get-Date).AddYears(-5)) { $R._Badge = @{ Text = 'Old'; Pill = 'older than 5 years'; Level = 'Info'; Tip = 'Its driver is more than 5 years old.' } }
+            if ($D[0] -like 'Goodix*') { $R._Badge = @{ Text = 'Unsigned'; Level = 'Warning'; Tip = 'Its driver is not signed.' } }
+            $R }) +
+        @(foreach ($D in $WindowsSample) { @{ Name = $D[0]; Kind = $D[1]; Maker = 'Microsoft'; Version = $D[2]; Date = '2006-06-21'; Installed = ''; _Extra = $true } }) }
+Add-Item 'Drivers' "$($DriverSample.Count) from other makers, $($WindowsSample.Count) of Windows' own" 'Info' 'The drivers from other makers: the ones that go wrong, and the ones the computer maker''s update tool updates. Click a heading to sort by it.' @($DriverSample | ForEach-Object { New-Field $_[0] "$($_[2]), $($_[3])" }) -Grid $DriverGrid
 Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%' 'OK'
 Add-Item 'Printers' 'Default: HP LaserJet Pro M404 (ready)' 'OK'
 Start-Section 'Security'
