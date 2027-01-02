@@ -150,7 +150,7 @@ exit /b %errorlevel%
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.01.17'
+$ScriptVersion = '2027.01.01.18'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -3919,9 +3919,11 @@ function Start-Section([string]$Name) { $script:Section = $Name; $Queue.Enqueue(
 # Invoke-Check 'Partitions'). -Table: tab-separated text for "Copy as a table" (it pastes into Excel). -Probe: the row
 # gets a "Find switch port and VLAN" button (wired adapters). -Usage: a drive's size and free space, drawn as a bar. -Tip: shown when the
 # mouse is over the row's name (a program's file); a field can have one too (New-Field -Tip). -Action: the row gets a button
-# that finds out more when clicked (Kind: see $DetailActions in the window's code).
-function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null) {
-    $Queue.Enqueue(@{ Kind = 'Item'; Section = $script:Section; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action })
+# that finds out more when clicked (Kind: see $DetailActions in the window's code). -Section: the row goes in another
+# section than its check's, placed right after the check named by -After (or right before the one named by -Before):
+# "Busiest programs" puts "Using the processor now" under Processor, after the Processor row.
+function Add-Item([string]$Name, [string]$Value, [string]$Level = 'Info', [string]$Detail = '', $Fields = $null, $Map = $null, [string]$Table = '', $Probe = $null, $Usage = $null, [string]$Tip = '', $Action = $null, [string]$Section = '', [string]$After = '', [string]$Before = '') {
+    $Queue.Enqueue(@{ Kind = 'Item'; Section = $(if ($Section) { $Section } else { $script:Section }); After = $After; Before = $Before; Check = $script:Check; Name = $Name; Value = $Value; Level = $Level; Detail = $Detail.Trim(); Fields = @($Fields | Where-Object { $_ }); Map = $Map; Table = $Table; Probe = $Probe; Usage = $Usage; Tip = $Tip.Trim(); Action = $Action })
 }
 # A field: a label and a value, and maybe a tip (shown on hover) and a share (0-1, drawn as a bar after the value).
 function New-Field([string]$Label, [string]$Value, [string]$Tip = '', [double]$Share = -1) { if ("$Value".Trim()) { $F = @{ Label = $Label; Value = "$Value".Trim() }; if ($Tip.Trim()) { $F.Tip = $Tip.Trim() }; if ($Share -ge 0) { $F.Share = [Math]::Round([Math]::Min(1.0, $Share), 2) }; $F } }
@@ -4859,12 +4861,6 @@ Invoke-Check 'Services that crashed (7 days)' {
     $Note = if ($Skipped) { "$Skipped more while Windows Fix-Up was running are not counted: it stops services such as Windows Search on purpose." } else { '' }
     if ($Ev) { Add-Item 'Services that crashed (7 days)' (Get-TopList ($Ev | Group-Object { "$($_.Properties[0].Value)" })) 'Warning' ("Background services that stopped unexpectedly. When Windows' own services crash, damaged system files are a common cause (the standard repairs fix those). $Note") }
     else { Add-Item 'Services that crashed (7 days)' 'None' 'OK' $Note }
-}
-Invoke-Check 'Memory test' {
-    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202 } 1
-    if (-not $Ev) { Add-Item 'Memory test' 'Never run' 'Info' 'If the computer crashes or freezes, run Windows Memory Diagnostic (search for it in Start; it restarts the computer to test).' }
-    elseif ($Ev[0].Id -eq 1202) { Add-Item 'Memory test' "Errors found on $($Ev[0].TimeCreated.ToString('d'))" 'Problem' 'Windows Memory Diagnostic found errors: a memory module is failing and needs replacing.' }
-    else { Add-Item 'Memory test' "No errors ($($Ev[0].TimeCreated.ToString('d')))" 'OK' }
 }
 # System files: the last system file check (sfc /scannow, which the standard repairs run) as Windows logged it in
 # CBS.log, and whether Windows has marked its component store, where good copies of system files come from, as
@@ -6520,21 +6516,21 @@ Invoke-Check 'Busiest programs' {
     if ($Memory) {
         $MemScale = [Math]::Max([double]1GB, $Memory[0].Memory)
         $MemFields = @($Memory | ForEach-Object { New-Field '' (Format-Program $_ (Format-Size $_.Memory)) $_.Path ($_.Memory / $MemScale) })
-        Add-Item 'Using the most memory' "$(Format-Size ([double]($Memory | Measure-Object Memory -Sum).Sum)) for these $($Memory.Count)" 'Info' '' $MemFields
+        Add-Item 'Using the most memory' "$(Format-Size ([double]($Memory | Measure-Object Memory -Sum).Sum)) for these $($Memory.Count)" 'Info' '' $MemFields -Section 'Memory' -After 'Memory (RAM)'
     }
     $Cores = [Environment]::ProcessorCount
     $Cpu = @($Programs | Where-Object { $_.Cpu -gt 0 } | Sort-Object Cpu -Descending | Select-Object -First 5)
     if ($Cpu) {
         $CpuScale = [Math]::Max(10.0, $Cpu[0].Cpu / $Cores)
         $CpuFields = @($Cpu | ForEach-Object { New-Field '' (Format-Program $_ "$([Math]::Round($_.Cpu / $Cores))%") $_.Path (($_.Cpu / $Cores) / $CpuScale) })
-        Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object Cpu -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields
+        Add-Item 'Using the processor now' "$([Math]::Round(($Cpu | Measure-Object Cpu -Sum).Sum / $Cores))% for these $($Cpu.Count)" 'Info' '' $CpuFields -Section 'Processor' -After 'Processor'
     }
     function Format-ByteRate([double]$Bytes) { if ($Bytes -ge 1GB) { '{0:N1} GB/s' -f ($Bytes / 1GB) } elseif ($Bytes -ge 1MB) { '{0:N1} MB/s' -f ($Bytes / 1MB) } else { '{0:N0} KB/s' -f ($Bytes / 1KB) } }
     $Drive = @($Programs | Where-Object { $_.IoBytes -ge 1KB } | Sort-Object IoBytes -Descending | Select-Object -First 5)
     if ($Drive) {
         $DriveScale = [Math]::Max([double]1MB, $Drive[0].IoBytes)
         $DriveFields = @($Drive | ForEach-Object { New-Field '' (Format-Program $_ (Format-ByteRate $_.IoBytes)) $_.Path ($_.IoBytes / $DriveScale) })
-        Add-Item 'Reading and writing the most' "$(Format-ByteRate ([double]($Drive | Measure-Object IoBytes -Sum).Sum)) for these $($Drive.Count)" 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' $DriveFields
+        Add-Item 'Reading and writing the most' "$(Format-ByteRate ([double]($Drive | Measure-Object IoBytes -Sum).Sum)) for these $($Drive.Count)" 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' $DriveFields -Section 'Drives' -After 'Drives'
     }
     # The graphics card (FixUpGui.GpuMeter, in the window's process: this computer only): how busy it is, its video
     # memory in use, and the programs using it most. The desktop's window manager (dwm) draws every window on it.
@@ -6566,14 +6562,14 @@ Invoke-Check 'Busiest programs' {
                 $(if ($Gpu.Hottest -gt 0) { "The hottest it has been since System details opened: $([Math]::Round($Gpu.Hottest)) $Deg$(if ($Gpu.Warning -gt 0) { " (its warning level is $([Math]::Round($Gpu.Warning)) $Deg)" })." })
                 $(if ($Hot) { 'It is as hot as its driver warns about: clean the dust from its fans and the computer''s vents, and keep the vents clear.' })
             ) | Where-Object { $_ }
-            Add-Item 'Using the graphics card now' "$(& $Pct $Gpu.Busy) busy, $(Format-Size $Gpu.Memory) video memory in use$Heat" $(if ($Hot) { 'Warning' } else { 'Info' }) ($Note -join ' ') $GpuFields
+            Add-Item 'Using the graphics card now' "$(& $Pct $Gpu.Busy) busy, $(Format-Size $Gpu.Memory) video memory in use$Heat" $(if ($Hot) { 'Warning' } else { 'Info' }) ($Note -join ' ') $GpuFields -Section 'Graphics and displays' -After 'Graphics'
         }
     }
     $Trace = 'FixUpGui.NetTrace' -as [type]
     if ($Trace) {
         function Format-BitRate([double]$Bits) { if ($Bits -ge 1e9) { '{0:N2} Gbps' -f ($Bits / 1e9) } elseif ($Bits -ge 1e6) { '{0:N1} Mbps' -f ($Bits / 1e6) } else { '{0:N0} Kbps' -f ($Bits / 1e3) } }
         if (-not $Trace::Running) {
-            Add-Item 'Using the network now' "$(if ($Trace::LastError) { $Trace::LastError } else { 'Not measured' })" 'Info' 'Windows shows each program''s network traffic only to programs that run as administrator.'
+            Add-Item 'Using the network now' "$(if ($Trace::LastError) { $Trace::LastError } else { 'Not measured' })" 'Info' 'Windows shows each program''s network traffic only to programs that run as administrator.' -Section 'Network connections' -Before 'Connections'
         } else {
             # At least 2 seconds of traffic, right after the window opened.
             $Wait = 2 - $Trace::SecondsSinceTake
@@ -6592,8 +6588,8 @@ Invoke-Check 'Busiest programs' {
             if ($Net) {
                 $NetScale = [Math]::Max(100e3, $Net[0].In + $Net[0].Out)
                 $NetFields = @($Net | ForEach-Object { New-Field '' (Format-Program $_ "$(Format-BitRate $_.In) in, $(Format-BitRate $_.Out) out") $_.Path (($_.In + $_.Out) / $NetScale) })
-                Add-Item 'Using the network now' "$(Format-BitRate ([double]($Net | Measure-Object In -Sum).Sum)) in, $(Format-BitRate ([double]($Net | Measure-Object Out -Sum).Sum)) out for these $($Net.Count)" 'Info' '' $NetFields
-            } else { Add-Item 'Using the network now' 'No traffic right now' 'Info' }
+                Add-Item 'Using the network now' "$(Format-BitRate ([double]($Net | Measure-Object In -Sum).Sum)) in, $(Format-BitRate ([double]($Net | Measure-Object Out -Sum).Sum)) out for these $($Net.Count)" 'Info' '' $NetFields -Section 'Network connections' -Before 'Connections'
+            } else { Add-Item 'Using the network now' 'No traffic right now' 'Info' -Section 'Network connections' -Before 'Connections' }
         }
     }
 }
@@ -6786,7 +6782,29 @@ Invoke-Check 'Installed programs' {
     $Table = (@("Name`tVersion`tPublisher`tInstalled`tSize (MB)`tFolder") + @($Apps | ForEach-Object { "$($_.Name)`t$($_.Version)`t$($_.Publisher)`t$(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') })`t$(if ($_.Size) { [Math]::Round($_.Size / 1MB) })`t$($_.Folder)" })) -join "`n"
     Add-Item 'Installed programs' "$($Apps.Count) programs" 'Info' 'The desktop programs installed for everyone and for the signed-in account, as Settings > Apps lists them; Store apps are not included. Right-click to copy them as a table for Excel.' $Fields -Table $Table
 }
-Start-Section 'Processor and memory'
+# ---------------------------------------------------------------------------
+# The processor, the memory and the graphics card: each a section of its own, with what it is, what is using it now
+# ("Busiest programs" puts its rows here: see its -After), and its problems. The tiles at the top open them.
+Start-Section 'Processor'
+# The power plan's settings, read by Processor power here and by Power and sleep.
+$HasBattery = [bool](Get-CimInstance Win32_Battery | Select-Object -First 1)
+function Get-PowerSetting([string]$Group, [string]$Setting) {
+    $Values = @(& powercfg.exe /qh SCHEME_CURRENT $Group $Setting 2>$null | ForEach-Object { if ($_ -match ':\s*0x([0-9a-fA-F]+)\s*$') { [Convert]::ToInt64($Matches[1], 16) } })
+    if ($Values.Count -ge 2) { return @{ AC = $Values[-2]; DC = $Values[-1] } }
+}
+function Format-Timeout($Seconds) {
+    if ($null -eq $Seconds) { return '' }
+    if ($Seconds -eq 0) { return 'Never' }
+    if ($Seconds -lt 3600) { $M = [int][Math]::Round($Seconds / 60); return "$M minute$(if ($M -ne 1) { 's' })" }
+    $H = [Math]::Round($Seconds / 3600, 1); return "$H hour$(if ($H -ne 1) { 's' })"
+}
+# A setting's value plugged in, and on a laptop also on battery: "10 minutes plugged in, 5 minutes on battery".
+function Format-PowerPair($Pair, [scriptblock]$Format) {
+    if (-not $Pair) { return '' }
+    $Ac = & $Format $Pair.AC
+    if (-not $HasBattery) { return $Ac }
+    return "$Ac plugged in, $(& $Format $Pair.DC) on battery"
+}
 Invoke-Check 'Processor' {
     $Cpu = @(Get-CimInstance Win32_Processor -Property Name, LoadPercentage, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, SocketDesignation, VirtualizationFirmwareEnabled)
     $Load = [int](($Cpu | Measure-Object LoadPercentage -Average).Average)
@@ -6800,6 +6818,38 @@ Invoke-Check 'Processor' {
         (New-Field 'Virtualization' $Virtualization)
     )
 }
+# Slow from heat: Windows records when the firmware holds the processor below its normal speed (event 37: "limited by
+# system firmware", with how many seconds). That is nearly always heat (dust, a failing fan, a laptop on a soft surface)
+# or a weak power adapter. The ACPI temperature sensor is shown when the computer has a readable one.
+Invoke-Check 'Processor slowdowns (7 days)' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = $Since7 } 5000
+    $Temps = @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue |
+        ForEach-Object { [Math]::Round($_.CurrentTemperature / 10 - 273.15) } | Where-Object { $_ -ge 15 -and $_ -le 120 })
+    $Fields = @(if ($Temps) { New-Field 'Temperature sensor' "$(($Temps | Sort-Object -Descending | Select-Object -First 1)) C now (the firmware's own sensor; not every computer reports it accurately)" })
+    if (-not $Ev) { Add-Item 'Processor slowdowns (7 days)' 'None recorded' 'OK' '' $Fields; return }
+    $Seconds = ($Ev | ForEach-Object { [double]$_.Properties[2].Value } | Measure-Object -Sum).Sum
+    $Days = @($Ev | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
+    # Each processor reports its own seconds, so the sum divided by the processors seen is the time per processor.
+    $Cpus = [Math]::Max(1, @($Ev | ForEach-Object { "$($_.Properties[0].Value)/$($_.Properties[1].Value)" } | Select-Object -Unique).Count)
+    $Minutes = [Math]::Round($Seconds / $Cpus / 60)
+    $Fields = @(New-Field 'Last' $Ev[0].TimeCreated.ToString('g')) + $Fields
+    $Level = if ($Days -ge 3 -or $Minutes -ge 60) { 'Warning' } else { 'Note' }
+    Add-Item 'Processor slowdowns (7 days)' "Slowed down by the firmware on $Days day(s), about $Minutes minute(s) in all" $Level 'The computer held its processor below normal speed, which makes everything slow. That is nearly always heat: dust in the vents, a failing fan, or a laptop on a bed or a lap. It can also be a weak or wrong power adapter, and some laptops do it on battery to save power.' $Fields
+}
+Invoke-Check 'Processor power' {
+    $Max = Get-PowerSetting 'SUB_PROCESSOR' 'PROCTHROTTLEMAX'
+    $Min = Get-PowerSetting 'SUB_PROCESSOR' 'PROCTHROTTLEMIN'
+    if (-not $Max) { return }
+    $Level = 'Info'; $Detail = ''
+    $Where = 'Control Panel > Power Options > Change plan settings > Change advanced power settings > Processor power management.'
+    if ($Max.AC -eq 99) { $Level = 'Note'; $Detail = "The power plan caps the processor at 99% when plugged in, which turns off its boost speed (Turbo Boost or Precision Boost). That runs cooler and quieter but slower; set it to 100% for full speed. $Where" }
+    elseif ($Max.AC -lt 99) { $Level = 'Warning'; $Detail = "The power plan holds the processor to $($Max.AC)% when plugged in, so the computer is much slower than it can be. $Where" }
+    Add-Item 'Processor power' "Up to $($Max.AC)%$(if ($HasBattery) { ' plugged in' })" $Level $Detail -Fields @(
+        (New-Field 'Maximum' (Format-PowerPair $Max { "$($args[0])%" }))
+        (New-Field 'Minimum' (Format-PowerPair $Min { "$($args[0])%" }))
+    )
+}
+Start-Section 'Memory'
 Invoke-Check 'Memory (RAM)' {
     $Os = Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize, FreePhysicalMemory
     $Total = [double]$Os.TotalVisibleMemorySize * 1KB
@@ -6832,47 +6882,151 @@ Invoke-Check 'Page file' {
         Add-Item 'Page file' $Text 'Info'
     }
 }
-# Slow from heat: Windows records when the firmware holds the processor below its normal speed (event 37: "limited by
-# system firmware", with how many seconds). That is nearly always heat (dust, a failing fan, a laptop on a soft surface)
-# or a weak power adapter. The ACPI temperature sensor is shown when the computer has a readable one.
-Invoke-Check 'Processor slowdowns (7 days)' {
-    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = $Since7 } 5000
-    $Temps = @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue |
-        ForEach-Object { [Math]::Round($_.CurrentTemperature / 10 - 273.15) } | Where-Object { $_ -ge 15 -and $_ -le 120 })
-    $Fields = @(if ($Temps) { New-Field 'Temperature sensor' "$(($Temps | Sort-Object -Descending | Select-Object -First 1)) C now (the firmware's own sensor; not every computer reports it accurately)" })
-    if (-not $Ev) { Add-Item 'Processor slowdowns (7 days)' 'None recorded' 'OK' '' $Fields; return }
-    $Seconds = ($Ev | ForEach-Object { [double]$_.Properties[2].Value } | Measure-Object -Sum).Sum
-    $Days = @($Ev | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
-    # Each processor reports its own seconds, so the sum divided by the processors seen is the time per processor.
-    $Cpus = [Math]::Max(1, @($Ev | ForEach-Object { "$($_.Properties[0].Value)/$($_.Properties[1].Value)" } | Select-Object -Unique).Count)
-    $Minutes = [Math]::Round($Seconds / $Cpus / 60)
-    $Fields = @(New-Field 'Last' $Ev[0].TimeCreated.ToString('g')) + $Fields
-    $Level = if ($Days -ge 3 -or $Minutes -ge 60) { 'Warning' } else { 'Note' }
-    Add-Item 'Processor slowdowns (7 days)' "Slowed down by the firmware on $Days day(s), about $Minutes minute(s) in all" $Level 'The computer held its processor below normal speed, which makes everything slow. That is nearly always heat: dust in the vents, a failing fan, or a laptop on a bed or a lap. It can also be a weak or wrong power adapter, and some laptops do it on battery to save power.' $Fields
+Invoke-Check 'Memory test' {
+    $Ev = Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; Id = 1201, 1202 } 1
+    if (-not $Ev) { Add-Item 'Memory test' 'Never run' 'Info' 'If the computer crashes or freezes, run Windows Memory Diagnostic (search for it in Start; it restarts the computer to test).' }
+    elseif ($Ev[0].Id -eq 1202) { Add-Item 'Memory test' "Errors found on $($Ev[0].TimeCreated.ToString('d'))" 'Problem' 'Windows Memory Diagnostic found errors: a memory module is failing and needs replacing.' }
+    else { Add-Item 'Memory test' "No errors ($($Ev[0].TimeCreated.ToString('d')))" 'OK' }
+}
+Start-Section 'Graphics and displays'
+Invoke-Check 'Graphics' {
+    # Each graphics card (see Get-GraphicsCards): what kind, its video memory, its driver, and the monitors plugged
+    # into it. Then a monitor plugged into the motherboard of a desktop that has a graphics card of its own (it runs on
+    # the slower built-in graphics: the classic "my new card does nothing"), and graphics settings changed from
+    # Windows' own.
+    $Cards = @(Get-GraphicsCards)
+    if (-not $Cards) { return }
+    $Monitors = @(Get-MonitorList)
+    # Each card's temperature and fans right now (FixUpGui.GpuMeter, in the window's process: this computer only).
+    $Temps = @{}
+    $Meter = 'FixUpGui.GpuMeter' -as [type]
+    if ($Meter) { try { foreach ($L in @($Meter::Temperatures())) { $F = $L -split '\|'; $Temps[[int64]$F[0]] = $F } } catch { } }
+    $Deg = "$([char]0xB0)C"
+    foreach ($C in $Cards) {
+        $Mine = @($Monitors | Where-Object { $_.Card -and $_.Card -eq $C.Id })
+        $Level = 'Info'; $Advice = @()
+        switch ($C.Error) {
+            0 { }
+            43 { $Level = 'Problem'; $Advice += 'Windows stopped this card because it reported a problem (code 43). Reinstall the newest driver from the card or computer maker; if that does not help, the card may be failing, or on a desktop not getting enough power (check its power cables).' }
+            22 { $Level = 'Warning'; $Advice += 'It is turned off in Device Manager (code 22): right-click it there and choose Enable device.' }
+            28 { $Level = 'Warning'; $Advice += 'It has no driver (code 28): install the driver from the card or computer maker.' }
+            default { $Level = 'Warning'; $Advice += "It is not working (code $($C.Error)): reinstall its driver from the card or computer maker." }
+        }
+        if ($C.Kind -eq 'Basic') { $Level = 'Warning'; $Advice += 'No real graphics driver is installed: get it from the computer maker or the graphics maker (Intel, AMD or NVIDIA).' }
+        elseif ($C.Kind -ne 'Virtual' -and $C.Date -and $C.Date -lt (Get-Date).AddYears(-2) -and $Level -eq 'Info') { $Level = 'Note'; $Advice += 'An old graphics driver is a common cause of blue screens, flickering and crashes in games and browsers.' }
+        $TempField = $null; $FanField = $null
+        $T = if ($C.Luid -ge 0) { $Temps[[int64]$C.Luid] } else { $null }
+        if ($T) {
+            $Now = [double]$T[1]; $Warn = [double]$T[2]; $Limit = [double]$T[3]; $Fan = [int]$T[4]; $FanMax = [int]$T[5]
+            $Limits = @($(if ($Warn -gt 0) { "warning at $([Math]::Round($Warn)) $Deg" }), $(if ($Limit -gt 0) { "limit $([Math]::Round($Limit)) $Deg" })) | Where-Object { $_ }
+            $TempField = New-Field 'Temperature' "$([Math]::Round($Now)) $Deg now$(if ($Limits) { " ($($Limits -join ', '))" })" 'From the card''s own sensor, as Task Manager shows it. The warning level and limit are its driver''s.'
+            if ($FanMax -gt 0) { $FanField = New-Field 'Fans' $(if ($Fan -le 0 -and $Now -lt 60) { 'Stopped (many cards stop their fans while cool)' } elseif ($Fan -le 0) { 'Stopped' } else { "$($Fan.ToString('N0')) of $($FanMax.ToString('N0')) RPM" }) }
+            $Hot = $Warn -gt 0 -and $Now -ge $Warn
+            if ($Hot -or ($FanMax -gt 0 -and $Fan -le 0 -and $Now -ge 80)) {
+                if ($Level -in 'Info', 'Note') { $Level = 'Warning' }
+                $Advice += "$(if ($Hot) { "The card is as hot as its driver warns about ($([Math]::Round($Now)) $Deg)$(if ($FanMax -gt 0 -and $Fan -le 0) { ', and its fans are not spinning' })." } else { "The card is at $([Math]::Round($Now)) $Deg and its fans are not spinning." }) Clean the dust from its fans and the computer's vents, check that the fans spin, and keep the vents clear. A card that stays this hot slows itself down, and games can crash or freeze."
+            }
+        }
+        $KindText = switch ($C.Kind) { 'Separate' { 'Separate graphics card' } 'Builtin' { 'Built into the processor (it uses the computer''s memory)' } 'Virtual' { 'Virtual (remote desktop or screen sharing)' } default { '' } }
+        $Short = switch ($C.Kind) { 'Separate' { "separate card$(if ($C.Memory -ge 1GB) { ", $(Format-Size $C.Memory)" })" } 'Builtin' { 'built in' } 'Virtual' { 'virtual' } default { '' } }
+        $Fields = @(
+            (New-Field 'Kind' $KindText)
+            $(if ($C.Kind -eq 'Separate' -and $C.Memory -ge 256MB) { New-Field 'Video memory' (Format-Size $C.Memory) })
+            (New-Field 'Driver' "$($C.Version)$(if ($C.Maker) { " from $($C.Maker)" })$(if ($C.Date) { ", dated $($C.Date.ToString('yyyy-MM-dd'))" })")
+            $(if ($C.Installed) { New-Field 'Driver installed' "$($C.Installed.ToString('yyyy-MM-dd HH:mm')) ($(Format-Age $C.Installed))" })
+            $TempField
+            $FanField
+            $(if ($C.DirectX) { New-Field 'DirectX' "feature level $($C.DirectX)$(if ($C.DirectX -eq '12_2') { ' (DirectX 12 Ultimate)' })" 'The newest DirectX features the card and its driver support. Games list the level they need.' })
+            $(if ($C.Kind -ne 'Virtual') { New-Field 'Displays' $(if ($Mine) { ($Mine | ForEach-Object { $_.Label }) -join ', ' } else { 'None' }) })
+        )
+        Add-Item 'Graphics' "$($C.Name)$(if ($Short) { " ($Short)" })" $Level ($Advice -join ' ') $Fields
+    }
+    # A desktop (no battery) with a card of its own, and a monitor plugged into the motherboard's port. On a laptop the
+    # built-in graphics drives the screen by design.
+    $Separate = @($Cards | Where-Object { $_.Kind -eq 'Separate' -and $_.Error -eq 0 })
+    $Builtin = @($Cards | Where-Object { $_.Kind -eq 'Builtin' })
+    $Battery = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($Separate -and $Builtin -and -not $Battery) {
+        $Wrong = @($Monitors | Where-Object { $M = $_; $_.Link -ne 'built in' -and @($Builtin | Where-Object { $_.Id -eq $M.Card }).Count })
+        if ($Wrong) {
+            $Names = ($Wrong | ForEach-Object { $_.Label }) -join ', '
+            Add-Item 'Monitor on the built-in graphics' $Names 'Warning' "$(if ($Wrong.Count -eq 1) { 'This monitor is' } else { 'These monitors are' }) plugged into the computer's own video port, so $(if ($Wrong.Count -eq 1) { 'it runs' } else { 'they run' }) on the built-in graphics ($($Builtin[0].Name)) instead of the $($Separate[0].Name). Plug $(if ($Wrong.Count -eq 1) { 'it' } else { 'them' }) into the graphics card's ports instead: usually lower down on the back of the computer, in a row of their own. Games and 3D programs are much faster there."
+        }
+    }
+    # Graphics settings changed from Windows' own: hardware-accelerated GPU scheduling (only when set), and the time
+    # Windows waits for a graphics driver that stopped responding before restarting it (TdrDelay, 2 s) or whether it
+    # restarts it at all (TdrLevel 0: the screen freezes instead, a setting some guides suggest).
+    $Gd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue
+    if ($Gd) {
+        $Fields = @(
+            $(if ($null -ne $Gd.HwSchMode) { New-Field 'Hardware-accelerated GPU scheduling' $(if ($Gd.HwSchMode -eq 2) { 'On' } else { 'Off' }) 'Settings > System > Display > Graphics > Advanced graphics settings.' })
+            $(if ($null -ne $Gd.TdrLevel) { New-Field 'Restarting a driver that stops responding' $(if ($Gd.TdrLevel -eq 0) { 'Off (TdrLevel 0)' } else { "TdrLevel $($Gd.TdrLevel)" }) })
+            $(if ($null -ne $Gd.TdrDelay) { New-Field 'Waits before restarting it' "$($Gd.TdrDelay) s (Windows' own: 2 s)" })
+        )
+        $Off = $Gd.TdrLevel -eq 0
+        $Changed = ($null -ne $Gd.TdrLevel) -or ($null -ne $Gd.TdrDelay)
+        if (@($Fields | Where-Object { $_ }).Count) {
+            Add-Item 'Graphics settings' $(if ($Off) { 'Driver restarts turned off' } elseif ($Changed) { 'Driver timeout changed' } else { 'Set' }) $(if ($Off) { 'Warning' } else { 'Info' }) $(if ($Off) { 'Windows no longer restarts a graphics driver that stops responding, so the screen freezes instead of going black for a moment. Remove TdrLevel (and TdrDelay) under HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers unless a program''s maker asked for it.' } elseif ($Changed) { 'The time Windows waits before restarting a graphics driver that stopped responding was changed, so resets show up later or not at all. Some graphics and AI programs ask for it.' } else { '' }) $Fields
+        }
+    }
+}
+# "The screen goes black for a second": Windows restarts a graphics driver that stopped responding (event 4101), and
+# Windows Error Reporting records it as a "live kernel event" 141 or 117 (a hang it recovered from).
+Invoke-Check 'Display driver resets (30 days)' {
+    $Tdr = @(Get-Events @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since30 } 500)
+    $Live = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $Since30 } 1000 |
+        Where-Object { "$($_.Properties[2].Value)" -eq 'LiveKernelEvent' -and "$($_.Properties[5].Value)" -in '141', '117' })
+    $Times = @(@($Tdr) + @($Live) | ForEach-Object TimeCreated | Sort-Object -Descending)
+    # The two often describe the same reset: count resets a minute apart once.
+    $Resets = @(); foreach ($T in $Times) { if (-not $Resets -or ($Resets[-1] - $T).TotalSeconds -gt 60) { $Resets += $T } }
+    if (-not $Resets) { Add-Item 'Display driver resets (30 days)' 'None' 'OK'; return }
+    $Days = @($Resets | ForEach-Object { $_.Date } | Select-Object -Unique).Count
+    # Each reset: the driver that stopped (Windows' event names it), the programs that crashed or froze within 2
+    # minutes (often the game or program that was using the card), and how soon after a graphics driver was installed.
+    $Crashes = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; Id = 1000, 1002; StartTime = $Since30 } 1000)
+    $Installed = @(Get-GraphicsCards | Where-Object { $_.Installed -and $_.Kind -ne 'Virtual' } | Sort-Object Installed -Descending)
+    $Fields = @(foreach ($T in @($Resets | Select-Object -First 10)) {
+        $E = @($Tdr | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 60 } | Select-Object -First 1)
+        $Driver = if ($E) { "$($E[0].Properties[0].Value)" } else { '' }
+        $Apps = @($Crashes | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 120 } | ForEach-Object { "$($_.Properties[0].Value)" -replace '(?i)\.exe$', '' } | Where-Object { $_ } | Select-Object -Unique -First 3)
+        $After = @($Installed | Where-Object { $_.Installed -le $T -and ($T - $_.Installed).TotalDays -le 7 } | Select-Object -First 1)
+        $Span = if ($After) { $H = ($T - $After[0].Installed).TotalHours; if ($H -lt 48) { "$([int][Math]::Max(1, [Math]::Round($H))) hours" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
+        $Text = (@($(if ($Driver) { "driver $Driver" }), $(if ($Apps) { "$($Apps -join ', ') crashed or froze at the same time" }), $(if ($Span) { "$Span after a graphics driver was installed" })) | Where-Object { $_ }) -join '; '
+        New-Field $T.ToString('g') $(if ($Text) { $Text } else { 'reset' })
+    })
+    # All of them since a driver was installed, the first within a week of it: that driver is the likely cause.
+    $Newest = if ($Installed) { $Installed[0].Installed } else { $null }
+    $Since = if ($Newest -and $Resets[-1] -ge $Newest -and ($Resets[-1] - $Newest).TotalDays -le 7) { " They began after the graphics driver was installed on $($Newest.ToString('yyyy-MM-dd')): going back to the previous one (Device Manager > the graphics card > Driver > Roll Back Driver) may help." } else { '' }
+    Add-Item 'Display driver resets (30 days)' "$($Resets.Count) on $Days day(s), last on $($Resets[0].ToString('g'))" $(if ($Resets.Count -ge 3) { 'Warning' } else { 'Note' }) "The graphics driver stopped responding and Windows restarted it: the screen goes black or freezes for a moment, and games or videos may crash. Install the newest graphics driver from Intel, AMD or NVIDIA (or the computer maker), check that the graphics card is not overheating (dust, fans), and on a desktop that the power supply is strong enough.$Since" $Fields
+}
+Invoke-Check 'Displays' {
+    # Each monitor (see Get-MonitorList): its size and connection, its resolution and refresh rate, HDR, and the card
+    # it is plugged into when there are several. A monitor set to refresh slower than it can at that resolution (a
+    # 144 Hz monitor left at 60 Hz, common after plugging it in) is worth a look.
+    $Monitors = @(Get-MonitorList)
+    if (-not $Monitors) { return }
+    $Cards = @{}; foreach ($V in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { "$($_.PNPDeviceID)" -like 'PCI\*' })) { $Cards["$($V.PNPDeviceID)"] = "$($V.Name)".Trim() }
+    $Slow = New-Object System.Collections.Generic.List[string]
+    $Fields = @(foreach ($M in $Monitors) {
+        $Mode = $M.Mode
+        $Bits = @(
+            $(if ($M.Size) { "$($M.Size) inch" }), $M.Link
+            $(if ($Mode) { "$($Mode.Width) x $($Mode.Height) at $($Mode.Hz) Hz$(if ($Mode.MaxHz -gt $Mode.Hz + 2) { " (can do $($Mode.MaxHz) Hz)" })" })
+            $(if ($M.Color -and $M.Color.HdrOn) { 'HDR on' } elseif ($M.Color -and $M.Color.Hdr) { 'HDR available, off' })
+            $(if ($Mode -and $Mode.Primary -and $Monitors.Count -gt 1) { 'main display' })
+            $(if ($Cards.Count -gt 1 -and $Cards[$M.Card]) { "on $($Cards[$M.Card])" })
+            $(if ($M.Serial -and $M.Serial -ne '0') { "serial $($M.Serial)" })
+        ) | Where-Object { $_ }
+        if ($Mode -and $Mode.MaxHz -ge 75 -and $Mode.Hz -lt $Mode.MaxHz - 2) { $Slow.Add("$($M.Label) runs at $($Mode.Hz) Hz but can do $($Mode.MaxHz) Hz") }
+        New-Field $M.Label ($Bits -join ', ')
+    })
+    $Detail = if ($Slow.Count) { "$($Slow -join '; '). Choose the higher rate in Settings > System > Display > Advanced display > Choose a refresh rate: motion looks smoother. If it is not offered, the cable or port may be the limit (HDMI 1.4, or an older DisplayPort cable)." } else { '' }
+    Add-Item 'Displays' "$($Monitors.Count) connected" $(if ($Slow.Count) { 'Note' } else { 'Info' }) $Detail -Fields $Fields
 }
 # ---------------------------------------------------------------------------
 # Power and sleep: the battery, the power plan and its settings, and what can wake the computer. Settings are read with
 # powercfg /qh (which includes settings the plan hides, such as the power button) by their fixed names; its last two numbers are the current values plugged in and on battery.
 Start-Section 'Power and sleep'
-$HasBattery = [bool](Get-CimInstance Win32_Battery | Select-Object -First 1)
-function Get-PowerSetting([string]$Group, [string]$Setting) {
-    $Values = @(& powercfg.exe /qh SCHEME_CURRENT $Group $Setting 2>$null | ForEach-Object { if ($_ -match ':\s*0x([0-9a-fA-F]+)\s*$') { [Convert]::ToInt64($Matches[1], 16) } })
-    if ($Values.Count -ge 2) { return @{ AC = $Values[-2]; DC = $Values[-1] } }
-}
-function Format-Timeout($Seconds) {
-    if ($null -eq $Seconds) { return '' }
-    if ($Seconds -eq 0) { return 'Never' }
-    if ($Seconds -lt 3600) { $M = [int][Math]::Round($Seconds / 60); return "$M minute$(if ($M -ne 1) { 's' })" }
-    $H = [Math]::Round($Seconds / 3600, 1); return "$H hour$(if ($H -ne 1) { 's' })"
-}
-# A setting's value plugged in, and on a laptop also on battery: "10 minutes plugged in, 5 minutes on battery".
-function Format-PowerPair($Pair, [scriptblock]$Format) {
-    if (-not $Pair) { return '' }
-    $Ac = & $Format $Pair.AC
-    if (-not $HasBattery) { return $Ac }
-    return "$Ac plugged in, $(& $Format $Pair.DC) on battery"
-}
-
 Invoke-Check 'Battery' {
     $Bat = Get-CimInstance Win32_Battery | Select-Object -First 1
     if (-not $Bat) { return }
@@ -6942,19 +7096,6 @@ Invoke-Check 'Buttons and lid' {
     Add-Item 'Power button' $Actions[[int]$Power.AC] 'Info' '' -Fields @(
         (New-Field 'Power button' $(if ($HasBattery) { Format-PowerPair $Power { $Actions[[int]$args[0]] } }))
         (New-Field 'Closing the lid' $(if ($HasBattery -and $Lid) { Format-PowerPair $Lid { $Actions[[int]$args[0]] } }))
-    )
-}
-Invoke-Check 'Processor power' {
-    $Max = Get-PowerSetting 'SUB_PROCESSOR' 'PROCTHROTTLEMAX'
-    $Min = Get-PowerSetting 'SUB_PROCESSOR' 'PROCTHROTTLEMIN'
-    if (-not $Max) { return }
-    $Level = 'Info'; $Detail = ''
-    $Where = 'Control Panel > Power Options > Change plan settings > Change advanced power settings > Processor power management.'
-    if ($Max.AC -eq 99) { $Level = 'Note'; $Detail = "The power plan caps the processor at 99% when plugged in, which turns off its boost speed (Turbo Boost or Precision Boost). That runs cooler and quieter but slower; set it to 100% for full speed. $Where" }
-    elseif ($Max.AC -lt 99) { $Level = 'Warning'; $Detail = "The power plan holds the processor to $($Max.AC)% when plugged in, so the computer is much slower than it can be. $Where" }
-    Add-Item 'Processor power' "Up to $($Max.AC)%$(if ($HasBattery) { ' plugged in' })" $Level $Detail -Fields @(
-        (New-Field 'Maximum' (Format-PowerPair $Max { "$($args[0])%" }))
-        (New-Field 'Minimum' (Format-PowerPair $Min { "$($args[0])%" }))
     )
 }
 Invoke-Check 'Hibernation' {
@@ -7292,117 +7433,7 @@ Invoke-Check 'Devices that dropped (7 days)' {
     $Value = "$($Groups.Count) device(s); the most: $($Groups[0].Count) times"
     Add-Item 'Devices that dropped (7 days)' $Value $Level ('Disconnected without being ejected: unplugged by hand, or dropped by itself. One that drops by itself: try another USB port (on the back of a desktop, not a hub or front panel) and another cable, turn off "Allow the computer to turn off this device to save power" for the USB hubs in Device Manager, and update the chipset driver from the computer maker. "Did not answer" means a device or cable that is failing.') $Fields
 }
-Invoke-Check 'Graphics' {
-    # Each graphics card (see Get-GraphicsCards): what kind, its video memory, its driver, and the monitors plugged
-    # into it. Then a monitor plugged into the motherboard of a desktop that has a graphics card of its own (it runs on
-    # the slower built-in graphics: the classic "my new card does nothing"), and graphics settings changed from
-    # Windows' own.
-    $Cards = @(Get-GraphicsCards)
-    if (-not $Cards) { return }
-    $Monitors = @(Get-MonitorList)
-    # Each card's temperature and fans right now (FixUpGui.GpuMeter, in the window's process: this computer only).
-    $Temps = @{}
-    $Meter = 'FixUpGui.GpuMeter' -as [type]
-    if ($Meter) { try { foreach ($L in @($Meter::Temperatures())) { $F = $L -split '\|'; $Temps[[int64]$F[0]] = $F } } catch { } }
-    $Deg = "$([char]0xB0)C"
-    foreach ($C in $Cards) {
-        $Mine = @($Monitors | Where-Object { $_.Card -and $_.Card -eq $C.Id })
-        $Level = 'Info'; $Advice = @()
-        switch ($C.Error) {
-            0 { }
-            43 { $Level = 'Problem'; $Advice += 'Windows stopped this card because it reported a problem (code 43). Reinstall the newest driver from the card or computer maker; if that does not help, the card may be failing, or on a desktop not getting enough power (check its power cables).' }
-            22 { $Level = 'Warning'; $Advice += 'It is turned off in Device Manager (code 22): right-click it there and choose Enable device.' }
-            28 { $Level = 'Warning'; $Advice += 'It has no driver (code 28): install the driver from the card or computer maker.' }
-            default { $Level = 'Warning'; $Advice += "It is not working (code $($C.Error)): reinstall its driver from the card or computer maker." }
-        }
-        if ($C.Kind -eq 'Basic') { $Level = 'Warning'; $Advice += 'No real graphics driver is installed: get it from the computer maker or the graphics maker (Intel, AMD or NVIDIA).' }
-        elseif ($C.Kind -ne 'Virtual' -and $C.Date -and $C.Date -lt (Get-Date).AddYears(-2) -and $Level -eq 'Info') { $Level = 'Note'; $Advice += 'An old graphics driver is a common cause of blue screens, flickering and crashes in games and browsers.' }
-        $TempField = $null; $FanField = $null
-        $T = if ($C.Luid -ge 0) { $Temps[[int64]$C.Luid] } else { $null }
-        if ($T) {
-            $Now = [double]$T[1]; $Warn = [double]$T[2]; $Limit = [double]$T[3]; $Fan = [int]$T[4]; $FanMax = [int]$T[5]
-            $Limits = @($(if ($Warn -gt 0) { "warning at $([Math]::Round($Warn)) $Deg" }), $(if ($Limit -gt 0) { "limit $([Math]::Round($Limit)) $Deg" })) | Where-Object { $_ }
-            $TempField = New-Field 'Temperature' "$([Math]::Round($Now)) $Deg now$(if ($Limits) { " ($($Limits -join ', '))" })" 'From the card''s own sensor, as Task Manager shows it. The warning level and limit are its driver''s.'
-            if ($FanMax -gt 0) { $FanField = New-Field 'Fans' $(if ($Fan -le 0 -and $Now -lt 60) { 'Stopped (many cards stop their fans while cool)' } elseif ($Fan -le 0) { 'Stopped' } else { "$($Fan.ToString('N0')) of $($FanMax.ToString('N0')) RPM" }) }
-            $Hot = $Warn -gt 0 -and $Now -ge $Warn
-            if ($Hot -or ($FanMax -gt 0 -and $Fan -le 0 -and $Now -ge 80)) {
-                if ($Level -in 'Info', 'Note') { $Level = 'Warning' }
-                $Advice += "$(if ($Hot) { "The card is as hot as its driver warns about ($([Math]::Round($Now)) $Deg)$(if ($FanMax -gt 0 -and $Fan -le 0) { ', and its fans are not spinning' })." } else { "The card is at $([Math]::Round($Now)) $Deg and its fans are not spinning." }) Clean the dust from its fans and the computer's vents, check that the fans spin, and keep the vents clear. A card that stays this hot slows itself down, and games can crash or freeze."
-            }
-        }
-        $KindText = switch ($C.Kind) { 'Separate' { 'Separate graphics card' } 'Builtin' { 'Built into the processor (it uses the computer''s memory)' } 'Virtual' { 'Virtual (remote desktop or screen sharing)' } default { '' } }
-        $Short = switch ($C.Kind) { 'Separate' { "separate card$(if ($C.Memory -ge 1GB) { ", $(Format-Size $C.Memory)" })" } 'Builtin' { 'built in' } 'Virtual' { 'virtual' } default { '' } }
-        $Fields = @(
-            (New-Field 'Kind' $KindText)
-            $(if ($C.Kind -eq 'Separate' -and $C.Memory -ge 256MB) { New-Field 'Video memory' (Format-Size $C.Memory) })
-            (New-Field 'Driver' "$($C.Version)$(if ($C.Maker) { " from $($C.Maker)" })$(if ($C.Date) { ", dated $($C.Date.ToString('yyyy-MM-dd'))" })")
-            $(if ($C.Installed) { New-Field 'Driver installed' "$($C.Installed.ToString('yyyy-MM-dd HH:mm')) ($(Format-Age $C.Installed))" })
-            $TempField
-            $FanField
-            $(if ($C.DirectX) { New-Field 'DirectX' "feature level $($C.DirectX)$(if ($C.DirectX -eq '12_2') { ' (DirectX 12 Ultimate)' })" 'The newest DirectX features the card and its driver support. Games list the level they need.' })
-            $(if ($C.Kind -ne 'Virtual') { New-Field 'Displays' $(if ($Mine) { ($Mine | ForEach-Object { $_.Label }) -join ', ' } else { 'None' }) })
-        )
-        Add-Item 'Graphics' "$($C.Name)$(if ($Short) { " ($Short)" })" $Level ($Advice -join ' ') $Fields
-    }
-    # A desktop (no battery) with a card of its own, and a monitor plugged into the motherboard's port. On a laptop the
-    # built-in graphics drives the screen by design.
-    $Separate = @($Cards | Where-Object { $_.Kind -eq 'Separate' -and $_.Error -eq 0 })
-    $Builtin = @($Cards | Where-Object { $_.Kind -eq 'Builtin' })
-    $Battery = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($Separate -and $Builtin -and -not $Battery) {
-        $Wrong = @($Monitors | Where-Object { $M = $_; $_.Link -ne 'built in' -and @($Builtin | Where-Object { $_.Id -eq $M.Card }).Count })
-        if ($Wrong) {
-            $Names = ($Wrong | ForEach-Object { $_.Label }) -join ', '
-            Add-Item 'Monitor on the built-in graphics' $Names 'Warning' "$(if ($Wrong.Count -eq 1) { 'This monitor is' } else { 'These monitors are' }) plugged into the computer's own video port, so $(if ($Wrong.Count -eq 1) { 'it runs' } else { 'they run' }) on the built-in graphics ($($Builtin[0].Name)) instead of the $($Separate[0].Name). Plug $(if ($Wrong.Count -eq 1) { 'it' } else { 'them' }) into the graphics card's ports instead: usually lower down on the back of the computer, in a row of their own. Games and 3D programs are much faster there."
-        }
-    }
-    # Graphics settings changed from Windows' own: hardware-accelerated GPU scheduling (only when set), and the time
-    # Windows waits for a graphics driver that stopped responding before restarting it (TdrDelay, 2 s) or whether it
-    # restarts it at all (TdrLevel 0: the screen freezes instead, a setting some guides suggest).
-    $Gd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue
-    if ($Gd) {
-        $Fields = @(
-            $(if ($null -ne $Gd.HwSchMode) { New-Field 'Hardware-accelerated GPU scheduling' $(if ($Gd.HwSchMode -eq 2) { 'On' } else { 'Off' }) 'Settings > System > Display > Graphics > Advanced graphics settings.' })
-            $(if ($null -ne $Gd.TdrLevel) { New-Field 'Restarting a driver that stops responding' $(if ($Gd.TdrLevel -eq 0) { 'Off (TdrLevel 0)' } else { "TdrLevel $($Gd.TdrLevel)" }) })
-            $(if ($null -ne $Gd.TdrDelay) { New-Field 'Waits before restarting it' "$($Gd.TdrDelay) s (Windows' own: 2 s)" })
-        )
-        $Off = $Gd.TdrLevel -eq 0
-        $Changed = ($null -ne $Gd.TdrLevel) -or ($null -ne $Gd.TdrDelay)
-        if (@($Fields | Where-Object { $_ }).Count) {
-            Add-Item 'Graphics settings' $(if ($Off) { 'Driver restarts turned off' } elseif ($Changed) { 'Driver timeout changed' } else { 'Set' }) $(if ($Off) { 'Warning' } else { 'Info' }) $(if ($Off) { 'Windows no longer restarts a graphics driver that stops responding, so the screen freezes instead of going black for a moment. Remove TdrLevel (and TdrDelay) under HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers unless a program''s maker asked for it.' } elseif ($Changed) { 'The time Windows waits before restarting a graphics driver that stopped responding was changed, so resets show up later or not at all. Some graphics and AI programs ask for it.' } else { '' }) $Fields
-        }
-    }
-}
 
-# "The screen goes black for a second": Windows restarts a graphics driver that stopped responding (event 4101), and
-# Windows Error Reporting records it as a "live kernel event" 141 or 117 (a hang it recovered from).
-Invoke-Check 'Display driver resets (30 days)' {
-    $Tdr = @(Get-Events @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $Since30 } 500)
-    $Live = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $Since30 } 1000 |
-        Where-Object { "$($_.Properties[2].Value)" -eq 'LiveKernelEvent' -and "$($_.Properties[5].Value)" -in '141', '117' })
-    $Times = @(@($Tdr) + @($Live) | ForEach-Object TimeCreated | Sort-Object -Descending)
-    # The two often describe the same reset: count resets a minute apart once.
-    $Resets = @(); foreach ($T in $Times) { if (-not $Resets -or ($Resets[-1] - $T).TotalSeconds -gt 60) { $Resets += $T } }
-    if (-not $Resets) { Add-Item 'Display driver resets (30 days)' 'None' 'OK'; return }
-    $Days = @($Resets | ForEach-Object { $_.Date } | Select-Object -Unique).Count
-    # Each reset: the driver that stopped (Windows' event names it), the programs that crashed or froze within 2
-    # minutes (often the game or program that was using the card), and how soon after a graphics driver was installed.
-    $Crashes = @(Get-Events @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; Id = 1000, 1002; StartTime = $Since30 } 1000)
-    $Installed = @(Get-GraphicsCards | Where-Object { $_.Installed -and $_.Kind -ne 'Virtual' } | Sort-Object Installed -Descending)
-    $Fields = @(foreach ($T in @($Resets | Select-Object -First 10)) {
-        $E = @($Tdr | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 60 } | Select-Object -First 1)
-        $Driver = if ($E) { "$($E[0].Properties[0].Value)" } else { '' }
-        $Apps = @($Crashes | Where-Object { [Math]::Abs(($_.TimeCreated - $T).TotalSeconds) -le 120 } | ForEach-Object { "$($_.Properties[0].Value)" -replace '(?i)\.exe$', '' } | Where-Object { $_ } | Select-Object -Unique -First 3)
-        $After = @($Installed | Where-Object { $_.Installed -le $T -and ($T - $_.Installed).TotalDays -le 7 } | Select-Object -First 1)
-        $Span = if ($After) { $H = ($T - $After[0].Installed).TotalHours; if ($H -lt 48) { "$([int][Math]::Max(1, [Math]::Round($H))) hours" } else { "$([int][Math]::Round($H / 24)) days" } } else { '' }
-        $Text = (@($(if ($Driver) { "driver $Driver" }), $(if ($Apps) { "$($Apps -join ', ') crashed or froze at the same time" }), $(if ($Span) { "$Span after a graphics driver was installed" })) | Where-Object { $_ }) -join '; '
-        New-Field $T.ToString('g') $(if ($Text) { $Text } else { 'reset' })
-    })
-    # All of them since a driver was installed, the first within a week of it: that driver is the likely cause.
-    $Newest = if ($Installed) { $Installed[0].Installed } else { $null }
-    $Since = if ($Newest -and $Resets[-1] -ge $Newest -and ($Resets[-1] - $Newest).TotalDays -le 7) { " They began after the graphics driver was installed on $($Newest.ToString('yyyy-MM-dd')): going back to the previous one (Device Manager > the graphics card > Driver > Roll Back Driver) may help." } else { '' }
-    Add-Item 'Display driver resets (30 days)' "$($Resets.Count) on $Days day(s), last on $($Resets[0].ToString('g'))" $(if ($Resets.Count -ge 3) { 'Warning' } else { 'Note' }) "The graphics driver stopped responding and Windows restarted it: the screen goes black or freezes for a moment, and games or videos may crash. Install the newest graphics driver from Intel, AMD or NVIDIA (or the computer maker), check that the graphics card is not overheating (dust, fans), and on a desktop that the power supply is strong enough.$Since" $Fields
-}
 # Sound, microphone and camera. The default speaker and microphone, their volume and mute come from Windows' Core Audio
 # (a little C#, the same calls the volume icon uses). Turned-off devices come from the audio device list in the
 # registry. Privacy settings that block camera or microphone are the signed-in person's.
@@ -7637,30 +7668,6 @@ namespace FixUpAudio {
     elseif ($Cam.Blocked) { Add-Item 'Camera' 'Apps cannot use it' 'Warning' "Access is $($Cam.Blocked)." $Fields }
     elseif ($Cam.InUse) { Add-Item 'Camera' "In use by $($Cam.InUse -join ', ')" 'Info' 'Most cameras work for one app at a time: close the other app if another one shows a black picture.' $Fields }
     else { Add-Item 'Camera' "$(@($Working | ForEach-Object Name) -join ', ')" 'OK' 'A black picture with a camera that works: check for a privacy shutter over the lens or a camera key on the keyboard.' $Fields }
-}
-Invoke-Check 'Displays' {
-    # Each monitor (see Get-MonitorList): its size and connection, its resolution and refresh rate, HDR, and the card
-    # it is plugged into when there are several. A monitor set to refresh slower than it can at that resolution (a
-    # 144 Hz monitor left at 60 Hz, common after plugging it in) is worth a look.
-    $Monitors = @(Get-MonitorList)
-    if (-not $Monitors) { return }
-    $Cards = @{}; foreach ($V in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { "$($_.PNPDeviceID)" -like 'PCI\*' })) { $Cards["$($V.PNPDeviceID)"] = "$($V.Name)".Trim() }
-    $Slow = New-Object System.Collections.Generic.List[string]
-    $Fields = @(foreach ($M in $Monitors) {
-        $Mode = $M.Mode
-        $Bits = @(
-            $(if ($M.Size) { "$($M.Size) inch" }), $M.Link
-            $(if ($Mode) { "$($Mode.Width) x $($Mode.Height) at $($Mode.Hz) Hz$(if ($Mode.MaxHz -gt $Mode.Hz + 2) { " (can do $($Mode.MaxHz) Hz)" })" })
-            $(if ($M.Color -and $M.Color.HdrOn) { 'HDR on' } elseif ($M.Color -and $M.Color.Hdr) { 'HDR available, off' })
-            $(if ($Mode -and $Mode.Primary -and $Monitors.Count -gt 1) { 'main display' })
-            $(if ($Cards.Count -gt 1 -and $Cards[$M.Card]) { "on $($Cards[$M.Card])" })
-            $(if ($M.Serial -and $M.Serial -ne '0') { "serial $($M.Serial)" })
-        ) | Where-Object { $_ }
-        if ($Mode -and $Mode.MaxHz -ge 75 -and $Mode.Hz -lt $Mode.MaxHz - 2) { $Slow.Add("$($M.Label) runs at $($Mode.Hz) Hz but can do $($Mode.MaxHz) Hz") }
-        New-Field $M.Label ($Bits -join ', ')
-    })
-    $Detail = if ($Slow.Count) { "$($Slow -join '; '). Choose the higher rate in Settings > System > Display > Advanced display > Choose a refresh rate: motion looks smoother. If it is not offered, the cable or port may be the limit (HDMI 1.4, or an older DisplayPort cable)." } else { '' }
-    Add-Item 'Displays' "$($Monitors.Count) connected" $(if ($Slow.Count) { 'Note' } else { 'Info' }) $Detail -Fields $Fields
 }
 Invoke-Check 'Printers' {
     $Spooler = Get-Service -Name Spooler -ErrorAction SilentlyContinue
@@ -10543,17 +10550,28 @@ function Update-DetailCheckRows([string[]]$Checks, $Items) {
                 Remove-DetailRow $R
             } else {
                 $Target = $script:Det.Sections[$NewItem.Section]
-                $At = if ($Prev -and $Target -and $Prev.Parent -eq $Target) { $Target.Children.IndexOf($Prev) + 1 } elseif ($Target -and $Target -eq $Stack) { $Position } else { -1 }
+                # (-2: to its place in check order, which Move-DetailRowToPlace finds)
+                $At = if ($Prev -and $Target -and $Prev.Parent -eq $Target) { $Target.Children.IndexOf($Prev) + 1 } elseif ($null -ne (Get-DetailItemRank $NewItem)) { -2 } elseif ($Target -and $Target -eq $Stack) { $Position } else { -1 }
             }
             Add-DetailRow $NewItem # added at the end of its section
             $Target = $script:Det.Sections[$NewItem.Section]
             $Row = $Target.Children[$Target.Children.Count - 1]
-            if ($At -ge 0 -and $At -lt $Target.Children.Count - 1) {
+            if ($At -eq -2) { Move-DetailRowToPlace $NewItem }
+            elseif ($At -ge 0 -and $At -lt $Target.Children.Count - 1) {
                 $Target.Children.RemoveAt($Target.Children.Count - 1)
                 $Target.Children.Insert($At, $Row)
             }
             $Prev = $Row
         }
+    }
+    # The report in check order again: a check's rows can be in several sections, and the report starts a section's
+    # heading where its rows begin.
+    if (@($Items | Where-Object { $_.After -or $_.Before }).Count) {
+        $N = 0
+        $Keyed = @(foreach ($I in $script:Det.Items) { [pscustomobject]@{ Item = $I; N = $N++ } })
+        $Sorted = @($Keyed | Sort-Object { $R = Get-DetailItemRank $_.Item; if ($null -eq $R) { 99999 } else { $R } }, N | ForEach-Object { $_.Item })
+        $script:Det.Items.Clear()
+        if ($Sorted) { $script:Det.Items.AddRange([object[]]$Sorted) }
     }
     if ($Retext -and "$($script:Det.DetailsSearch.Text)".Trim()) { Update-DetailFilter } # new text may match Find, or not
     Update-AttentionList
@@ -10748,10 +10766,20 @@ function Start-DetailCollection {
     $script:Det.Poll.Start()
 }
 
+# Where a row goes in check order: its check's place, or right after the check its -After names (right before the one
+# its -Before names: see Add-Item in the collector). Null for a check the order does not know.
+function Get-DetailItemRank($Item) {
+    if ($Item.After -and $null -ne $script:Det.Order[$Item.After]) { return [double]$script:Det.Order[$Item.After] + 0.5 }
+    if ($Item.Before -and $null -ne $script:Det.Order[$Item.Before]) { return [double]$script:Det.Order[$Item.Before] - 0.5 }
+    $R = $script:Det.Order[$Item.Check]
+    if ($null -eq $R) { return $null }
+    return [double]$R
+}
+
 # A new row, which Add-DetailRow put at the end of its section, moved to its place in check order (rows of the same
 # check stay in the order they came), and its section to its place among the sections.
 function Move-DetailRowToPlace($Item) {
-    $Rank = $script:Det.Order[$Item.Check]
+    $Rank = Get-DetailItemRank $Item
     if ($null -eq $Rank) { return }
     $Stack = $script:Det.Sections[$Item.Section]
     if (-not $Stack) { return }
@@ -10759,7 +10787,7 @@ function Move-DetailRowToPlace($Item) {
     for ($i = 1; $i -lt $Stack.Children.Count - 1; $i++) {
         $Other = $Stack.Children[$i]
         if ($Other -isnot [System.Windows.Controls.Grid] -or -not $Other.Tag) { continue }
-        $OtherRank = $script:Det.Order[$Other.Tag.Check]
+        $OtherRank = Get-DetailItemRank $Other.Tag
         if ($null -ne $OtherRank -and $OtherRank -gt $Rank) {
             $Stack.Children.RemoveAt($Stack.Children.Count - 1)
             $Stack.Children.Insert($i, $Row)
@@ -10788,7 +10816,7 @@ function Move-DetailRowToPlace($Item) {
 
 # Once every worker is done: the report in check order, and Worth a look problems first, then in check order.
 function Complete-DetailOrder {
-    $RankOf = { param($I) $R = $script:Det.Order[$I.Check]; if ($null -eq $R) { 99999 } else { $R } }
+    $RankOf = { param($I) $R = Get-DetailItemRank $I; if ($null -eq $R) { 99999 } else { $R } }
     $Sorted = @($script:Det.Items | Sort-Object { & $RankOf $_ }, { [int]$_.Seq })
     $script:Det.Items.Clear()
     if ($Sorted) { $script:Det.Items.AddRange([object[]]$Sorted) }
@@ -10904,7 +10932,8 @@ function New-DetailIcon([string]$Level) {
 
 # Each section's icon (Segoe MDL2 Assets), in its heading and in the list on the left.
 $SectionGlyphs = @{
-    'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor and memory' = 0xE950
+    'Computer and Windows' = 0xE770; 'Startup and running programs' = 0xECAA; 'Processor' = 0xE950; 'Memory' = 0xE964
+    'Graphics and displays' = 0xE7F4
     'Power and sleep' = 0xE7E8; 'Drives' = 0xEDA2; 'Network' = 0xE968; 'Network connections' = 0xE71B
     'Security' = 0xEA18; 'Accounts and groups' = 0xE716; 'BitLocker drive encryption' = 0xE72E
     'Crashes and stability' = 0xE9D9; 'Devices and drivers' = 0xE772; 'Updates and recent changes' = 0xE895
@@ -11341,13 +11370,14 @@ function Update-GlanceFromItem($Item) {
 }
 
 # What each tile shows when clicked: the row that explains it (the worst, if several match), or its section while
-# that row is not there yet.
+# that row is not there yet. Open: the whole section, from the top (the processor, graphics card, memory, drive
+# activity and network: everything about it, with the row of what is using it now lit up).
 $GlanceTargets = @{
-    cpu      = @{ Rows = @('Using the processor now'); Section = 'Startup and running programs' }
-    gpu      = @{ Rows = @('Using the graphics card now'); Section = 'Startup and running programs' }
-    mem      = @{ Rows = @('Using the most memory'); Section = 'Startup and running programs' }
-    disk     = @{ Rows = @('Reading and writing the most'); Section = 'Startup and running programs' }
-    net      = @{ Rows = @('Using the network now'); Section = 'Network connections' }
+    cpu      = @{ Rows = @('Using the processor now'); Section = 'Processor'; Open = $true }
+    gpu      = @{ Rows = @('Using the graphics card now'); Section = 'Graphics and displays'; Open = $true }
+    mem      = @{ Rows = @('Using the most memory'); Section = 'Memory'; Open = $true }
+    disk     = @{ Rows = @('Reading and writing the most'); Section = 'Drives'; Open = $true }
+    net      = @{ Rows = @('Using the network now'); Section = 'Network connections'; Open = $true }
     drive    = @{ Rows = @('What fills the Windows drive'); Section = 'Drives' }
     restart  = @{ Rows = @('Time since restart'); Section = 'Computer and Windows' }
     security = @{ Rows = @('Antivirus', 'Firewall', 'Microsoft Defender'); Section = 'Security' }
@@ -11357,11 +11387,13 @@ function Show-GlanceTarget([string]$Key) {
     $Target = $GlanceTargets[$Key]
     if (-not $Target) { return }
     Show-DetailView 'Details'
+    $Stack = $script:Det.Sections[$Target.Section]
+    if ($Target.Open -and $Stack) { Show-DetailSection $Stack.Parent; Show-DetailRow $Target.Rows $Target.Section -NoScroll; return }
     Show-DetailRow (@($Target.Rows) + @(if ($Key -eq 'drive') { "Drive $($script:Det.SystemDrive)*" })) $Target.Section
 }
 # Scrolls to the row with one of these names (wildcards allowed; the worst, if several match, then the first name's) and
-# lights it up for a moment; or, while that row is not there, to the section.
-function Show-DetailRow([string[]]$Names, [string]$Section) {
+# lights it up for a moment; or, while that row is not there, to the section. -NoScroll: only lights it up.
+function Show-DetailRow([string[]]$Names, [string]$Section, [switch]$NoScroll) {
     $Rows = @(foreach ($Card in @($script:Det.SectionsPanel.Children)) {
         foreach ($Row in @($Card.Child.Children)) {
             if ($Row -is [System.Windows.Controls.Grid] -and $Row.Tag -and @($Names | Where-Object { "$($Row.Tag.Name)" -like $_ })) { $Row }
@@ -11370,13 +11402,16 @@ function Show-DetailRow([string[]]$Names, [string]$Section) {
     $Order = @('Problem', 'Warning')
     $Row = @($Rows | Sort-Object { $L = [array]::IndexOf($Order, "$($_.Tag.Level)"); if ($L -lt 0) { 9 } else { $L } }, { $Name = "$($_.Tag.Name)"; [array]::IndexOf($Names, @($Names | Where-Object { $Name -like $_ })[0]) })[0]
     if (-not $Row) {
+        if ($NoScroll) { return }
         $Stack = if ($Section) { $script:Det.Sections[$Section] }
         if ($Stack) { Show-DetailSection $Stack.Parent }
         return
     }
     if (-not $Row.IsVisible) { $script:Det.DetailsSearch.Text = ''; $script:Det.Window.UpdateLayout() } # (hidden by Find in details)
-    $Top = $Row.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y
-    $script:Det.DetailsScroll.ScrollToVerticalOffset([Math]::Max([double]0, $Top - 8))
+    if (-not $NoScroll) {
+        $Top = $Row.TranslatePoint((New-Object System.Windows.Point 0, 0), $script:Det.SectionsPanel).Y
+        $script:Det.DetailsScroll.ScrollToVerticalOffset([Math]::Max([double]0, $Top - 8))
+    }
     # A light blue that fades, so the eye finds the row.
     $Brush = (New-Brush '#E8F1FB').Clone()
     $Row.Background = $Brush
