@@ -72,6 +72,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Fixed
 
+- **Nothing jumps in System details any more.** Pointing at a row no longer squeezes its name onto a second line to make room for the open icon, and switching between Check a connection and the other tabs no longer moves the top of the window.
 - **Copying one column of a table.** The columns to copy from are now listed in the right-click menu itself, under **Copy a column**, instead of in a submenu that closed as the pointer moved down to it.
 - **Sound output counts every device.** **Sound output** sometimes left out speakers that were on or turned off when it counted the other outputs and listed the turned-off ones, because Windows stores extra flags with each device's state.
 - **Live updates redraw less.** The rows that show what the processor, the drives, the graphics card and the network are busy with were made again from scratch every few seconds instead of updated where they are, which could make System details stutter while it was open. They are now updated in place.

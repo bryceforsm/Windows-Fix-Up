@@ -93,7 +93,7 @@
 
 # Version: the release date and that day's revision, year.month.day.revision (see the README's "Versions" section).
 # The pre-commit hook in .githooks sets it on every commit that changes this file; there is no need to edit it.
-$ScriptVersion = '2027.01.02.6'
+$ScriptVersion = '2027.01.02.7'
 
 #region Quick start
 # Windows-Fix-Up.bat (no switches) runs only this region, from the marker above to the one at its end (see
@@ -15952,6 +15952,8 @@ function Add-DetailRow($Item) {
         $Row.Resources['NameBox'] = $NameBox
         $Row.Add_MouseEnter({ Show-RowToolButton $this $true })
         $Row.Add_MouseLeave({ Show-RowToolButton $this $false })
+        # The icon's room (22 + 6 px) is kept from the start, so the name does not wrap when it appears.
+        $Name.Margin = New-Object System.Windows.Thickness $Name.Margin.Left, $Name.Margin.Top, ($Name.Margin.Right + 28), $Name.Margin.Bottom
         [void]$NameBox.Children.Add($Name)
     }
     [System.Windows.Controls.Grid]::SetColumn($NameBox, 1)
@@ -16014,6 +16016,8 @@ function Show-RowToolButton($Row, [bool]$Show) {
         $Button.Add_MouseLeftButtonUp({ param($S, $A) Open-Target $S.Tag; $A.Handled = $true })
         [System.Windows.Controls.DockPanel]::SetDock($Button, 'Right')
         $Box = $Row.Resources['NameBox']
+        $Name = $Box.Children[$Box.Children.Count - 1] # (it gives the room it kept to the icon)
+        $Name.Margin = New-Object System.Windows.Thickness $Name.Margin.Left, $Name.Margin.Top, ([Math]::Max(0, $Name.Margin.Right - 28)), $Name.Margin.Bottom
         $Box.Children.Insert(0, $Button) # (docked before the name, which fills the rest)
         $Row.Resources['ToolButton'] = $Button
     }
@@ -16195,7 +16199,8 @@ function Show-DetailView([string]$View) {
     $D.DetailsBody.Visibility = if ($View -eq 'Details') { 'Visible' } else { 'Hidden' }
     $D.TimelinePanel.Visibility = if ($Timeline) { 'Visible' } elseif ($D.TimelineList.Children.Count) { 'Hidden' } else { 'Collapsed' }
     $D.ConnectionScroll.Visibility = if ($Connection) { 'Visible' } else { 'Collapsed' }
-    $D.DetailsSearch.Visibility = if ($Connection) { 'Collapsed' } else { 'Visible' } # (nothing to find in it)
+    # (Nothing to find in it. Hidden, not collapsed: the heading keeps its height and Hide tiles its place.)
+    $D.DetailsSearch.Visibility = if ($Connection) { 'Hidden' } else { 'Visible' }
     $D.DetailsSearch.Tag = if ($Timeline) { 'Find in timeline' } else { 'Find in details' }
     if ($Timeline) { Update-Timeline -IfChanged } elseif (-not $Connection) { Update-DetailFilter }
     $D.Window.UpdateLayout()
