@@ -14,6 +14,7 @@ Changes that are merged but not released yet are listed under **Unreleased**. Se
 
 ### Improved
 
+- **A section each for the processor, memory and graphics card.** System details now has **Processor**, **Memory** and **Graphics and displays** sections, each with everything about that part: what it is, what is using it right now, and its problems (the processor's power limit, the memory test, graphics driver resets, the monitors). Clicking the processor, graphics card, memory, drive activity or network tile at the top opens its section from the top, with what is using it right now lit up, so the rest of what there is to know is right below. **Reading and writing the most** is now under **Drives**, and **Using the network now** under **Network connections**. Saved and copied reports follow the same sections.
 - **More about the graphics card.** System details now shows much more about the graphics card and the monitors:
   - each graphics card: whether it is built into the processor or a card of its own, its real video memory (Windows' usual figure stops at 4 GB), who made its driver and when it was installed, its DirectX level (for example "12_2, DirectX 12 Ultimate"), and the monitors plugged into it;
   - a warning when a desktop's monitor is plugged into the motherboard's port, so it runs on the slower built-in graphics instead of the graphics card;

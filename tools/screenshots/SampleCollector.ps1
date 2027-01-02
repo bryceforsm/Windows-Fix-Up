@@ -15,14 +15,22 @@ Add-Item 'Management' 'Managed by an organization (Microsoft Intune)' 'Info' 'A 
 Add-Item 'Time since restart' '23 days 4 hours (since 12/8/2026 8:12 AM)' 'Warning' 'Windows has not restarted in a long time, and a restart clears many problems. Use Restart, not Shut down: with Fast Startup on, shutting down does not fully restart Windows.'
 Start-Section 'Windows 11 compatibility'
 Add-Item 'Windows 11 requirements' 'All met' 'OK' 'Processor, memory, TPM 2.0, Secure Boot and UEFI all meet Microsoft''s requirements.'
-Start-Section 'Processor and memory'
+Start-Section 'Processor'
 Add-Item 'Processor' '13th Gen Intel(R) Core(TM) i7-1365U' 'Info' '' @((New-Field 'Cores' '10'), (New-Field 'Threads' '12'), (New-Field 'Base speed' '1.80 GHz'), (New-Field 'Virtualization' 'On'))
+Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'ms-teams 4% (5 processes)' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'msedge 2% (18 processes)' '' 0.2))
+Start-Section 'Memory'
 Add-Item 'Memory (RAM)' '16.0 GB' 'OK' '48% in use, 8.3 GB free.' @((New-Field 'Slots used' '2 of 2'), (New-Field 'DIMM A' '8.0 GB, DDR5, 5200 MT/s'), (New-Field 'DIMM B' '8.0 GB, DDR5, 5200 MT/s'))
+Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB (18 processes)' '' 1.0), (New-Field '' 'ms-teams 1.1 GB (5 processes)' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
+Start-Section 'Graphics and displays'
+Add-Item 'Graphics' 'Intel(R) Iris(R) Xe Graphics (built in)' 'Info' '' @((New-Field 'Kind' 'Built into the processor (it uses the computer''s memory)'), (New-Field 'Driver' '31.0.101.5186 from Intel Corporation, dated 2026-10-14'), (New-Field 'Driver installed' "$((Get-Date).Date.AddDays(-1).AddHours(11).AddMinutes(12).ToString('yyyy-MM-dd HH:mm')) (yesterday)"), (New-Field 'DirectX' 'feature level 12_1'), (New-Field 'Displays' 'Built-in screen, Dell P2422H'))
+Add-Item 'Using the graphics card now' '14% busy, 1.1 GB video memory in use' 'Info' 'Each program''s share of the graphics card, and its video memory. The desktop''s window manager (dwm) draws every window on the card, so it always uses some.' @((New-Field '' 'ms-teams 9.2%, 310 MB (5 processes)' '' 0.92), (New-Field '' 'msedge 3.1%, 420 MB (18 processes)' '' 0.31), (New-Field '' 'dwm 1.8%, 280 MB' '' 0.18))
+Add-Item 'Displays' '2 connected' 'Note' 'Dell P2422H runs at 60 Hz but can do 75 Hz. Choose the higher rate in Settings > System > Display > Advanced display > Choose a refresh rate: motion looks smoother. If it is not offered, the cable or port may be the limit (HDMI 1.4, or an older DisplayPort cable).' @((New-Field 'Built-in screen' '14 inch, built in, 1920 x 1200 at 60 Hz, main display'), (New-Field 'Dell P2422H' '24 inch, HDMI, 1920 x 1080 at 60 Hz (can do 75 Hz)'))
 Start-Section 'Power and sleep'
 Add-Item 'Battery' '81% of its original capacity' 'OK' '' @((New-Field 'Charged' '64%, plugged in'), (New-Field 'Charge cycles' '212'))
 Add-Item 'Screen and sleep' 'Screen off after 10 minutes, sleeps after 30 minutes (plugged in)' 'Info'
 Start-Section 'Drives'
 Add-Item 'Drive C: (Windows)' '61.2 GB free of 475.8 GB (13%)' 'Warning' 'Getting full. "Clean up junk files" and "Remove old Windows upgrade folders" can free space.' @((New-Field 'File system' 'NTFS')) -Usage @{ Size = 475.8GB; Free = 61.2GB }
+Add-Item 'Reading and writing the most' '14.2 MB/s for these 4' 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' @((New-Field '' 'MsMpEng 9.8 MB/s' '' 1.0), (New-Field '' 'SearchIndexer 2.6 MB/s' '' 0.27), (New-Field '' 'OneDrive 1.3 MB/s' '' 0.13), (New-Field '' 'msedge 0.5 MB/s (18 processes)' '' 0.05))
 $Map = @{ Size = 476.9GB; Parts = @(
     @{ Kind = 'System'; Title = 'EFI system'; Size = 260MB }
     @{ Kind = 'System'; Title = 'Reserved'; Size = 16MB }
@@ -40,8 +48,6 @@ Add-Item 'Last update installed' '2026-12-09 (22 days ago)' 'OK' '' @((New-Field
 Add-Item 'Failed updates (30 days)' 'None' 'OK'
 Start-Section 'Devices and drivers'
 Add-Item 'Devices with a problem' 'None' 'OK'
-Add-Item 'Graphics' 'Intel(R) Iris(R) Xe Graphics (built in)' 'Info' '' @((New-Field 'Kind' 'Built into the processor (it uses the computer''s memory)'), (New-Field 'Driver' '31.0.101.5186 from Intel Corporation, dated 2026-10-14'), (New-Field 'Driver installed' "$((Get-Date).Date.AddDays(-1).AddHours(11).AddMinutes(12).ToString('yyyy-MM-dd HH:mm')) (yesterday)"), (New-Field 'DirectX' 'feature level 12_1'), (New-Field 'Displays' 'Built-in screen, Dell P2422H'))
-Add-Item 'Displays' '2 connected' 'Note' 'Dell P2422H runs at 60 Hz but can do 75 Hz. Choose the higher rate in Settings > System > Display > Advanced display > Choose a refresh rate: motion looks smoother. If it is not offered, the cable or port may be the limit (HDMI 1.4, or an older DisplayPort cable).' @((New-Field 'Built-in screen' '14 inch, built in, 1920 x 1200 at 60 Hz, main display'), (New-Field 'Dell P2422H' '24 inch, HDMI, 1920 x 1080 at 60 Hz (can do 75 Hz)'))
 Add-Item 'Sound' 'Speakers (Realtek(R) Audio), 45%' 'OK'
 Add-Item 'Printers' 'Default: HP LaserJet Pro M404 (ready)' 'OK'
 Start-Section 'Security'
@@ -58,15 +64,11 @@ Start-Section 'Network'
 Add-Item 'Wi-Fi' 'Intel(R) Wi-Fi 6E AX211 160MHz, 1.2 Gbps, Public network' 'OK' '' @((New-Field 'Wi-Fi network' 'CONTOSO-Guest'), (New-Field 'Network type' 'Public (CONTOSO-Guest): this computer is hidden from other devices on the network, and file and printer sharing are off: right for cafes and hotels, but other devices at home cannot reach it. Change it in Settings > Network and internet > the connection''s Properties.'), (New-Field 'IPv4 address' '198.51.100.42'), (New-Field 'Gateway' '198.51.100.1'), (New-Field 'DNS servers' '198.51.100.1'))
 Add-Item 'Internet' 'Working' 'OK'
 Start-Section 'Network connections'
+Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' '' @((New-Field '' 'msedge 1.9 Mbps in, 180 Kbps out (18 processes)' '' 1.0), (New-Field '' 'ms-teams 420 Kbps in, 110 Kbps out (5 processes)' '' 0.25), (New-Field '' 'OneDrive 80 Kbps in, 20 Kbps out' '' 0.05))
 Add-Item 'Connections now' '18 open' 'Info'
 Add-Item 'Network ports in use' '214 of 16,384 TCP ports (1%), 38 of 16,384 UDP (0%)' 'OK' '' @((New-Field 'msedge' '96 TCP, 12 UDP'), (New-Field 'ms-teams' '41 TCP, 8 UDP'), (New-Field 'Watch' 'On: when Windows runs out of ports, it records who held them, and the timeline shows it'))
 Start-Section 'Startup and running programs'
 Add-Item 'Startup time' 'Starts in 24.6 s, ready 71.4 s after signing in' 'Note' 'ms-teams, SupportAssist are among the slowest startup programs at most sign-ins; turning off the ones you do not need (Task Manager > Startup apps) makes the computer ready sooner.' @((New-Field 'Last start' "$((Get-Date).Date.AddHours(8).AddMinutes(39).ToString('yyyy-MM-dd HH:mm')), a full start"), (New-Field 'Firmware (BIOS/UEFI)' '9.8 s'), (New-Field 'Windows loading' '14.8 s'), (New-Field 'Computer Group Policy' '3 s'), (New-Field 'Last sign-in' "$((Get-Date).Date.AddHours(8).AddMinutes(41).ToString('yyyy-MM-dd HH:mm'))"), (New-Field 'Desktop ready' '4.2 s after signing in'), (New-Field 'Startup programs' '11, all started 71.4 s after signing in'), (New-Field 'Slowest to start' 'ms-teams 18.3 s, SupportAssist 12.6 s, OneDrive 6.1 s, Zoom 4.8 s, msedge 2.2 s'), (New-Field 'Group Policy at sign-in' '6 s'), (New-Field 'Slow again and again' 'ms-teams (9 of 11 sign-ins), SupportAssist (7 of 11 sign-ins)'), (New-Field 'Average start (30 days)' '26.3 s, 12 starts'), (New-Field 'Average ready after signing in' '68.9 s, 11 sign-ins'), (New-Field 'Fast Startup' 'On'))
-Add-Item 'Using the processor now' '9% for these 3' 'Info' '' @((New-Field '' 'ms-teams 4% (5 processes)' '' 0.4), (New-Field '' 'OneDrive 3%' '' 0.3), (New-Field '' 'msedge 2% (18 processes)' '' 0.2))
-Add-Item 'Using the graphics card now' '14% busy, 1.1 GB video memory in use' 'Info' 'Each program''s share of the graphics card, and its video memory. The desktop''s window manager (dwm) draws every window on the card, so it always uses some.' @((New-Field '' 'ms-teams 9.2%, 310 MB (5 processes)' '' 0.92), (New-Field '' 'msedge 3.1%, 420 MB (18 processes)' '' 0.31), (New-Field '' 'dwm 1.8%, 280 MB' '' 0.18))
-Add-Item 'Using the most memory' '4.2 GB for these 4' 'Info' '' @((New-Field '' 'msedge 1.6 GB (18 processes)' '' 1.0), (New-Field '' 'ms-teams 1.1 GB (5 processes)' '' 0.7), (New-Field '' 'OUTLOOK 0.9 GB' '' 0.56), (New-Field '' 'explorer 0.6 GB' '' 0.38))
-Add-Item 'Reading and writing the most' '14.2 MB/s for these 4' 'Info' 'Each program''s reads and writes a second, to files on the drives. Windows counts what it sends and receives over the network here too.' @((New-Field '' 'MsMpEng 9.8 MB/s' '' 1.0), (New-Field '' 'SearchIndexer 2.6 MB/s' '' 0.27), (New-Field '' 'OneDrive 1.3 MB/s' '' 0.13), (New-Field '' 'msedge 0.5 MB/s (18 processes)' '' 0.05))
-Add-Item 'Using the network now' '2.4 Mbps in, 310 Kbps out for these 3' 'Info' '' @((New-Field '' 'msedge 1.9 Mbps in, 180 Kbps out (18 processes)' '' 1.0), (New-Field '' 'ms-teams 420 Kbps in, 110 Kbps out (5 processes)' '' 0.25), (New-Field '' 'OneDrive 80 Kbps in, 20 Kbps out' '' 0.05))
 Start-Section 'Apps, Office and Search'
 Add-Item 'Microsoft Office' 'Microsoft 365 Apps for business, Current Channel' 'OK'
 Add-Item 'Windows Search' 'Running, index 1.2 GB' 'OK'
